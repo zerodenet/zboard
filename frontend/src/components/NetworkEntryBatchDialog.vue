@@ -1,29 +1,29 @@
 <template>
   <ModalDialog :open="open" :busy="saving" title="批量创建固定落地转发" size="xl" @close="emit('close')">
-    <form id="network-entry-batch-form" class="batch-form" @submit.prevent="save">
-      <p v-if="error" class="batch-error" role="alert">{{ error }}</p>
+    <form id="network-entry-batch-form" ref="formElement" class="batch-form" novalidate @submit.prevent="save">
+      <PageAlert v-if="errors.formError.value" tone="danger">{{ errors.formError.value }}<p v-if="errors.fields.ports">{{ errors.fields.ports }}</p></PageAlert>
       <div class="batch-settings">
-        <FormField v-slot="{ controlAttrs }" label="监听节点" name="batch-listen-node" required>
+        <FormField v-slot="{ controlAttrs }" label="监听节点" name="batch-listen-node" :error="errors.fields.node_id" required>
           <NodeLookup v-model="nodeID" v-bind="controlAttrs" />
         </FormField>
-        <FormField v-slot="{ controlAttrs }" label="本地监听地址" name="batch-listen-address" required>
+        <FormField v-slot="{ controlAttrs }" label="本地监听地址" name="batch-listen-address" :error="errors.fields.listen_address" required>
           <UiInput v-model.trim="listenAddress" v-bind="controlAttrs" placeholder="0.0.0.0 或 节点内网 IP" />
         </FormField>
-        <FormField v-slot="{ controlAttrs }" label="前置公网地址" name="batch-public-address" hint="填写客户端连接的前置 IP 或域名。" required>
+        <FormField v-slot="{ controlAttrs }" label="前置公网地址" name="batch-public-address" :error="errors.fields.address" hint="填写客户端连接的前置 IP 或域名。" required>
           <UiInput v-model.trim="address" v-bind="controlAttrs" placeholder="front.example.com" />
         </FormField>
-        <FormField v-slot="{ controlAttrs }" label="落地节点" name="batch-landing-node" :hint="landingError" required>
+        <FormField v-slot="{ controlAttrs }" label="落地节点" name="batch-landing-node" :error="errors.fields.landing_node" :hint="landingError" required>
           <NodeLookup v-model="landingNodeID" v-bind="controlAttrs" />
         </FormField>
       </div>
       <div v-for="(row, index) in rows" :key="row.key" class="batch-row">
-        <FormField v-slot="{ controlAttrs }" label="落地协议" :name="`batch-endpoint-${row.key}`" required>
+        <FormField v-slot="{ controlAttrs }" label="落地协议" :name="`batch-endpoint-${row.key}`" :error="errors.fields[`endpoint-${row.key}`]" required>
           <UiSelect v-model="row.endpoint_id" v-bind="controlAttrs" :options="endpointOptions" :disabled="landingLoading" placeholder="选择落地协议" />
         </FormField>
-        <FormField v-slot="{ controlAttrs }" label="监听端口" :name="`batch-port-${row.key}`" required>
+        <FormField v-slot="{ controlAttrs }" label="监听端口" :name="`batch-port-${row.key}`" :error="errors.fields[`listen-${row.key}`]" required>
           <PortInput v-model="row.port" v-bind="controlAttrs" />
         </FormField>
-        <FormField v-slot="{ controlAttrs }" label="前置对外端口" :name="`batch-public-port-${row.key}`" required>
+        <FormField v-slot="{ controlAttrs }" label="前置对外端口" :name="`batch-public-port-${row.key}`" :error="errors.fields[`public-${row.key}`]" required>
           <PortInput v-model="row.public_port" v-bind="controlAttrs" />
         </FormField>
         <FormField v-slot="{ controlAttrs }" label="传输" :name="`batch-network-${row.key}`">
@@ -46,6 +46,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { createNetworkEntriesBatch, fetchProtocolEndpoints, type NetworkEntryBatchPort, type ProtocolEndpointListItem } from '../api/client'
+import { useFormErrors } from '../composables/useFormState'
+import { isIntegerInRange } from '../utils/validation'
+import PageAlert from './PageAlert.vue'
 import FormField from './FormField.vue'
 import ModalDialog from './ModalDialog.vue'
 import NodeLookup from './NodeLookup.vue'
@@ -64,7 +67,8 @@ const rows = ref<(NetworkEntryBatchPort & { key: number })[]>([])
 const endpoints = ref<{ id: number; name: string; port: number }[]>([])
 const saving = ref(false)
 const landingLoading = ref(false)
-const error = ref('')
+const errors = useFormErrors()
+const formElement = ref<HTMLElement | null>(null)
 const landingError = ref('')
 const networkOptions = [{ label: 'TCP 与 UDP', value: 'tcp_udp' }, { label: '仅 TCP', value: 'tcp' }]
 const endpointOptions = computed(() => endpoints.value.map(endpoint => ({ label: `${endpoint.name} · ${endpoint.port}`, value: endpoint.id })))
@@ -90,7 +94,7 @@ watch(() => props.open, open => {
   landingNodeID.value = 0
   address.value = ''
   listenAddress.value = '0.0.0.0'
-  error.value = ''
+  errors.clear()
   rows.value = []
   addRow()
 }, { immediate: true })
@@ -116,25 +120,39 @@ watch([landingNodeID, () => props.open], async ([id, open], _previous, onCleanup
   }
 })
 
+watch(nodeID, () => errors.clear('node_id'))
+watch(listenAddress, () => errors.clear('listen_address'))
+watch(address, () => errors.clear('address'))
+watch(landingNodeID, () => errors.clear('landing_node'))
+watch(rows, () => {
+  errors.clear('ports')
+  for (const row of rows.value) {
+    if (row.endpoint_id) errors.clear(`endpoint-${row.key}`)
+    if (isIntegerInRange(row.port, 1, 65535)) errors.clear(`listen-${row.key}`)
+    if (isIntegerInRange(row.public_port, 1, 65535)) errors.clear(`public-${row.key}`)
+  }
+}, { deep: true })
+
 async function save() {
   if (saving.value) return
-  error.value = ''
-  if (!nodeID.value || !address.value || !listenAddress.value || !landingNodeID.value) {
-    error.value = '请填写监听节点、前置地址、本地监听地址和落地节点。'
-    return
+  const fields: Record<string, string> = {}
+  if (!nodeID.value) fields.node_id = '请选择监听节点。'
+  if (!listenAddress.value) fields.listen_address = '请输入本地监听地址。'
+  if (!address.value) fields.address = '请输入前置公网地址。'
+  if (!landingNodeID.value) fields.landing_node = '请选择落地节点。'
+  for (const row of rows.value) {
+    if (!row.endpoint_id) fields[`endpoint-${row.key}`] = '请选择落地协议。'
+    if (!isIntegerInRange(row.port, 1, 65535)) fields[`listen-${row.key}`] = '请输入 1–65535 的端口。'
+    if (!isIntegerInRange(row.public_port, 1, 65535)) fields[`public-${row.key}`] = '请输入 1–65535 的端口。'
   }
-  if (rows.value.some(row => !row.endpoint_id || !row.port || !row.public_port)) {
-    error.value = '请填写每行的落地协议、监听端口和前置对外端口。'
-    return
-  }
+  if (!await errors.applyValidation(fields, formElement)) return
   saving.value = true
   try {
     const ports = rows.value.map(({ endpoint_id, port, public_port, network }) => ({ endpoint_id, port, public_port, network }))
     const entries = await createNetworkEntriesBatch({ node_id: nodeID.value, address: address.value, listen_address: listenAddress.value, ports })
     emit('saved', entries.length)
-  } catch (cause: any) {
-    const data = cause?.response?.data
-    error.value = data?.error?.fields?.configuration || data?.message || '批量创建失败，请重试。'
+  } catch (cause) {
+    await errors.applyApiError(cause, '批量创建失败，请重试。', formElement, { configuration: 'ports', node_id: 'node_id', listen_address: 'listen_address', address: 'address', ports: 'ports' })
   } finally {
     saving.value = false
   }
@@ -146,7 +164,6 @@ async function save() {
 .batch-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .batch-row { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; gap: 8px; align-items: end; }
 .batch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.batch-error { color: var(--danger); }
 @media (max-width: 680px) {
   .batch-settings, .batch-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .batch-row { border-top: 1px solid var(--line); padding-top: 12px; }
