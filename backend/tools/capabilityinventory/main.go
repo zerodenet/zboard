@@ -29,6 +29,7 @@ type Entry struct {
 var explicitWriteOwners = map[string]string{
 	"portForwards.Create":                     "network",
 	"portForwards.Change":                     "network",
+	"portForwards.Update":                     "network",
 	"h.services.PortForwards().RecordTraffic": "metering",
 
 	"h.services.ObservationIntents.Retry":                                        "resources",
