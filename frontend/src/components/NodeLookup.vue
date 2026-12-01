@@ -40,9 +40,9 @@ import UiButton from './UiButton.vue'
 
 defineOptions({ inheritAttrs: false })
 const attrs = useAttrs()
-const props = withDefaults(defineProps<{ modelValue: number; preserveSelectionOnCancel?: boolean; disabled?: boolean; placeholder?: string }>(), { disabled: false, placeholder: '选择节点，或输入名称、区域、地址搜索' })
+const props = withDefaults(defineProps<{ modelValue: number; sshJumpForNodeId?: number; preserveSelectionOnCancel?: boolean; disabled?: boolean; placeholder?: string }>(), { disabled: false, placeholder: '选择节点，或输入名称、区域、地址搜索' })
 const emit = defineEmits<{ 'update:modelValue': [value: number]; select: [value: AdminNodeListItem | null] }>()
-const selection = ref<AdminNodeListItem | string | null>(null)
+const selection = ref<Pick<AdminNodeListItem, 'id' | 'name'> | string | null>(null)
 const suggestions = ref<AdminNodeListItem[]>([])
 const listLoading = ref(false)
 const selectionLoading = ref(false)
@@ -67,7 +67,7 @@ async function loadList(append = false) {
   loadError.value = ''
   if (!append) { suggestions.value = []; total.value = 0; nextOffset.value = 0 }
   try {
-    const page = await fetchNodesPage({ q: query.value || undefined, offset, limit: pageSize, sort: 'name', direction: 'asc' }, { signal: controller.signal })
+    const page = await fetchNodesPage({ q: query.value || undefined, ...(props.sshJumpForNodeId ? { sshJumpForNodeId: props.sshJumpForNodeId } : {}), offset, limit: pageSize, sort: 'name', direction: 'asc' }, { signal: controller.signal })
     if (sequence !== listSequence || controller.signal.aborted) return
     const items = append ? [...suggestions.value, ...page.items] : page.items
     suggestions.value = [...new Map(items.map(node => [node.id, node])).values()]
@@ -91,7 +91,7 @@ async function loadSelection(id: number) {
     const page = await fetchNodesPage({ nodeId: id, limit: 1 }, { signal: controller.signal })
     if (controller.signal.aborted || props.modelValue !== id) return
     const node = page.items[0] || null
-    if (typeof selection.value !== 'string') selection.value = node
+    if (typeof selection.value !== 'string') selection.value = node ?? (props.sshJumpForNodeId ? { id, name: `节点 #${id}（不可用）` } : null)
     emit('select', node)
   } catch {
     if (!controller.signal.aborted) loadError.value = '当前节点加载失败，请重新选择节点。'

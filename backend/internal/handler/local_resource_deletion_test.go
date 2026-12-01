@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestNodeArchivalRollsBackAssociationsWhenArchiveWriteFails(t *testing.T) {
+func TestNodeDeletionRollsBackAssociationsWhenDeleteFails(t *testing.T) {
 	f, a, b := networkEntryFixture(t)
 	entry := saveEntryForTest(t, f, a, b, "")
 	group := model.NodeGroup{Name: "rollback", Code: "rollback"}
@@ -22,7 +22,7 @@ func TestNodeArchivalRollsBackAssociationsWhenArchiveWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.h.db.Where("1 = 1").Delete(&model.NodeConfigPublish{})
-	if err := f.h.db.Exec(fmt.Sprintf("CREATE TRIGGER deny_node_archive BEFORE UPDATE OF lifecycle_status ON nodes WHEN NEW.id = %d AND NEW.lifecycle_status = 'archived' BEGIN SELECT RAISE(ABORT, 'test archive failure'); END", b.NodeID)).Error; err != nil {
+	if err := f.h.db.Exec(fmt.Sprintf("CREATE TRIGGER deny_node_delete BEFORE DELETE ON nodes WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'test delete failure'); END", b.NodeID)).Error; err != nil {
 		t.Fatal(err)
 	}
 	var originalNode model.Node
@@ -38,7 +38,7 @@ func TestNodeArchivalRollsBackAssociationsWhenArchiveWriteFails(t *testing.T) {
 	}
 	executor := jobs.Executor{Store: jobstore.New(f.h.db), Worker: "delete-rollback-test", Timeout: time.Minute, Handlers: map[string]jobs.Handler{network.NodeRetirementHandler: f.h.services.NodeRetirement(f.h).Execute}}
 	if err := executor.RunOne(t.Context()); err == nil {
-		t.Fatal("archive write failure was ignored")
+		t.Fatal("delete failure was ignored")
 	}
 	if err := f.h.db.First(&entry, entry.ID).Error; err != nil {
 		t.Fatal("failed deletion lost entry")

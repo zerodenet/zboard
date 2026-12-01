@@ -2,6 +2,7 @@ package networkstore
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
@@ -11,22 +12,33 @@ import (
 )
 
 func finalizeManagedNodeDeletion(tx *gorm.DB, id uint) error {
-	var certs []uint
-	if err := tx.Model(&model.ManagedCertificate{}).Where("node_id = ?", id).Pluck("id", &certs).Error; err != nil {
+	var endpoints []model.ProtocolEndpoint
+	if err := tx.Unscoped().Where("node_id = ?", id).Find(&endpoints).Error; err != nil {
 		return err
 	}
-	if len(certs) > 0 {
-		if err := tx.Where("managed_certificate_id IN ?", certs).Delete(&model.CertificateProtocolEndpoint{}).Error; err != nil {
+	endpointIDs := make([]uint, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		endpointIDs = append(endpointIDs, endpoint.ID)
+	}
+	certificates := tx.Model(&model.ManagedCertificate{}).Select("id").Where("node_id = ?", id)
+	if err := tx.Where("managed_certificate_id IN (?) OR protocol_endpoint_id IN ?", certificates, endpointIDs).Delete(&model.CertificateProtocolEndpoint{}).Error; err != nil {
+		return err
+	}
+	if err := deleteProtocolRecords(tx, endpoints, time.Now().UTC()); err != nil {
+		return err
+	}
+	for _, row := range []any{&model.ManagedCertificate{}, &model.ManagedDNSRecord{}, &model.NodeKernelState{}, &model.NodeConfigPublish{}} {
+		if err := tx.Where("node_id = ?", id).Delete(row).Error; err != nil {
 			return err
 		}
 	}
-	if err := tx.Model(&model.ManagedCertificate{}).Where("node_id = ?", id).Updates(map[string]any{"status": "deleted", "auto_renew": false, "provider_account_id": nil}).Error; err != nil {
+	if err := tx.Model(&model.NodeProxyPool{}).Where("node_id = ?", id).Update("node_id", nil).Error; err != nil {
 		return err
 	}
-	if err := tx.Where("node_id = ?", id).Delete(&model.ManagedDNSRecord{}).Error; err != nil {
+	if err := tx.Where("node_id = ?", id).Delete(&model.PortForward{}).Error; err != nil {
 		return err
 	}
-	return nil
+	return tx.Delete(&model.Node{}, id).Error
 }
 
 // The caller holds the job ledger lock. Record the panel-only removal in the

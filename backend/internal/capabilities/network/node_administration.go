@@ -46,6 +46,7 @@ type NodeAdministrationRecord struct {
 	SSHAuthMethod           string          `json:"ssh_auth_method"`
 	SSHPrivilegeMode        string          `json:"ssh_privilege_mode"`
 	SSHPrivilegeConfigured  bool            `json:"ssh_privilege_password_configured"`
+	SSHJumpNodeID           *uint           `json:"ssh_jump_node_id,omitempty"`
 	SSHHostKeyFingerprint   string          `json:"ssh_host_key_fingerprint"`
 	SSHVerifiedAt           *time.Time      `json:"ssh_verified_at,omitempty"`
 	ConnectorLastSeenAt     *time.Time      `json:"connector_last_seen_at,omitempty"`
@@ -102,6 +103,8 @@ type NodeUpdateRequest struct {
 }
 
 type NodeSSHConfigurationChange struct {
+	// Nil preserves the saved route. Zero clears the jump.
+	SSHJumpNodeID           *uint
 	SSHHost                 string
 	SSHPort                 int
 	SSHUser                 string

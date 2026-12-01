@@ -37,6 +37,8 @@ func (h *handlers) deleteCatalogEntry(w http.ResponseWriter, r *http.Request, pl
 		Forbidden(w, "需要当前有效的管理员权限。")
 	case errors.Is(err, commerce.ErrNotFound):
 		NotFound(w)
+	case errors.Is(err, commerce.ErrCatalogEntryInUse):
+		writeJSON(w, http.StatusConflict, "仍有待履约订单、订阅或自动续费引用，无法删除。可将套餐转为草稿或停用销售规格。", nil)
 	case err != nil:
 		writeCommercePersistenceFailure(w, "删除失败，请稍后重试。")
 	default:

@@ -125,7 +125,10 @@ func isZeroBufferedEvent(kind string) bool {
 }
 
 func (h *handlers) appendBufferedZeroEvent(ctx context.Context, node network.EventNode, event zeroEventEnvelope) (bool, error) {
-	if !isZeroBufferedEvent(event.EventType) {
+	// Keep standalone forwarding completions behind their interim samples
+	// in the same durable queue. Subscription completions stay synchronous.
+	forwardCompletion := event.EventType == "flow.completed" && bytes.Contains(event.Payload, []byte("port-forward-"))
+	if !isZeroBufferedEvent(event.EventType) && !forwardCompletion {
 		return false, nil
 	}
 	value, ok := zeroEventRuntimeRegistry.Load(h)
@@ -145,12 +148,16 @@ func (h *handlers) appendBufferedZeroEvent(ctx context.Context, node network.Eve
 		if err != nil {
 			return true, &zeroEventRequestError{status: http.StatusBadRequest, message: err.Error()}
 		}
-	} else if event.EventType == "flow.updated" {
+	} else if event.EventType == "flow.updated" || forwardCompletion {
 		flow, err := parseZeroFlowProjection(event)
 		if err != nil {
 			return true, &zeroEventRequestError{status: http.StatusBadRequest, message: err.Error()}
 		}
-		if flow.PrincipalKey == "" {
+		_, isForward := network.ParsePortForwardTag(flow.InboundTag)
+		if forwardCompletion && !isForward {
+			return false, nil
+		}
+		if !isForward && flow.PrincipalKey == "" {
 			return true, &zeroEventRequestError{status: http.StatusBadRequest, message: "flow event has no attributable principal_key"}
 		}
 		flowID = flow.FlowID
@@ -374,7 +381,7 @@ func (h *handlers) projectZeroNodeEvents(ctx context.Context, events []zeroevent
 func aggregateZeroNodeEvents(events []zeroevent.Envelope) map[uint]zeroNodeProjection {
 	result := make(map[uint]zeroNodeProjection)
 	for _, event := range events {
-		if event.NodeID == 0 || !isZeroBufferedEvent(event.Type) {
+		if event.NodeID == 0 || (!isZeroBufferedEvent(event.Type) && event.Type != "flow.completed") {
 			continue
 		}
 		nodeID := uint(event.NodeID)

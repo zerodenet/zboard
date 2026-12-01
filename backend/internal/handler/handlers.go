@@ -251,6 +251,7 @@ type nodeSSHTestReq struct {
 }
 
 type nodeSSHConfigReq struct {
+	SSHJumpNodeID           *uint   `json:"ssh_jump_node_id"`
 	SSHHost                 string  `json:"ssh_host"`
 	SSHPort                 int     `json:"ssh_port"`
 	SSHUser                 string  `json:"ssh_user"`
@@ -735,6 +736,7 @@ type nodeListItem struct {
 	ConnectorLastSeenAt  *time.Time                 `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline      bool                       `json:"connector_online"`
 	SSHConfigured        bool                       `json:"ssh_configured"`
+	SSHJumpNodeID        *uint                      `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt        *time.Time                 `json:"ssh_verified_at,omitempty"`
 	KernelState          *model.NodeKernelState     `json:"kernel_state,omitempty"`
 	Observation          networkcap.CounterEvidence `json:"observation"`
@@ -774,6 +776,7 @@ func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Ti
 		ConnectorOnline:      node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff),
 		SSHConfigured:        node.SSHHost != "" && node.SSHUser != "",
 		SSHVerifiedAt:        node.SSHVerifiedAt,
+		SSHJumpNodeID:        node.SSHJumpNodeID,
 		KernelState:          node.KernelState,
 		Observation:          nodeObservationEvidence(node),
 		EnabledProtocolCount: enabledProtocolCount,
@@ -808,6 +811,14 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		query.ID = uint(nodeID)
+	}
+	if rawID := r.URL.Query().Get("ssh_jump_for_node_id"); rawID != "" {
+		jumpForID, parseErr := strconv.ParseUint(rawID, 10, strconv.IntSize)
+		if parseErr != nil || jumpForID == 0 {
+			BadRequest(w, "invalid ssh_jump_for_node_id")
+			return
+		}
+		query.SSHJumpForNodeID = uint(jumpForID)
 	}
 	if search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); search != "" {
 		query.Search = search
@@ -889,7 +900,7 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 func nodeInventoryModel(item networkcap.NodeInventoryItem) model.Node {
 	r := item.Node
-	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHJumpNodeID: r.SSHJumpNodeID, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	node.ObservationKnown = r.Observation.Known
 	node.ObservationSource = r.Observation.Source
 	node.ObservationLatestSourceKnown = r.Observation.LatestSourceKnown
@@ -1058,7 +1069,7 @@ func (h *handlers) NodeSSHTestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	node, err := h.loadNode(req.NodeID)
+	node, err := h.loadNodeContext(r.Context(), req.NodeID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			NotFound(w)
@@ -1077,7 +1088,7 @@ func (h *handlers) NodeSSHTestHandler(w http.ResponseWriter, r *http.Request) {
 	if normalizeSSHPrivilegeMode(node.SSHPrivilegeMode) != sshPrivilegeNone {
 		command = "test \"$(id -u)\" = \"0\" && echo zboard-node-ok"
 	}
-	output, elapsed, execErr := h.execSSHCommandWithPrivilege(node, command, normalizeSSHPrivilegeMode(node.SSHPrivilegeMode) != sshPrivilegeNone)
+	output, elapsed, execErr := h.execSSHCommandWithPrivilegeContext(r.Context(), node, command, normalizeSSHPrivilegeMode(node.SSHPrivilegeMode) != sshPrivilegeNone)
 	now := time.Now().UTC()
 	updated, saveErr := h.services.NodeAdministration.RecordSSHVerification(r.Context(), claims.UserID, node.ID, now, execErr == nil)
 	if saveErr != nil {
@@ -1114,7 +1125,7 @@ func (h *handlers) NodeSSHConfigHandler(w http.ResponseWriter, r *http.Request) 
 		BadRequest(w, err.Error())
 		return
 	}
-	node, err := h.loadNode(nodeID)
+	node, err := h.loadNodeContext(r.Context(), nodeID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			NotFound(w)
@@ -1221,7 +1232,7 @@ func (h *handlers) NodeSSHConfigHandler(w http.ResponseWriter, r *http.Request) 
 	updated, err := h.services.NodeAdministration.SaveSSH(r.Context(), claims.UserID, node.ID, networkcap.NodeSSHConfigurationChange{
 		SSHHost: req.SSHHost, SSHPort: req.SSHPort, SSHUser: req.SSHUser, SSHAuthMethod: authMethod,
 		SSHPwdCiphertext: encryptedCredential, SSHPassphraseCiphertext: encryptedPassphrase,
-		SSHPrivilegeMode: privilegeMode, SSHPrivilegeCiphertext: encryptedPrivilegePassword, ResetHostKey: targetChanged,
+		SSHPrivilegeMode: privilegeMode, SSHPrivilegeCiphertext: encryptedPrivilegePassword, ResetHostKey: targetChanged, SSHJumpNodeID: req.SSHJumpNodeID,
 	})
 	if err != nil {
 		if writeNodeAdministrationError(w, err) {

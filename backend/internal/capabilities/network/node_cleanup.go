@@ -15,6 +15,7 @@ const NodeCleanupHandler = "node_cleanup"
 // the owning node row has been deleted. The complete JSON envelope is encrypted
 // again before it is persisted in the jobs ledger.
 type NodeCleanupSnapshot struct {
+	JumpNodeID                  *uint  `json:"jump_node_id,omitempty"`
 	NodeID                      uint   `json:"node_id"`
 	Host                        string `json:"host"`
 	Port                        int    `json:"port"`
@@ -34,21 +35,24 @@ type NodeCleanupRunInput struct {
 	SnapshotCiphertext string `json:"snapshot_ciphertext"`
 }
 
-func NodeCleanupResource(host string, port int) string {
+func NodeCleanupResource(host string, port int, jumpID uint) string {
 	identity := fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(host)), port)
+	if jumpID != 0 {
+		identity = fmt.Sprintf("jump:%d/%s", jumpID, identity)
+	}
 	digest := sha256.Sum256([]byte(identity))
 	return "node-cleanup:" + hex.EncodeToString(digest[:])
 }
 
 type NodeCleanupGuardRepository interface {
-	TargetInUse(context.Context, string, int, string) (bool, error)
+	TargetInUse(context.Context, string, int, uint, string) (bool, error)
 }
 
 type NodeCleanupGuard struct{ Repository NodeCleanupGuardRepository }
 
-func (g NodeCleanupGuard) TargetInUse(ctx context.Context, host string, port int, fingerprint string) (bool, error) {
+func (g NodeCleanupGuard) TargetInUse(ctx context.Context, host string, port int, jumpID uint, fingerprint string) (bool, error) {
 	if g.Repository == nil {
 		return false, errors.New("node cleanup guard is unavailable")
 	}
-	return g.Repository.TargetInUse(ctx, strings.TrimSpace(host), port, strings.TrimSpace(fingerprint))
+	return g.Repository.TargetInUse(ctx, strings.TrimSpace(host), port, jumpID, strings.TrimSpace(fingerprint))
 }

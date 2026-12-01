@@ -3,14 +3,13 @@ package commercestore
 import (
 	"context"
 	"fmt"
-	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// Archive catalog entries while retaining order and subscription references.
 type CatalogDeletion struct{ DB *gorm.DB }
 
 func (s CatalogDeletion) DeletePlan(ctx context.Context, actor, id uint) error {
@@ -23,17 +22,20 @@ func (s CatalogDeletion) DeletePlan(ctx context.Context, actor, id uint) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&plan, id).Error; err != nil {
 			return resourceError(err)
 		}
-		if plan.ArchivedAt != nil {
-			return nil
-		}
-		now := time.Now().UTC()
-		if err := tx.Model(&model.PlanSKU{}).Where("plan_id = ? AND archived_at IS NULL", id).Updates(map[string]any{"archived_at": now, "is_active": false}).Error; err != nil {
+		var ids []uint
+		if err := tx.Model(&model.PlanSKU{}).Where("plan_id = ?", id).Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&plan).Updates(map[string]any{"archived_at": now, "is_active": false, "revision": plan.Revision + 1}).Error; err != nil {
+		if err := checkCatalogReferences(tx, id, ids); err != nil {
 			return err
 		}
-		return tx.Create(&model.AuditLog{UserID: &user.ID, Actor: user.Email, Action: "plan.delete", Target: fmt.Sprintf("plan:%d", id), Detail: "catalog archived; existing orders and subscriptions retained"}).Error
+		if err := deleteCatalogSKUs(tx, ids); err != nil {
+			return err
+		}
+		if err := tx.Delete(&plan).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.AuditLog{UserID: &user.ID, Actor: user.Email, Action: "plan.delete", Target: fmt.Sprintf("plan:%d", id)}).Error
 	})
 }
 
@@ -56,14 +58,14 @@ func (s CatalogDeletion) DeleteSKU(ctx context.Context, actor, id uint) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sku, id).Error; err != nil {
 			return resourceError(err)
 		}
-		if sku.ArchivedAt != nil {
-			return nil
+		if err := checkCatalogReferences(tx, 0, []uint{sku.ID}); err != nil {
+			return err
 		}
 		others, err := purchasableSKUs(tx, plan.ID, id)
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&sku).Updates(map[string]any{"archived_at": time.Now().UTC(), "is_active": false}).Error; err != nil {
+		if err := deleteCatalogSKUs(tx, []uint{sku.ID}); err != nil {
 			return err
 		}
 		updates := map[string]any{"revision": plan.Revision + 1}
@@ -73,6 +75,41 @@ func (s CatalogDeletion) DeleteSKU(ctx context.Context, actor, id uint) error {
 		if err := tx.Model(&plan).Updates(updates).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.AuditLog{UserID: &user.ID, Actor: user.Email, Action: "plan.sku.delete", Target: fmt.Sprintf("plan_sku:%d", id), Detail: fmt.Sprintf("plan=%d catalog archived; history retained", plan.ID)}).Error
+		return tx.Create(&model.AuditLog{UserID: &user.ID, Actor: user.Email, Action: "plan.sku.delete", Target: fmt.Sprintf("plan_sku:%d", id), Detail: fmt.Sprintf("plan=%d", plan.ID)}).Error
 	})
+}
+
+// The caller holds the parent plan lock used by catalog and checkout writers.
+func checkCatalogReferences(tx *gorm.DB, planID uint, skuIDs []uint) error {
+	catalogReference := tx.Where("plan_sku_id IN ?", skuIDs)
+	if planID != 0 {
+		catalogReference = catalogReference.Or("plan_id = ?", planID)
+	}
+	queries := []*gorm.DB{
+		tx.Model(&model.Order{}).Where(catalogReference).Where("status IN ?", []string{"pending", "failed"}),
+		tx.Model(&model.Subscription{}).Where(catalogReference),
+	}
+	if len(skuIDs) > 0 {
+		queries = append(queries, tx.Model(&model.SubscriptionAutomaticRenewal{}).Where("plan_sku_id IN ?", skuIDs))
+	}
+	for _, query := range queries {
+		var exists int
+		if err := query.Clauses(clause.Locking{Strength: "SHARE"}).Select("1").Limit(1).Scan(&exists).Error; err != nil {
+			return err
+		}
+		if exists != 0 {
+			return commerce.ErrCatalogEntryInUse
+		}
+	}
+	return nil
+}
+
+func deleteCatalogSKUs(tx *gorm.DB, ids []uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := tx.Where("plan_sku_id IN ?", ids).Delete(&model.PlanSKUOperation{}).Error; err != nil {
+		return err
+	}
+	return tx.Delete(&model.PlanSKU{}, ids).Error
 }

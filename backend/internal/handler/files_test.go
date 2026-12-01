@@ -96,8 +96,35 @@ func TestFilesAndTicketAttachmentsCompleteAuthenticatedLifecycle(t *testing.T) {
 	request(f.h.TicketCloseHandler, f.token, "POST", fmt.Sprintf("/api/v1/tickets/%d/close", id), "", 200)
 	unbound := upload(f.token, "ticket", "draft.txt", "unused draft", 200)
 	request(f.h.TicketReplyHandler, f.token, "POST", fmt.Sprintf("/api/v1/tickets/%d/messages", id), fmt.Sprintf(`{"body":"Late","attachments":[{"file_id":%q}]}`, unbound.ID), 400)
+	filePath := filepath.Join(directory, unbound.ID)
+	backup := filePath + ".backup"
+	if err := os.Rename(filePath, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filePath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(filePath, "nonempty")
+	if err := os.WriteFile(sentinel, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request(f.h.FileDeleteHandler, f.token, "DELETE", unbound.URL(), "", 500)
+	if err := f.h.db.First(&model.StoredFile{}, "id = ?", unbound.ID).Error; err != nil {
+		t.Fatal("blob failure removed the metadata needed to retry", err)
+	}
+	for _, path := range []string{sentinel, filePath} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(backup, filePath); err != nil {
+		t.Fatal(err)
+	}
 	request(f.h.FileDeleteHandler, f.token, "DELETE", unbound.URL(), "", 200)
-	request(f.h.FileDeleteHandler, f.token, "DELETE", unbound.URL(), "", 200)
+	request(f.h.FileDeleteHandler, f.token, "DELETE", unbound.URL(), "", 404)
+	if err := f.h.db.Model(&model.StoredFile{}).Where("id = ?", unbound.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("deleted file metadata remained", count, err)
+	}
 	request(f.h.FileGetHandler, f.token, "GET", unbound.URL(), "", 404)
 	if _, err := os.Stat(filepath.Join(directory, unbound.ID)); !os.IsNotExist(err) {
 		t.Fatal("deleted file remained on disk", err)

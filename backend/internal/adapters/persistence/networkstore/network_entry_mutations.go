@@ -66,180 +66,203 @@ func (s NetworkEntryMutations) CommitNetworkEntryMutation(ctx context.Context, a
 		return out, network.ErrNetworkEntryMutationUnavailable
 	}
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		admin, err := providerAdmin(tx, actor)
-		if err != nil {
-			if errors.Is(err, network.ErrProviderPermission) {
-				return network.ErrNetworkEntryPermission
-			}
-			return err
-		}
-
-		var previous model.NetworkEntry
-		if before != nil {
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&previous, before.Entry.ID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return network.ErrNetworkEntryNotFound
-				}
-				return err
-			}
-			if previous.Revision != before.Entry.Revision {
-				return network.ErrNetworkEntryConflict
-			}
-		}
-
-		var endpoint model.ProtocolEndpoint
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&endpoint, change.Entry.EndpointID).Error; err != nil {
-			return &network.NetworkEntryMutationValidation{Message: "请选择存在的落地协议"}
-		}
-		var nodes []model.Node
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", []uint{change.Entry.NodeID, endpoint.NodeID}).Order("id").Find(&nodes).Error; err != nil {
-			return err
-		}
-		if change.Entry.DeploymentMode == "managed" && len(nodes) != 2 || change.Entry.DeploymentMode == "external" && len(nodes) != 1 {
-			return &network.NetworkEntryMutationValidation{Message: "A 与 B 必须是两个存在的不同节点"}
-		}
-		for _, node := range nodes {
-			if change.Entry.Enabled && (!node.IsEnabled || network.NodeManagementClosed(node.LifecycleStatus)) {
-				return &network.NetworkEntryMutationValidation{Message: "A、B 节点必须启用且未在删除"}
-			}
-		}
-		if change.Pool != nil {
-			var pool model.NodeProxyPool
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&pool, change.Pool.ID).Error; err != nil {
-				return &network.NetworkEntryMutationValidation{Message: "请选择存在的共享代理池"}
-			}
-			if pool.Revision != change.Pool.Revision || pool.Config != change.Pool.ConfigCiphertext {
-				return network.ErrNetworkEntryConflict
-			}
-			if e := bindSharedProxyPool(tx, change.Entry.NodeID, pool.ID); e != nil {
-				return e
-			}
-			if change.Entry.Network != "tcp" && !change.PoolSupportsDatagram {
-				message := strings.TrimSpace(change.PoolDatagramError)
-				if message == "" {
-					message = "代理池不支持 UDP 转发"
-				}
-				return &network.NetworkEntryMutationValidation{Message: message}
-			}
-		}
-		if change.Entry.Network == "tcp" && strings.EqualFold(endpoint.Protocol, "hysteria2") {
-			return &network.NetworkEntryMutationValidation{Message: "Hysteria2 使用 UDP，请选择 TCP/UDP 转发"}
-		}
-		if change.Entry.Enabled && !endpoint.IsActive {
-			return &network.NetworkEntryMutationValidation{Message: "落地协议必须启用"}
-		}
-		var legacy int64
-		if err := tx.Model(&model.ProtocolCredential{}).Where("protocol_endpoint_id = ? AND status = ? AND listen_port <> ?", endpoint.ID, "active", endpoint.Port).Count(&legacy).Error; err != nil {
-			return err
-		}
-		if legacy > 0 {
-			return &network.NetworkEntryMutationValidation{Message: "请先重新发布 B 并将旧凭据迁移到统一协议端口"}
-		}
-		var duplicateName int64
-		if err := tx.Model(&model.NetworkEntry{}).Where("endpoint_id = ? AND name = ? AND id <> ?", change.Entry.EndpointID, change.Entry.Name, change.Entry.ID).Count(&duplicateName).Error; err != nil {
-			return err
-		}
-		if duplicateName > 0 {
-			return &network.NetworkEntryMutationValidation{Message: "同一个落地协议的入口名称不能重复"}
-		}
-		if err := func() error {
-			if change.Entry.DeploymentMode == "external" {
-				return nil
-			}
-			return networkEntryMutationPortAvailable(tx, change.Entry.NodeID, change.Entry.Port, change.Entry.ID)
-		}(); err != nil {
-			return err
-		}
-
-		row := networkEntryMutationModel(change.Entry, change.PathCiphertext)
-		row.DeliveryRequired = row.DeploymentMode != "external"
-		if before == nil {
-			row.Revision = 1
-			create := tx
-			if row.DeploymentMode == "external" {
-				create = create.Omit("node_id")
-			}
-			if err := create.Create(&row).Error; err != nil {
-				return err
-			}
-			if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
-				return err
-			}
-		} else {
-			row.Revision = previous.Revision + 1
-			row.CreatedAt = previous.CreatedAt
-			omitted := []string{"delivery_sort_order"}
-			if row.DeploymentMode == "external" {
-				omitted = append(omitted, "node_id")
-			}
-			update := tx.Model(&model.NetworkEntry{}).Where("id = ? AND revision = ?", previous.ID, previous.Revision).
-				Select("*").Omit(omitted...).Updates(&row)
-			if update.Error != nil {
-				return update.Error
-			}
-			if row.DeploymentMode == "external" {
-				if err := tx.Model(&model.NetworkEntry{}).Where("id = ?", row.ID).Update("node_id", nil).Error; err != nil {
-					return err
-				}
-			}
-			if update.RowsAffected != 1 {
-				return network.ErrNetworkEntryConflict
-			}
-			if previous.EndpointID != row.EndpointID {
-				if err := enqueueNetworkEntryMutationPublishes(tx, previous, actor); err != nil {
-					return err
-				}
-			}
-			if previous.NodeID != 0 && previous.NodeID != row.NodeID {
-				if err := EnqueuePublication(tx, previous.NodeID, 0, actor); err != nil {
-					return err
-				}
-			}
-		}
-
-		taskIDs, err := applyNetworkEntryMembershipMutations(tx, admin, row, change)
-		if err != nil {
-			return err
-		}
-		// Topology or enablement changes affect every existing grant, even when
-		// the membership editor itself was unchanged.
-		if before != nil && (previous.EndpointID != row.EndpointID || previous.Enabled != row.Enabled) {
-			var groupIDs []uint
-			if err := tx.Model(&model.NodeGroupNetworkEntry{}).Where("network_entry_id = ?", row.ID).Pluck("node_group_id", &groupIDs).Error; err != nil {
-				return err
-			}
-			for _, groupID := range groupIDs {
-				var group model.NodeGroup
-				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&group, groupID).Error; err != nil {
-					return err
-				}
-				group.Revision++
-				if err := tx.Model(&group).Update("revision", group.Revision).Error; err != nil {
-					return err
-				}
-				taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, row.EndpointID, change.CredentialProtocols, change.Now)
-				if err != nil {
-					return err
-				}
-				taskIDs = append(taskIDs, taskID)
-			}
-		}
-		action := "network_entry.create"
-		if before != nil {
-			action = "network_entry.update"
-		}
-		if err := tx.Create(&model.AuditLog{UserID: &admin.ID, Actor: admin.Email, Action: action, Target: fmt.Sprintf("network_entry:%d", row.ID), Detail: fmt.Sprintf("node=%d endpoint=%d", row.NodeID, row.EndpointID)}).Error; err != nil {
-			return err
-		}
-		if before != nil {
-			if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
-				return err
-			}
-		}
-		out = network.NetworkEntryMutationResult{Entry: networkEntryRecordView(row), HasPath: row.PathConfig != "", ReconcileTaskIDs: taskIDs}
-		return nil
+		return commitNetworkEntryMutation(tx, actor, before, change, &out)
 	})
 	return
+}
+
+func (s NetworkEntryMutations) CommitNetworkEntryBatch(ctx context.Context, actor uint, changes []network.NetworkEntryMutationChange) ([]network.NetworkEntryMutationResult, error) {
+	if s.DB == nil {
+		return nil, network.ErrNetworkEntryMutationUnavailable
+	}
+	results := make([]network.NetworkEntryMutationResult, len(changes))
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for index, change := range changes {
+			if err := commitNetworkEntryMutation(tx, actor, nil, change, &results[index]); err != nil {
+				return fmt.Errorf("第 %d 行: %w", index+1, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.NetworkEntryMutationSnapshot, change network.NetworkEntryMutationChange, out *network.NetworkEntryMutationResult) error {
+	admin, err := providerAdmin(tx, actor)
+	if err != nil {
+		if errors.Is(err, network.ErrProviderPermission) {
+			return network.ErrNetworkEntryPermission
+		}
+		return err
+	}
+
+	var previous model.NetworkEntry
+	if before != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&previous, before.Entry.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return network.ErrNetworkEntryNotFound
+			}
+			return err
+		}
+		if previous.Revision != before.Entry.Revision {
+			return network.ErrNetworkEntryConflict
+		}
+	}
+
+	var endpoint model.ProtocolEndpoint
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&endpoint, change.Entry.EndpointID).Error; err != nil {
+		return &network.NetworkEntryMutationValidation{Message: "请选择存在的落地协议"}
+	}
+	var nodes []model.Node
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", []uint{change.Entry.NodeID, endpoint.NodeID}).Order("id").Find(&nodes).Error; err != nil {
+		return err
+	}
+	if change.Entry.DeploymentMode == "managed" && len(nodes) != 2 || change.Entry.DeploymentMode == "external" && len(nodes) != 1 {
+		return &network.NetworkEntryMutationValidation{Message: "A 与 B 必须是两个存在的不同节点"}
+	}
+	for _, node := range nodes {
+		if change.Entry.Enabled && (!node.IsEnabled || network.NodeManagementClosed(node.LifecycleStatus)) {
+			return &network.NetworkEntryMutationValidation{Message: "A、B 节点必须启用且未在删除"}
+		}
+	}
+	if change.Pool != nil {
+		var pool model.NodeProxyPool
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&pool, change.Pool.ID).Error; err != nil {
+			return &network.NetworkEntryMutationValidation{Message: "请选择存在的共享代理池"}
+		}
+		if pool.Revision != change.Pool.Revision || pool.Config != change.Pool.ConfigCiphertext {
+			return network.ErrNetworkEntryConflict
+		}
+		if e := bindSharedProxyPool(tx, change.Entry.NodeID, pool.ID); e != nil {
+			return e
+		}
+		if change.Entry.Network != "tcp" && !change.PoolSupportsDatagram {
+			message := strings.TrimSpace(change.PoolDatagramError)
+			if message == "" {
+				message = "代理池不支持 UDP 转发"
+			}
+			return &network.NetworkEntryMutationValidation{Message: message}
+		}
+	}
+	if change.Entry.Network == "tcp" && strings.EqualFold(endpoint.Protocol, "hysteria2") {
+		return &network.NetworkEntryMutationValidation{Message: "Hysteria2 使用 UDP，请选择 TCP/UDP 转发"}
+	}
+	if change.Entry.Enabled && !endpoint.IsActive {
+		return &network.NetworkEntryMutationValidation{Message: "落地协议必须启用"}
+	}
+	var legacy int64
+	if err := tx.Model(&model.ProtocolCredential{}).Where("protocol_endpoint_id = ? AND status = ? AND listen_port <> ?", endpoint.ID, "active", endpoint.Port).Count(&legacy).Error; err != nil {
+		return err
+	}
+	if legacy > 0 {
+		return &network.NetworkEntryMutationValidation{Message: "请先重新发布 B 并将旧凭据迁移到统一协议端口"}
+	}
+	var duplicateName int64
+	if err := tx.Model(&model.NetworkEntry{}).Where("endpoint_id = ? AND name = ? AND id <> ?", change.Entry.EndpointID, change.Entry.Name, change.Entry.ID).Count(&duplicateName).Error; err != nil {
+		return err
+	}
+	if duplicateName > 0 {
+		return &network.NetworkEntryMutationValidation{Message: "同一个落地协议的入口名称不能重复"}
+	}
+	if err := func() error {
+		if change.Entry.DeploymentMode == "external" {
+			return nil
+		}
+		return networkEntryMutationPortAvailable(tx, change.Entry.NodeID, change.Entry.Port, change.Entry.ID)
+	}(); err != nil {
+		return err
+	}
+
+	row := networkEntryMutationModel(change.Entry, change.PathCiphertext)
+	row.DeliveryRequired = row.DeploymentMode != "external"
+	if before == nil {
+		row.Revision = 1
+		create := tx
+		if row.DeploymentMode == "external" {
+			create = create.Omit("node_id")
+		}
+		if err := create.Create(&row).Error; err != nil {
+			return err
+		}
+		if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
+			return err
+		}
+	} else {
+		row.Revision = previous.Revision + 1
+		row.CreatedAt = previous.CreatedAt
+		omitted := []string{"delivery_sort_order"}
+		if row.DeploymentMode == "external" {
+			omitted = append(omitted, "node_id")
+		}
+		update := tx.Model(&model.NetworkEntry{}).Where("id = ? AND revision = ?", previous.ID, previous.Revision).
+			Select("*").Omit(omitted...).Updates(&row)
+		if update.Error != nil {
+			return update.Error
+		}
+		if row.DeploymentMode == "external" {
+			if err := tx.Model(&model.NetworkEntry{}).Where("id = ?", row.ID).Update("node_id", nil).Error; err != nil {
+				return err
+			}
+		}
+		if update.RowsAffected != 1 {
+			return network.ErrNetworkEntryConflict
+		}
+		if previous.EndpointID != row.EndpointID {
+			if err := enqueueNetworkEntryMutationPublishes(tx, previous, actor); err != nil {
+				return err
+			}
+		}
+		if previous.NodeID != 0 && previous.NodeID != row.NodeID {
+			if err := EnqueuePublication(tx, previous.NodeID, 0, actor); err != nil {
+				return err
+			}
+		}
+	}
+
+	taskIDs, err := applyNetworkEntryMembershipMutations(tx, admin, row, change)
+	if err != nil {
+		return err
+	}
+	// Topology or enablement changes affect every existing grant, even when
+	// the membership editor itself was unchanged.
+	if before != nil && (previous.EndpointID != row.EndpointID || previous.Enabled != row.Enabled) {
+		var groupIDs []uint
+		if err := tx.Model(&model.NodeGroupNetworkEntry{}).Where("network_entry_id = ?", row.ID).Pluck("node_group_id", &groupIDs).Error; err != nil {
+			return err
+		}
+		for _, groupID := range groupIDs {
+			var group model.NodeGroup
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&group, groupID).Error; err != nil {
+				return err
+			}
+			group.Revision++
+			if err := tx.Model(&group).Update("revision", group.Revision).Error; err != nil {
+				return err
+			}
+			taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, row.EndpointID, change.CredentialProtocols, change.Now)
+			if err != nil {
+				return err
+			}
+			taskIDs = append(taskIDs, taskID)
+		}
+	}
+	action := "network_entry.create"
+	if before != nil {
+		action = "network_entry.update"
+	}
+	if err := tx.Create(&model.AuditLog{UserID: &admin.ID, Actor: admin.Email, Action: action, Target: fmt.Sprintf("network_entry:%d", row.ID), Detail: fmt.Sprintf("node=%d endpoint=%d", row.NodeID, row.EndpointID)}).Error; err != nil {
+		return err
+	}
+	if before != nil {
+		if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
+			return err
+		}
+	}
+	*out = network.NetworkEntryMutationResult{Entry: networkEntryRecordView(row), HasPath: row.PathConfig != "", ReconcileTaskIDs: taskIDs}
+	return nil
 }
 
 func networkEntryAdministrator(tx *gorm.DB, actor uint) error {
@@ -278,6 +301,7 @@ func networkEntryMutationPortAvailable(tx *gorm.DB, nodeID uint, port int, entry
 	for _, query := range []*gorm.DB{
 		tx.Model(&model.NetworkEntry{}).Where("node_id = ? AND port = ? AND id <> ?", nodeID, port, entryID),
 		tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ? AND port = ?", nodeID, port),
+		tx.Model(&model.PortForward{}).Where("node_id = ? AND port = ?", nodeID, port),
 		tx.Model(&model.ProtocolCredential{}).Where("node_id = ? AND listen_port = ?", nodeID, port),
 	} {
 		var count int64

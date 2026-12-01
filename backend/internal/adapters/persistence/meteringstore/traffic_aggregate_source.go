@@ -47,7 +47,7 @@ func trafficAggregateSourceAt(db *gorm.DB, from, to time.Time, scope TrafficScop
 	}
 	columns := "record_at, user_id, subscription_id, node_id, protocol_endpoint_id, protocol_multiplier_milli, raw_bytes, upload_bytes, download_bytes, used_bytes"
 	ledger := apply(db.Table("traffic_records").Select(columns+", record_count").Where("record_at >= ? AND record_at < ?", from, to))
-	// The independently maintained hourly index has a finite 30-day lifetime.
+	// The hourly projection covers both dashboard comparison months.
 	// Older display ranges read the disjoint retained day ledger, not a second
 	// permanent copy. Pending deltas still belong to their original sources.
 	cut := db.NowFunc().UTC().Add(-LedgerHourHorizon).Truncate(24 * time.Hour)

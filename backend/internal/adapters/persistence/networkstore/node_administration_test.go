@@ -151,3 +151,93 @@ func TestNodeAdministrationAuditFailureRollsBackNodeMutation(t *testing.T) {
 func formatUint(value uint) string {
 	return fmt.Sprintf("%d", value)
 }
+
+func TestNodeAdministrationSavesAndClearsSingleSSHJump(t *testing.T) {
+	db, _ := administrationFixture(t)
+	seedNodeAdministrationAdmin(t, db)
+	service := nodeAdministrationService(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	nodes := []model.Node{
+		{Name: "jump", SSHHost: "jump.example", SSHPort: 22, SSHUser: "root", SSHPwd: "enc:jump", SSHHostKeyFingerprint: "jump-key", SSHVerifiedAt: &now},
+		{Name: "target", SSHHost: "10.0.0.7", SSHPort: 22, SSHUser: "root", SSHPwd: "enc:target", SSHHostKeyFingerprint: "target-key", SSHVerifiedAt: &now},
+		{Name: "unverified", SSHHost: "other.example", SSHPort: 22, SSHUser: "root", SSHPwd: "enc:other"},
+		{Name: "other jump", SSHHost: "direct.example", SSHPort: 22, SSHUser: "root", SSHPwd: "enc:direct", SSHHostKeyFingerprint: "direct-key", SSHVerifiedAt: &now},
+	}
+	for i := range nodes {
+		nodes[i].Config = "{}"
+	}
+	if err := db.Create(&nodes).Error; err != nil {
+		t.Fatal(err)
+	}
+	jump, target, unverified, otherJump := &nodes[0], &nodes[1], &nodes[2], &nodes[3]
+	save := func(node *model.Node, jumpID *uint) (network.NodeAdministrationRecord, error) {
+		return service.SaveSSH(ctx, 1, node.ID, network.NodeSSHConfigurationChange{
+			SSHHost: node.SSHHost, SSHPort: node.SSHPort, SSHUser: node.SSHUser, SSHAuthMethod: node.SSHAuthMethod,
+			SSHPwdCiphertext: node.SSHPwd, SSHPrivilegeMode: node.SSHPrivilegeMode, SSHJumpNodeID: jumpID,
+		})
+	}
+	assertRejected := func(node *model.Node, jumpID *uint) {
+		t.Helper()
+		_, err := save(node, jumpID)
+		var validation *network.NodeAdministrationValidation
+		if !errors.As(err, &validation) || validation.Fields["ssh_jump_node_id"] == "" {
+			t.Fatalf("expected jump field error, got %v", err)
+		}
+	}
+	assertRejected(target, &target.ID)
+	assertRejected(target, &unverified.ID)
+	missing := otherJump.ID + 100
+	assertRejected(target, &missing)
+	page, err := (Inventory{DB: db}).ListNodes(ctx, network.NodeInventoryQuery{SSHJumpForNodeID: target.ID, Paged: true, Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.Total != 2 || page.Items[0].Node.ID != otherJump.ID {
+		t.Fatalf("jump inventory = %+v, error = %v", page, err)
+	}
+	updated, err := save(target, &jump.ID)
+	if err != nil || updated.SSHJumpNodeID == nil || *updated.SSHJumpNodeID != jump.ID || updated.SSHVerifiedAt != nil || updated.SSHHostKeyFingerprint != target.SSHHostKeyFingerprint {
+		t.Fatalf("saved jump = %+v, error = %v", updated, err)
+	}
+	assertRejected(unverified, &target.ID)
+	assertRejected(jump, &otherJump.ID)
+	runtime, err := (Inventory{DB: db}).RuntimeNode(ctx, target.ID)
+	if err != nil || runtime.Node.SSHJumpNodeID == nil || *runtime.Node.SSHJumpNodeID != jump.ID {
+		t.Fatalf("runtime route = %+v, error = %v", runtime.Node.SSHJumpNodeID, err)
+	}
+	updated, err = save(target, nil)
+	if err != nil || updated.SSHJumpNodeID == nil || *updated.SSHJumpNodeID != jump.ID {
+		t.Fatalf("omitted route = %+v, error = %v", updated, err)
+	}
+	var direct uint
+	updated, err = save(target, &direct)
+	if err != nil || updated.SSHJumpNodeID != nil {
+		t.Fatalf("cleared route = %+v, error = %v", updated, err)
+	}
+}
+
+func TestSSHCleanupIdentityDistinguishesJumpRoutesAndMatchesPinnedKeys(t *testing.T) {
+	db, _ := administrationFixture(t)
+	jumpID := uint(12)
+	row := model.Node{Name: "target", Config: "{}", SSHHost: "private.example", SSHPort: 22, SSHJumpNodeID: &jumpID, SSHHostKeyFingerprint: "shared-key"}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	guard := NodeCleanupGuard{DB: db}
+	for _, tc := range []struct {
+		jumpID uint
+		key    string
+		want   bool
+	}{
+		{jumpID: 0},
+		{jumpID: jumpID + 1},
+		{jumpID: jumpID, want: true},
+		{jumpID: jumpID + 1, key: "shared-key", want: true},
+	} {
+		inUse, err := guard.TargetInUse(context.Background(), " PRIVATE.example ", 22, tc.jumpID, tc.key)
+		if err != nil || inUse != tc.want {
+			t.Fatalf("route %d with key %q: in use=%t, error=%v", tc.jumpID, tc.key, inUse, err)
+		}
+	}
+	if err := retirementHostExclusive(db, row); err != nil {
+		t.Fatalf("the current node must not count as a shared host: %v", err)
+	}
+}

@@ -155,19 +155,34 @@ func (s NodeAdministration) UpdateNodeSSHConfiguration(ctx context.Context, acto
 			"ssh_privilege_mode":         change.SSHPrivilegeMode, "ssh_privilege_password": change.SSHPrivilegeCiphertext,
 			"ssh_verified_at": nil,
 		}
+		if change.SSHJumpNodeID != nil {
+			jumpID := *change.SSHJumpNodeID
+			updates["ssh_jump_node_id"] = nil
+			if jumpID != 0 {
+				if err := validateNodeSSHJump(tx, row.ID, jumpID); err != nil {
+					return err
+				}
+				updates["ssh_jump_node_id"] = jumpID
+			}
+		}
 		if change.ResetHostKey {
 			updates["ssh_host_key_fingerprint"] = ""
 		}
 		if err := tx.Model(&model.Node{}).Where("id = ?", row.ID).Updates(updates).Error; err != nil {
 			return err
 		}
-		if err := createNodeAdministrationAudit(tx, admin, "node.ssh_config.update", row.ID, fmt.Sprintf("auth_method=%s privilege_mode=%s target_changed=%t", change.SSHAuthMethod, change.SSHPrivilegeMode, change.ResetHostKey)); err != nil {
+		detail := fmt.Sprintf("auth_method=%s privilege_mode=%s target_changed=%t", change.SSHAuthMethod, change.SSHPrivilegeMode, change.ResetHostKey)
+		if change.SSHJumpNodeID != nil && *change.SSHJumpNodeID != row.SSHJumpID() {
+			detail += fmt.Sprintf(" ssh_jump_node_id=%d", *change.SSHJumpNodeID)
+		}
+		if err := createNodeAdministrationAudit(tx, admin, "node.ssh_config.update", row.ID, detail); err != nil {
 			return err
 		}
-		if err := tx.First(&row, row.ID).Error; err != nil {
+		var updated model.Node
+		if err := tx.First(&updated, row.ID).Error; err != nil {
 			return err
 		}
-		out = nodeAdministrationRecord(row)
+		out = nodeAdministrationRecord(updated)
 		return nil
 	})
 	return
@@ -337,7 +352,7 @@ func nodeAdministrationRecord(row model.Node) network.NodeAdministrationRecord {
 		LastSeenAt: row.LastSeenAt, LastSyncAt: row.LastSyncAt, Version: row.Version,
 		SSHHost: row.SSHHost, SSHPort: row.SSHPort, SSHUser: row.SSHUser, SSHAuthMethod: row.SSHAuthMethod,
 		SSHPrivilegeMode: row.SSHPrivilegeMode, SSHPrivilegeConfigured: row.SSHPrivilegePassword != "",
-		SSHHostKeyFingerprint: row.SSHHostKeyFingerprint, SSHVerifiedAt: row.SSHVerifiedAt,
+		SSHHostKeyFingerprint: row.SSHHostKeyFingerprint, SSHVerifiedAt: row.SSHVerifiedAt, SSHJumpNodeID: row.SSHJumpNodeID,
 		ConnectorLastSeenAt: row.ConnectorLastSeenAt, ConnectorOnline: row.ConnectorOnline,
 		UptimeSeconds: row.UptimeSeconds, ActiveFlows: row.ActiveFlows,
 		Observation: nodeCounterEvidence(row),

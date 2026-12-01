@@ -226,7 +226,7 @@ func (s NodeRetirement) start(ctx context.Context, actor, id uint, mode string, 
 		row.State = "queued"
 		row.LastError = ""
 		payload, _ := json.Marshal(network.NodeRetirementRunInput{Revision: network.NodeRetirementRevision, NodeID: id})
-		resource := network.NodeCleanupResource(node.SSHHost, node.SSHPort)
+		resource := network.NodeCleanupResource(node.SSHHost, node.SSHPort, node.SSHJumpID())
 		if node.SSHHost == "" || mode == "detach" || mode == "delete" {
 			resource = fmt.Sprintf("node-retirement:%d", id)
 		}
@@ -307,13 +307,8 @@ func (s NodeRetirement) Finalize(ctx context.Context, id uint, runID string) err
 			}
 		}
 
-		if _, err := (NodeRemoval{DB: tx, FinalizingRetirement: true}).RemoveNode(ctx, row.ActorID, id); err != nil {
+		if _, err := (NodeRemoval{DB: tx, FinalizingRetirement: true, hardDelete: row.Mode == "delete"}).RemoveNode(ctx, row.ActorID, id); err != nil {
 			return err
-		}
-		if row.Mode == "delete" {
-			if err := finalizeManagedNodeDeletion(tx, id); err != nil {
-				return err
-			}
 		}
 		return tx.Model(&row).Updates(map[string]any{"state": "succeeded", "last_error": ""}).Error
 	})

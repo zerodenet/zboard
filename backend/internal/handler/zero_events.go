@@ -140,6 +140,9 @@ func (h *handlers) zeroEventHandler(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, err.Error())
 			return
 		}
+		if h.writePortForwardTrafficReceipt(w, r, node.ID, event, flow) {
+			return
+		}
 		if flow.PrincipalKey == "" {
 			BadRequest(w, "flow event has no attributable principal_key")
 			return
@@ -172,6 +175,9 @@ func (h *handlers) zeroEventHandler(w http.ResponseWriter, r *http.Request) {
 	flow, err := parseZeroFlowProjection(event)
 	if err != nil {
 		BadRequest(w, err.Error())
+		return
+	}
+	if h.writePortForwardTrafficReceipt(w, r, node.ID, event, flow) {
 		return
 	}
 	if flow.PrincipalKey == "" {
@@ -425,6 +431,12 @@ func parseZeroFlowProjection(event zeroEventEnvelope) (zeroFlowProjection, error
 	inboundTag, err := zeroFlowInboundTag(payload, record)
 	if err != nil {
 		return zeroFlowProjection{}, err
+	}
+	if _, forward := network.ParsePortForwardTag(inboundTag); forward {
+		// Use the ingress boundary when the kernel supplies per-side counters.
+		// Its generic flow totals can instead reflect the larger egress side.
+		bytesUp = zeroPortForwardTrafficCounter(payload, traffic, "inbound_rx_bytes", bytesUp)
+		bytesDown = zeroPortForwardTrafficCounter(payload, traffic, "inbound_tx_bytes", bytesDown)
 	}
 	return zeroFlowProjection{InboundTag: inboundTag, FlowID: flowID, Revision: revision, PrincipalKey: principal, BytesUp: bytesUp, BytesDown: bytesDown}, nil
 }

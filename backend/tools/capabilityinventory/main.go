@@ -166,6 +166,7 @@ var explicitModelOwners = map[string]string{
 	"PluginOperation":                    "extensions",
 	"PluginVersion":                      "extensions",
 	"ClosedEntitlement":                  "entitlements",
+	"ProtocolAccountingEndpoint":         "metering",
 	"ProtocolCredential":                 "entitlements",
 	"ProtocolDeployment":                 "resources",
 	"ProtocolEndpoint":                   "resources",

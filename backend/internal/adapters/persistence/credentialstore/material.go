@@ -45,8 +45,8 @@ func lookupMaterialBinding(db *gorm.DB, node uint, principal string) (model.Prot
 	if err = VerifyMaterialBinding(root, node, principal); err != nil {
 		return model.ProtocolCredential{}, fmt.Errorf("%w: signed binding verification failed", ErrPrincipalIndexPending)
 	}
-	var endpoint model.ProtocolEndpoint
-	if err = db.Unscoped().First(&endpoint, binding.EndpointID).Error; err != nil {
+	endpoint, err := AccountingEndpoint(db, binding.EndpointID)
+	if err != nil {
 		return model.ProtocolCredential{}, err
 	}
 	// Attribution follows the signed historical node identity, rather than a
@@ -63,4 +63,18 @@ func VerifyMaterialBinding(root model.ProtocolCredential, node uint, principal s
 		return errors.New("subscription credential attribution does not match its signed binding")
 	}
 	return nil
+}
+
+// AccountingEndpoint reads live inputs or the last inputs frozen at deletion.
+func AccountingEndpoint(db *gorm.DB, id uint) (model.ProtocolEndpoint, error) {
+	var endpoint model.ProtocolEndpoint
+	err := db.Unscoped().First(&endpoint, id).Error
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return endpoint, err
+	}
+	var inputs model.ProtocolAccountingEndpoint
+	if err := db.First(&inputs, id).Error; err != nil {
+		return endpoint, err
+	}
+	return model.ProtocolEndpoint{ID: inputs.ID, Port: inputs.Port, PublicPort: inputs.PublicPort, MultiplierMilli: inputs.MultiplierMilli}, nil
 }

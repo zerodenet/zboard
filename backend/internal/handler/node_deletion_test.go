@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
+	"gorm.io/gorm"
 )
 
 func TestDeleteOfflineNodeDeletesProviderDNSWithoutSSHAndKeepsCertificateHistory(t *testing.T) {
@@ -86,9 +88,7 @@ func TestDeleteOfflineNodeDeletesProviderDNSWithoutSSHAndKeepsCertificateHistory
 			executor := jobs.Executor{Store: jobstore.New(f.h.db), Worker: "delete-test", Timeout: time.Minute, Handlers: map[string]jobs.Handler{network.NodeRetirementHandler: service.Execute}}
 			err := executor.RunOne(context.Background())
 			var after model.Node
-			if e := f.h.db.First(&after, node.ID).Error; e != nil {
-				t.Fatal(e)
-			}
+			nodeErr := f.h.db.First(&after, node.ID).Error
 			progress, e := service.Repository.Read(t.Context(), node.ID)
 			if e != nil {
 				t.Fatal(e)
@@ -96,7 +96,7 @@ func TestDeleteOfflineNodeDeletesProviderDNSWithoutSSHAndKeepsCertificateHistory
 			var dns int64
 			f.h.db.Model(&model.ManagedDNSRecord{}).Where("node_id = ?", node.ID).Count(&dns)
 			if scenario == "permission_denied" {
-				if err == nil || dns != 2 || after.LifecycleStatus != "deleting" || progress.State != "failed" || deleted.Load() != 0 {
+				if err == nil || nodeErr != nil || dns != 2 || after.LifecycleStatus != "deleting" || progress.State != "failed" || deleted.Load() != 0 {
 					t.Fatal("provider failure was reported as deletion", err, dns, progress)
 				}
 				return
@@ -105,7 +105,7 @@ func TestDeleteOfflineNodeDeletesProviderDNSWithoutSSHAndKeepsCertificateHistory
 			if scenario == "ownership_mismatch" || scenario == "shared" {
 				wantDeleted = 1
 			}
-			if err != nil || deleted.Load() != wantDeleted || dns != 0 || after.LifecycleStatus != "archived" || progress.State != "succeeded" {
+			if err != nil || deleted.Load() != wantDeleted || dns != 0 || !errors.Is(nodeErr, gorm.ErrRecordNotFound) || progress.State != "succeeded" {
 				t.Fatal("offline DNS deletion did not finish", err, deleted.Load(), dns, progress)
 			}
 			unconfirmed := 0
@@ -136,7 +136,7 @@ func TestDeleteOfflineNodeDeletesProviderDNSWithoutSSHAndKeepsCertificateHistory
 				}
 			}
 			var retained model.ManagedCertificate
-			if e := f.h.db.First(&retained, cert.ID).Error; e != nil || retained.Status != "deleted" || retained.ProviderAccountID != nil || retained.AutoRenew {
+			if e := f.h.db.First(&retained, cert.ID).Error; !errors.Is(e, gorm.ErrRecordNotFound) {
 				t.Fatal("managed certificate/provider association remained", retained, e)
 			}
 			var history int64
@@ -266,7 +266,7 @@ func TestNodeDeletionResumesKeepingRemainingDNSAfterProviderFailure(t *testing.T
 		t.Fatal("panel DNS management remained", remainingDNS, err)
 	}
 	var after model.Node
-	if err := f.h.db.First(&after, node.ID).Error; err != nil || after.LifecycleStatus != "archived" {
+	if err := f.h.db.First(&after, node.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("node deletion remained incomplete", after.LifecycleStatus, err)
 	}
 }

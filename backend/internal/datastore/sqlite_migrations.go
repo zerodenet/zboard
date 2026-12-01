@@ -27,7 +27,7 @@ func databaseModels() []interface{} {
 	return []interface{}{
 		&model.PluginAuthorization{}, &model.PluginData{}, &model.PluginMigration{},
 		&model.AccountSubject{}, &model.AccountCleanupState{}, &model.User{}, &model.ExternalIdentity{}, &model.Installation{}, &model.SystemConfig{}, &model.Announcement{}, &model.AnnouncementRead{},
-		&model.Plan{}, &model.PlanSKU{}, &model.PlanSKUOperation{}, &model.Node{}, &model.NodeGroup{}, &model.ProtocolEndpoint{},
+		&model.Plan{}, &model.PlanSKU{}, &model.PlanSKUOperation{}, &model.Node{}, &model.NodeGroup{}, &model.ProtocolEndpoint{}, &model.ProtocolAccountingEndpoint{},
 		&model.NodeGroupEndpoint{}, &model.Subscription{}, &model.SubscriptionMutation{}, &model.Order{}, &model.PaymentEvent{}, &model.WalletAccount{}, &model.WalletEntry{}, &model.PaymentAttempt{}, &model.PaymentReceipt{}, &model.OrderFunding{}, &model.WalletAdjustment{}, &model.WalletPayoutResult{}, &model.OrderValueBudget{}, &model.SubscriptionValueSettlement{}, &model.SubscriptionValueSettlementSource{}, &model.SubscriptionAutomaticRenewal{}, &model.AutomaticRenewalScan{}, &model.ConsumptionRefund{},
 		&model.SubscriptionMember{}, &model.SubscriptionToken{}, &model.SubscriptionTemplate{},
 		&model.SubscriptionRuleSet{}, &model.SubscriptionTemplateRuleSetBinding{}, &model.ProtocolCredential{},
@@ -37,7 +37,7 @@ func databaseModels() []interface{} {
 		&model.Task{}, &model.TaskItem{}, &model.MailDeliveryAttempt{}, &model.SubscriptionAlert{}, &model.SubscriptionAlertScan{}, &model.ProtocolDeployment{}, &model.QuotaEvent{},
 		&model.NodeKernelState{}, &model.NodeOperation{}, &model.NodeRetirement{}, &model.ProviderAccount{}, &model.ManagedDNSRecord{},
 		&model.ProviderOperation{}, &model.ManagedCertificate{}, &model.CertificateProtocolEndpoint{},
-		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.NodeGroupNetworkEntry{},
+		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.NodeGroupNetworkEntry{}, &model.PortForward{}, &model.PortForwardFlowCursor{}, &model.PortForwardHour{},
 	}
 }
 
@@ -61,6 +61,12 @@ func runSQLiteMigrations(db *gorm.DB) error {
 		return err
 	}
 	if err := reconcileSQLiteOperationalTables(db); err != nil {
+		return err
+	}
+	if err := reconcileOrderCatalogHistorySchema(db); err != nil {
+		return err
+	}
+	if err := reconcileNetworkHardDeleteSchema(db); err != nil {
 		return err
 	}
 	if err := reconcileProtocolEndpointDeliverySchema(db); err != nil {

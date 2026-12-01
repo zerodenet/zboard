@@ -198,9 +198,13 @@ func TestProtocolDeletionRetainsFinancialIdentitiesAndIsIdempotent(t *testing.T)
 	db.Callback().Query().Remove("no_history_during_delete")
 	db.Callback().Update().Remove("no_history_during_delete")
 	db.Callback().Delete().Remove("no_history_during_delete")
-	var retained model.ProtocolEndpoint
-	if err := db.Unscoped().First(&retained, endpoint.ID).Error; err != nil || !retained.DeletedAt.Valid || retained.IsActive {
-		t.Fatal(retained, err)
+	var removed model.ProtocolEndpoint
+	if err := db.Unscoped().First(&removed, endpoint.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("endpoint was not physically deleted", err)
+	}
+	var billing model.ProtocolAccountingEndpoint
+	if err := db.First(&billing, endpoint.ID).Error; err != nil || billing.MultiplierMilli != endpoint.MultiplierMilli || billing.Port != endpoint.Port {
+		t.Fatal("deleted endpoint billing inputs lost", billing, err)
 	}
 	var afterTraffic model.TrafficRecord
 	var afterUsage model.FlowUsage

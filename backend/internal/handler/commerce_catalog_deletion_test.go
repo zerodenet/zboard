@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/zerodenet/zboard/backend/internal/model"
+	"gorm.io/gorm"
 )
 
 func deleteCatalog(t *testing.T, f orderFixture, id uint, plan bool) *httptest.ResponseRecorder {
@@ -22,7 +25,7 @@ func deleteCatalog(t *testing.T, f orderFixture, id uint, plan bool) *httptest.R
 	return w
 }
 
-func TestCatalogDeletionPreservesSubscriptionsAndPendingOrderSnapshots(t *testing.T) {
+func TestCatalogDeletionRejectsReferencedCatalogWithoutBreakingFulfillment(t *testing.T) {
 	for _, plan := range []bool{false, true} {
 		t.Run(fmt.Sprintf("plan=%t", plan), func(t *testing.T) {
 			f := newOrderFixture(t)
@@ -36,64 +39,94 @@ func TestCatalogDeletionPreservesSubscriptionsAndPendingOrderSnapshots(t *testin
 			if plan {
 				id = f.planRecord.ID
 			}
-			for i := 0; i < 2; i++ {
-				if w := deleteCatalog(t, f, id, plan); w.Code != 200 {
-					t.Fatal(w.Code, w.Body.String())
-				}
+			if w := deleteCatalog(t, f, id, plan); w.Code != http.StatusConflict {
+				t.Fatal(w.Code, w.Body.String())
 			}
 			var sku model.PlanSKU
-			if err := f.h.db.First(&sku, f.skuRecord.ID).Error; err != nil || sku.ArchivedAt == nil || sku.IsActive {
-				t.Fatal("SKU archive", sku, err)
+			if err := f.h.db.First(&sku, f.skuRecord.ID).Error; err != nil || sku.ArchivedAt != nil || sku.IsActive != f.skuRecord.IsActive {
+				t.Fatal("rejected deletion changed SKU", sku, err)
 			}
 			var product model.Plan
-			f.h.db.First(&product, f.planRecord.ID)
-			if product.IsActive || (plan && product.ArchivedAt == nil) {
-				t.Fatal("product still published", product)
+			if err := f.h.db.First(&product, f.planRecord.ID).Error; err != nil || product.ArchivedAt != nil || product.IsActive != f.planRecord.IsActive {
+				t.Fatal("rejected deletion changed product", product, err)
 			}
 			var after model.Subscription
-			f.h.db.First(&after, before.ID)
-			if before != after {
-				t.Fatal("existing service changed", before, after)
+			if err := f.h.db.First(&after, before.ID).Error; err != nil || before != after {
+				t.Fatal("existing service changed", before, after, err)
 			}
-			if code := f.get(t, fmt.Sprintf("/api/v1/admin/plan-skus/%d", sku.ID), f.h.PlanSKUGetCommerceHandler, nil); code != 404 {
-				t.Fatal("deleted SKU visible", code)
-			}
-			if plan {
-				if code := f.get(t, fmt.Sprintf("/api/v1/admin/plans/%d", product.ID), f.h.PlanDetailHandler, nil); code != 404 {
-					t.Fatal("deleted product visible", code)
-				}
-			} else {
-				var page struct {
-					Items []commercePlanSKUItem
-					Total int64
-				}
-				if code := f.get(t, fmt.Sprintf("/api/v1/admin/plans/%d/skus", product.ID), f.h.PlanSKUListCommerceHandler, &page); code != 200 || page.Total != 0 {
-					t.Fatal("deleted SKU listed", code, page)
-				}
-			}
-			// An order already placed keeps the commercial terms captured at creation.
 			settled := f.paid(t, pending.ID)
-			if settled.SubscriptionID == 0 {
-				t.Fatal("pending order lost fulfillment")
-			}
 			var created model.Subscription
-			f.h.db.First(&created, settled.SubscriptionID)
-			if created.FlowTotal != pending.TrafficBytes || created.PlanID != pending.PlanID || created.PlanSKUID != pending.PlanSKUID {
-				t.Fatal("order snapshot lost", created, pending)
+			if err := f.h.db.First(&created, settled.SubscriptionID).Error; err != nil || created.FlowTotal != pending.TrafficBytes || created.PlanID != pending.PlanID || created.PlanSKUID != pending.PlanSKUID {
+				t.Fatal("order snapshot lost", created, pending, err)
 			}
-			w := httptest.NewRecorder()
-			f.h.OrderCreateCommerceValidatedHandler(w, announcementRequest(http.MethodPost, "/api/v1/orders", f.token, fmt.Sprintf(`{"plan_sku_id":%d}`, sku.ID)))
-			if w.Code == 200 {
-				t.Fatal("deleted SKU still sold")
-			}
-			var count int64
-			action := "plan.sku.delete"
+		})
+	}
+}
+
+func TestCatalogDeletionPhysicallyRemovesUnreferencedRows(t *testing.T) {
+	for _, plan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plan=%t", plan), func(t *testing.T) {
+			f := newOrderFixture(t)
+			id := f.skuRecord.ID
 			if plan {
-				action = "plan.delete"
+				id = f.planRecord.ID
 			}
-			f.h.db.Model(&model.AuditLog{}).Where("action = ?", action).Count(&count)
-			if count != 1 {
-				t.Fatal("deletion audit replayed", count)
+			if w := deleteCatalog(t, f, id, plan); w.Code != http.StatusOK {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			if err := f.h.db.First(&model.PlanSKU{}, f.skuRecord.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatal("SKU record remains", err)
+			}
+			var product model.Plan
+			err := f.h.db.First(&product, f.planRecord.ID).Error
+			if plan && !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatal("plan record remains", err)
+			}
+			if !plan && (err != nil || product.IsActive) {
+				t.Fatal("plan without a purchasable SKU should be draft", product, err)
+			}
+		})
+	}
+}
+
+func TestCatalogDeletionAllowsHistoryAndBlocksOrdersThatCanStillSettle(t *testing.T) {
+	for _, plan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plan=%t", plan), func(t *testing.T) {
+			f := newOrderFixture(t)
+			id := f.skuRecord.ID
+			if plan {
+				id = f.planRecord.ID
+			}
+			order := f.create(t, 0)
+			for _, status := range []string{"pending", "failed"} {
+				if err := f.h.db.Model(&model.Order{}).Where("id = ?", order.ID).Update("status", status).Error; err != nil {
+					t.Fatal(err)
+				}
+				if w := deleteCatalog(t, f, id, plan); w.Code != http.StatusConflict {
+					t.Fatal(status, w.Code, w.Body.String())
+				}
+			}
+			settled := f.paid(t, order.ID)
+			if w := deleteCatalog(t, f, id, plan); w.Code != http.StatusConflict {
+				t.Fatal("live subscription did not protect its catalog", w.Code, w.Body.String())
+			}
+			// Model a historical sale whose subscription has already been removed.
+			if err := f.h.db.Where("id = ?", settled.SubscriptionID).Delete(&model.Subscription{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			var before model.Order
+			if err := f.h.db.First(&before, order.ID).Error; err != nil || before.FulfilledAt == nil || before.PurchaseSnapshot == "" {
+				t.Fatal("expected fulfilled order with its purchase snapshot", err)
+			}
+			if w := deleteCatalog(t, f, id, plan); w.Code != http.StatusOK {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			var after model.Order
+			if err := f.h.db.First(&after, order.ID).Error; err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatal("catalog deletion changed the historical order", err)
+			}
+			if err := f.h.db.First(&model.PlanSKU{}, f.skuRecord.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatal("catalog row remains", err)
 			}
 		})
 	}

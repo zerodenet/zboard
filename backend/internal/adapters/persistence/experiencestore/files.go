@@ -3,7 +3,6 @@ package experiencestore
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/capabilities/experience"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -78,8 +77,8 @@ func (s Files) ReadFile(ctx context.Context, actor experience.TicketActor, id st
 	return storedFile(row), nil
 }
 
-func (s Files) DeleteFile(ctx context.Context, actor experience.TicketActor, id string, now time.Time) (out experience.StoredFile, err error) {
-	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (s Files) DeleteFile(ctx context.Context, actor experience.TicketActor, id string, removeBlob func(context.Context, string) error) error {
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := currentExperienceUser(tx, actor.ID, actor.IsAdmin); err != nil {
 			return err
 		}
@@ -105,8 +104,9 @@ func (s Files) DeleteFile(ctx context.Context, actor experience.TicketActor, id 
 				return experience.ErrFileInUse
 			}
 		}
-		out = storedFile(row)
-		return tx.Model(&row).Update("deleted_at", now).Error
+		if err := tx.Delete(&row).Error; err != nil {
+			return err
+		}
+		return removeBlob(ctx, row.ID)
 	})
-	return out, err
 }

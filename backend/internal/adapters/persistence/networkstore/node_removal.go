@@ -18,10 +18,11 @@ import (
 type NodeRemoval struct {
 	DB                   *gorm.DB
 	FinalizingRetirement bool
+	hardDelete           bool
 }
 
-// RemoveNode archives management, never historical identity. Remote changes are
-// owned exclusively by the durable retirement plan, not an after-delete job.
+// RemoveNode withdraws local management. A completed delete command removes
+// the node row, while retire and detach keep their archived node record.
 func (s NodeRemoval) RemoveNode(ctx context.Context, actor, id uint) (out network.NodeRemovalFacts, err error) {
 	err = jobstore.New(s.DB).WithLedgerLock(ctx, func(tx *gorm.DB) error {
 		admin, err := providerAdmin(tx, actor)
@@ -32,7 +33,7 @@ func (s NodeRemoval) RemoveNode(ctx context.Context, actor, id uint) (out networ
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, id).Error; err != nil {
 			return removalError(err)
 		}
-		if node.LifecycleStatus == "archived" {
+		if node.LifecycleStatus == "archived" && !s.hardDelete {
 			return nil
 		}
 		if !s.FinalizingRetirement {
@@ -45,7 +46,7 @@ func (s NodeRemoval) RemoveNode(ctx context.Context, actor, id uint) (out networ
 			}
 		}
 		var endpoints []uint
-		if err := tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ?", id).Pluck("id", &endpoints).Error; err != nil {
+		if err := tx.Unscoped().Model(&model.ProtocolEndpoint{}).Where("node_id = ?", id).Pluck("id", &endpoints).Error; err != nil {
 			return err
 		}
 		blockers, err := nodeRemovalBlockers(tx, id, endpoints)
@@ -87,6 +88,13 @@ func (s NodeRemoval) RemoveNode(ctx context.Context, actor, id uint) (out networ
 		}
 		if err := observationstore.Tombstone(tx, id, node.AssetTag); err != nil {
 			return err
+		}
+		if s.hardDelete {
+			if err := finalizeManagedNodeDeletion(tx, id); err != nil {
+				return err
+			}
+			detail, _ := json.Marshal(out.Cleanup)
+			return tx.Create(&model.AuditLog{UserID: &admin.ID, Actor: admin.Email, Action: "node.delete", Target: fmt.Sprintf("node:%d", id), Detail: fmt.Sprintf("name=%s cleanup=%s", node.Name, detail)}).Error
 		}
 		now := time.Now().UTC()
 		if err := tx.Model(&node).Updates(map[string]any{

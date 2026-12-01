@@ -131,3 +131,31 @@ func TestTrafficDailyTrendPreservesQuarterHourTimezoneBoundaries(t *testing.T) {
 		t.Fatalf("calendar points %+v", result.Snapshot.Points)
 	}
 }
+
+func TestTrafficMonthlyComparisonUsesHourlySummariesForBothMonths(t *testing.T) {
+	db := trafficAggregateDB(t)
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 7, 30, 22, 30, 0, 0, zone)
+	db = db.Session(&gorm.Session{NowFunc: func() time.Time { return now }})
+	for _, month := range []time.Month{time.June, time.July} {
+		from := time.Date(2026, month, 1, 0, 0, 0, 0, zone).UTC()
+		to := time.Date(2026, month, 30, 22, 30, 0, 0, zone).UTC()
+		// Complete hours only exist in the projection in this fixture so an
+		// accidental raw-month fallback cannot return the expected total.
+		hour := model.TrafficRecord{At: from.Add(time.Hour), UsedBytes: int64(month) * 10}
+		if err := addTrafficHourly(db, []model.TrafficRecord{hour}); err != nil {
+			t.Fatal(err)
+		}
+		for i, edge := range []time.Time{to.Add(-time.Minute), to.Add(time.Minute)} {
+			key := fmt.Sprintf("edge-%d-%d", month, i)
+			record := model.TrafficRecord{At: edge, UsedBytes: int64(i+1) * 3, ReportID: key, Nonce: key}
+			if err := db.Create(&record).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got int64
+		if err := TrafficAggregateSource(db, from, to, TrafficScope{}).Select("COALESCE(SUM(used_bytes), 0)").Scan(&got).Error; err != nil || got != hour.UsedBytes+3 {
+			t.Fatalf("%s total = %d, want %d: %v", month, got, hour.UsedBytes+3, err)
+		}
+	}
+}

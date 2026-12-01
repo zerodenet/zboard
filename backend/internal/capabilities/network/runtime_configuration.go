@@ -83,7 +83,14 @@ type RuntimeConfigurationNetworkEntry struct {
 	ProxyPool     *RuntimeConfigurationProxyPool
 }
 
+type RuntimePortForward struct {
+	ID                           uint
+	ListenAddress, TargetAddress string
+	Port, TargetPort             int
+}
+
 type RuntimeConfigurationSnapshot struct {
+	PortForwards   []RuntimePortForward
 	SiteURL        string
 	Endpoints      []RuntimeConfigurationEndpoint
 	NetworkEntries []RuntimeConfigurationNetworkEntry

@@ -291,6 +291,10 @@ func (s *Services) ProxyPoolSubscriptions(cipher network.ProviderCredentialCiphe
 	return network.ProxyPoolSubscriptions{Repository: networkstore.ProxyPoolSubscriptions{DB: s.Identity.db}, Cipher: cipher, Inspector: inspector}
 }
 
+func (s *Services) PortForwards() networkstore.PortForwards {
+	return networkstore.PortForwards{DB: s.Identity.db}
+}
+
 func (s *Services) NetworkEntryMutations(cipher network.ProviderCredentialCipher, inspector network.ProxyPoolConfigurationInspector) network.NetworkEntryMutations {
 	return network.NetworkEntryMutations{Repository: networkstore.NetworkEntryMutations{DB: s.Identity.db}, Cipher: cipher, Inspector: inspector}
 }

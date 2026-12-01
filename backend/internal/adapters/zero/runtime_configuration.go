@@ -121,6 +121,25 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		return nil, "", err
 	}
 	inbounds = config["inbounds"].([]map[string]interface{})
+	ports := make(map[int]bool, len(inbounds))
+	for _, inbound := range inbounds {
+		listen, _ := inbound["listen"].(map[string]interface{})
+		if port, ok := listen["port"].(int); ok {
+			ports[port] = true
+		}
+	}
+	for _, forward := range request.Snapshot.PortForwards {
+		if ports[forward.Port] {
+			return nil, "", fmt.Errorf("端口转发 %d 的监听端口 %d 已占用", forward.ID, forward.Port)
+		}
+		ports[forward.Port] = true
+		inbounds = append(inbounds, map[string]interface{}{
+			"tag":      network.PortForwardTag(forward.ID),
+			"listen":   map[string]interface{}{"address": forward.ListenAddress, "port": forward.Port},
+			"udp":      map[string]interface{}{"enabled": true},
+			"protocol": map[string]interface{}{"type": "direct", "target": forward.TargetAddress, "port": forward.TargetPort},
+		})
+	}
 	if len(inbounds) == 0 {
 		inbounds = append(inbounds, BootstrapControlInbound())
 	}

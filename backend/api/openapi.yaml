@@ -1576,6 +1576,65 @@ paths:
       responses:
         "200": { description: Deleted }
         "400": { description: Pool is still referenced }
+  /api/v1/admin/port-forwards:
+    get:
+      tags: [admin, nodes]
+      summary: List shared TCP/UDP forwards and bidirectional listener usage
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [today, month, all], default: month }, description: UTC reporting period. }
+      responses:
+        "200": { description: Rules and hourly totals. A null counter indicates an unobserved listener in the selected period. }
+    post:
+      tags: [admin, nodes]
+      summary: Atomically create shared TCP/UDP forwards on a managed node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, listen_address, mappings]
+              properties:
+                node_id: { type: integer, format: int64, minimum: 1 }
+                listen_address: { type: string }
+                mappings:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [port, target_address, target_port]
+                    properties:
+                      port: { type: integer, minimum: 1, maximum: 65535 }
+                      target_address: { type: string }
+                      target_port: { type: integer, minimum: 1, maximum: 65535 }
+      responses:
+        "200": { description: Rules saved and node configuration publication queued }
+        "400": { description: Invalid or conflicting rules }
+  /api/v1/admin/port-forwards/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    put:
+      tags: [admin, nodes]
+      summary: Enable or disable a shared forward
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200": { description: State saved and node configuration publication queued }
+        "404": { description: Forward missing }
+    delete:
+      tags: [admin, nodes]
+      summary: Delete a shared forward and queue listener removal
+      responses:
+        "200": { description: Rule deleted and node configuration publication queued }
+        "404": { description: Forward missing }
   /api/v1/admin/network-entries:
     get:
       tags: [admin, nodes]
@@ -1594,6 +1653,39 @@ paths:
       responses:
         "200": { description: Entry saved and A/B publication queued; no subscription delivery until explicitly assigned to a node group }
         "400": { description: "Invalid reference, port conflict, proxy path or incompatible legacy credential ports" }
+  /api/v1/admin/network-entries/batch:
+    post:
+      tags: [admin, nodes]
+      summary: Batch create managed TCP/UDP listeners on one IX node
+      description: Saves all entries in one transaction and queues publication. An external front node maps its public ports to the IX listener ports. Node group assignments are managed separately.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, address, listen_address, ports]
+              properties:
+                node_id: { type: integer, format: int64, minimum: 1 }
+                address: { type: string, description: Front address clients connect to }
+                listen_address: { type: string, description: Address on the IX node }
+                ports:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [endpoint_id, port]
+                    properties:
+                      endpoint_id: { type: integer, format: int64, minimum: 1 }
+                      port: { type: integer, minimum: 1, maximum: 65535 }
+                      public_port: { type: integer, minimum: 1, maximum: 65535 }
+                      network: { type: string, enum: [tcp, tcp_udp], default: tcp_udp }
+                      name: { type: string, maxLength: 80 }
+      responses:
+        "200": { description: Entries saved atomically and configuration publication queued }
+        "400": { description: Invalid or conflicting rule with a row number where applicable }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/admin/network-entries/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
@@ -2810,6 +2902,7 @@ paths:
         - { name: lifecycle_status, in: query, schema: { type: string, enum: [active, maintenance, retired, deleting, archived] } }
         - { name: enabled, in: query, schema: { type: boolean } }
         - { name: connector_online, in: query, schema: { type: boolean } }
+        - { name: ssh_jump_for_node_id, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Show verified direct SSH nodes eligible as a jump for this node in paginated results. }
         - { name: kernel_status, in: query, schema: { type: string } }
         - { name: sort, in: query, schema: { type: string, enum: [id, name, region, updated_at, last_seen_at] } }
         - { name: direction, in: query, schema: { type: string, enum: [asc, desc] } }
@@ -2903,7 +2996,7 @@ paths:
     delete:
       tags: [nodes]
       summary: Delete a node asset and its local associations
-      description: "Starts the same durable deletion command as POST /admin/nodes/{id}/deletion. Provider DNS with confirmed ownership is cleaned up. Shared records and records whose ownership cannot be confirmed are retained. SSH cleanup is best effort with explicit unconfirmed results. Historical billing identities and records are retained."
+      description: "Starts the same durable deletion command as POST /admin/nodes/{id}/deletion. Provider DNS with confirmed ownership is cleaned up. Shared records and records whose ownership cannot be confirmed are retained. SSH cleanup is best effort with explicit unconfirmed results. After cleanup the node, its protocol services, and managed DNS and certificate records are removed from the panel database. Billing and operation history is retained."
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
       responses:
@@ -3099,8 +3192,8 @@ paths:
     put:
       tags:
         - nodes
-      summary: Update node SSH authentication
-      description: Admin only. Authentication chooses password or private key. The first successful SSH connection automatically records the server host key; later connections reject changes. Current authority and deletion state are rechecked under lock, and the encrypted configuration and audit commit atomically.
+      summary: Update node SSH connection settings
+      description: Admin only. Select direct SSH or a single verified jump node. The jump uses its saved credentials and pinned host key. The first successful target SSH connection records its own host key; later connections reject changes. Current authority and deletion state are rechecked under lock, and the encrypted configuration and audit commit atomically.
       parameters:
         - name: id
           in: path
@@ -3530,13 +3623,14 @@ paths:
     delete:
       tags: [plans, admin]
       summary: Delete a product and its sales specifications
-      description: Removes the entry from the catalog while preserving existing orders, commercial snapshots and subscriptions. Requires a current active administrator. Deleting the last purchasable SKU also moves its product to draft. Repeated deletion is idempotent.
+      description: Permanently removes the plan and its sales specifications. Orders awaiting fulfillment, subscriptions and automatic renewals block deletion. Historical orders retain their original catalog IDs and purchase snapshots. Requires a current active administrator.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Catalog entry deleted }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     get:
       tags:
         - plans
@@ -5336,7 +5430,7 @@ paths:
     delete:
       tags: [nodes, admin]
       summary: Delete a protocol endpoint while preserving historical identity
-      description: Rechecks the active administrator and current dependencies inside the transaction. Group, plan and subscription references and unconfirmed publication work are nonblocking impact warnings. The server and other independently configured protocols are retained; parent associations to the removed protocol are cleared. Competing host deletion remains serialized. Removes current front entries and bindings, revokes current grants, records a terminal deletion marker, and queues runtime withdrawal. Retains the original endpoint identity, traffic records, cumulative cursors, credential ownership and deployment evidence without rewriting their foreign keys. A duplicate delete, including a protocol already deleted with its host, is idempotent. Runtime cleanup is queued only for a newly deleted live endpoint.
+      description: Rechecks the active administrator and current dependencies inside the transaction. Group, plan and subscription references and unconfirmed publication work are nonblocking impact warnings. The server and other independently configured protocols are retained; parent associations to the removed protocol are cleared. Competing host deletion remains serialized. Removes current front entries and bindings, revokes current grants, deletes the endpoint row, and queues runtime withdrawal. Historical records retain their original IDs. The former ports and multiplier remain available for late traffic accounting. A duplicate delete, including a protocol already deleted with its host, is idempotent. Runtime cleanup is queued only for a newly deleted live endpoint.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
       responses:
@@ -5578,13 +5672,14 @@ paths:
     delete:
       tags: [plans, admin]
       summary: Delete a sales specification
-      description: Removes the entry from the catalog while preserving existing orders, commercial snapshots and subscriptions. Requires a current active administrator. Deleting the last purchasable SKU also moves its product to draft. Repeated deletion is idempotent.
+      description: Permanently removes the sales specification. Orders awaiting fulfillment, subscriptions and automatic renewals block deletion. Historical orders retain their original catalog IDs and purchase snapshots. Deleting the last purchasable SKU moves the plan to draft. Requires a current active administrator.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Catalog entry deleted }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     get:
       tags: [plans]
       summary: Get one sales specification for editing
@@ -7393,6 +7488,7 @@ components:
         last_seen_at:
           type: string
           nullable: true
+        ssh_jump_node_id: { type: integer, format: int64, minimum: 1, description: Optional SSH jump node. }
         ssh_host:
           type: string
         ssh_port:
@@ -7470,6 +7566,7 @@ components:
         connector_online: { type: boolean }
         observation: { $ref: "#/components/schemas/NodeCounterEvidence" }
         ssh_configured: { type: boolean }
+        ssh_jump_node_id: { type: integer, format: int64, minimum: 1 }
         ssh_verified_at: { type: string, format: date-time, nullable: true }
         kernel_state: { type: object, nullable: true }
         enabled_protocol_count:
@@ -9596,6 +9693,11 @@ components:
         - ssh_user
         - ssh_auth_method
       properties:
+        ssh_jump_node_id:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Verified direct SSH node to use as a single jump. Omit to keep the stored setting or send 0 for direct SSH.
         ssh_host:
           type: string
         ssh_port:
