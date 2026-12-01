@@ -37,7 +37,7 @@ func (h *handlers) executeNodeCleanupRun(ctx context.Context, run jobs.Run) erro
 		return errors.New("node cleanup snapshot is invalid")
 	}
 	node := model.Node{
-		ID: snapshot.NodeID, SSHHost: snapshot.Host, SSHPort: snapshot.Port, SSHUser: snapshot.User,
+		ID: snapshot.NodeID, SSHJumpNodeID: snapshot.JumpNodeID, SSHHost: snapshot.Host, SSHPort: snapshot.Port, SSHUser: snapshot.User,
 		SSHAuthMethod: snapshot.AuthMethod, SSHPwd: snapshot.CredentialCiphertext, SSHPrivateKeyPassphrase: snapshot.PassphraseCiphertext,
 		SSHPrivilegeMode: snapshot.PrivilegeMode, SSHPrivilegePassword: snapshot.PrivilegePasswordCiphertext, SSHHostKeyFingerprint: snapshot.HostKeyFingerprint,
 	}
@@ -50,28 +50,14 @@ func (h *handlers) executeNodeCleanupRun(ctx context.Context, run jobs.Run) erro
 	if err := h.validateNodeSSH(node); err != nil {
 		return errors.New("node cleanup SSH configuration is unavailable")
 	}
-	inUse, err := h.services.NodeCleanupGuard.TargetInUse(ctx, node.SSHHost, node.SSHPort, node.SSHHostKeyFingerprint)
+	inUse, err := h.services.NodeCleanupGuard.TargetInUse(ctx, node.SSHHost, node.SSHPort, node.SSHJumpID(), node.SSHHostKeyFingerprint)
 	if err != nil {
 		return errors.New("cannot verify node cleanup target ownership")
 	}
 	if inUse {
 		return errors.New("node cleanup target is used by another node")
 	}
-	credential, err := h.credentialCipher.Decrypt(node.SSHPwd)
-	if err != nil {
-		return errors.New("node cleanup SSH credential is unavailable")
-	}
-	passphrase := ""
-	if normalizeSSHAuthMethod(node.SSHAuthMethod) == sshAuthPrivateKey {
-		passphrase, err = h.credentialCipher.Decrypt(node.SSHPrivateKeyPassphrase)
-		if err != nil {
-			return errors.New("node cleanup SSH passphrase is unavailable")
-		}
-	}
-	result, err := sshadapter.Dial(ctx, sshadapter.DialRequest{
-		Host: node.SSHHost, Port: node.SSHPort, User: node.SSHUser, AuthMethod: normalizeSSHAuthMethod(node.SSHAuthMethod),
-		Credential: credential, PrivateKeyPassphrase: passphrase, ExpectedHostFingerprint: node.SSHHostKeyFingerprint,
-	})
+	result, err := h.dialNodeSSHTransport(ctx, node)
 	if err != nil {
 		if observed := strings.TrimSpace(result.ObservedHostFingerprint); observed != "" && observed != strings.TrimSpace(node.SSHHostKeyFingerprint) {
 			return errors.New("node cleanup SSH host fingerprint no longer matches the deletion snapshot")

@@ -43,6 +43,11 @@ func (s Inventory) ListNodes(ctx context.Context, input network.NodeInventoryQue
 	if input.LifecycleStatus != "" {
 		query = query.Where("nodes.lifecycle_status = ?", input.LifecycleStatus)
 	}
+	if input.SSHJumpForNodeID != 0 {
+		query = query.Where("nodes.id <> ? AND nodes.lifecycle_status IN ? AND nodes.ssh_jump_node_id IS NULL AND nodes.ssh_verified_at IS NOT NULL",
+			input.SSHJumpForNodeID, []string{"active", "maintenance"}).
+			Where("nodes.ssh_host_key_fingerprint <> '' AND nodes.ssh_host <> '' AND nodes.ssh_user <> '' AND nodes.ssh_pwd <> '' AND nodes.ssh_port BETWEEN 1 AND 65535")
+	}
 	if input.Enabled != nil {
 		query = query.Where("nodes.is_enabled = ?", *input.Enabled)
 	}

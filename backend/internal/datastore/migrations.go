@@ -8,9 +8,12 @@ import (
 	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/menustore"
+	"github.com/zerodenet/zboard/backend/internal/model"
 	"github.com/zerodenet/zboard/backend/migrations"
 	"gorm.io/gorm"
 )
+
+const nodeSSHJumpVersion = "0099_node_ssh_jump.up.sql"
 
 const createSchemaMigrationsSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -536,6 +539,14 @@ func runMigrations(db *gorm.DB) error {
 			return fmt.Errorf("check migration %s: %w", version, err)
 		}
 		if applied > 0 {
+			continue
+		}
+		if version == nodeSSHJumpVersion && db.Migrator().HasColumn(&model.Node{}, "SSHJumpNodeID") && db.Migrator().HasIndex(&model.Node{}, "idx_nodes_ssh_jump_node_id") {
+			// MySQL commits the atomic ALTER separately from its migration
+			// receipt. A restart between those statements only needs the receipt.
+			if _, err := sqlDB.Exec("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", version, time.Now().UTC()); err != nil {
+				return fmt.Errorf("record migration %s: %w", version, err)
+			}
 			continue
 		}
 		if version == trafficMonthlyComparisonVersion {

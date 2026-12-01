@@ -284,7 +284,11 @@ func validateProtocolEndpointTopology(tx *gorm.DB, endpoint network.ProtocolEndp
 	if err := tx.Model(&model.NetworkEntry{}).Where("node_id = ? AND port = ?", endpoint.NodeID, endpoint.Port).Count(&entryPorts).Error; err != nil {
 		return err
 	}
-	if entryPorts > 0 {
+	var forwardPorts int64
+	if err := tx.Model(&model.PortForward{}).Where("node_id = ? AND port = ?", endpoint.NodeID, endpoint.Port).Count(&forwardPorts).Error; err != nil {
+		return err
+	}
+	if entryPorts > 0 || forwardPorts > 0 {
 		return &network.ProtocolEndpointMutationValidation{Message: "协议服务校验失败。", Fields: map[string]string{"port": "该端口已被网络前置入口占用。"}}
 	}
 	return nil

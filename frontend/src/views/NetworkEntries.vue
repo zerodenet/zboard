@@ -1,7 +1,7 @@
 <template>
   <section class="standard-page">
-    <PageHeader v-if="!embedded" title="前置转发服务">
-      <template #actions><PageRefreshButton label="刷新前置转发" :loading="loading" @click="load" /><UiButton @click="edit()">创建入口</UiButton></template>
+    <PageHeader v-if="!editorOnly" :title="embedded ? '协议前置' : '前置转发服务'">
+      <template #actions><PageRefreshButton label="刷新前置转发" :loading="loading" @click="load" /><UiButton variant="secondary" @click="openBatch">批量创建固定落地</UiButton><UiButton @click="edit()">创建入口</UiButton></template>
     </PageHeader>
     <TransientFeedback :success="message" :error="error" />
     <section v-if="!editorOnly" class="panel">
@@ -41,12 +41,14 @@
       </div>
       <template #footer><UiButton variant="secondary" @click="open = false">取消</UiButton><UiButton :loading="saving" @click="save">{{ form.deployment_mode === 'external' ? '保存入口' : '保存并发布' }}</UiButton></template>
     </ModalDialog>
+    <NetworkEntryBatchDialog :open="batchOpen" @close="batchOpen = false" @saved="batchSaved" />
     <ResourceDeletionDialog :target="deletionTarget" kind="entry" @close="deletionTarget = null" @deleted="entryDeleted" />
   </section>
 </template>
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { fetchNetworkEntries, saveNetworkEntry, deleteNetworkEntry, fetchProtocolEndpoints, fetchNodeProxyPools, type NetworkEntry, type ProtocolEndpointNodeGroupMembership } from '../api/client'
+import NetworkEntryBatchDialog from '../components/NetworkEntryBatchDialog.vue'
 import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import PageRefreshButton from '../components/PageRefreshButton.vue'
 import DataTable from '../components/DataTable.vue'
@@ -103,6 +105,14 @@ async function save() {
     if(form.deployment_mode === 'managed' && pathMode.value === 'pool') { if(!poolID.value)throw new Error('请选择 A 的共享代理池。');payload.proxy_pool_id=poolID.value;payload.path_config={} }
     await saveNetworkEntry(editing.value?.id || 0, payload); open.value = false; message.value = '已保存服务和节点组关联。'; emit('saved'); if(!props.editorOnly) await load()
   } catch(cause) { formError.value = failure(cause) } finally { saving.value = false }
+}
+const batchOpen = ref(false)
+function openBatch() { batchOpen.value = true }
+async function batchSaved(count: number) {
+  batchOpen.value = false
+  message.value = `已创建 ${count} 条托管转发，等待配置发布。`
+  emit('saved')
+  if (!props.editorOnly) await load()
 }
 const deletionTarget = ref<NetworkEntry | null>(null)
 function remove(entry: NetworkEntry) { deletionTarget.value = entry }

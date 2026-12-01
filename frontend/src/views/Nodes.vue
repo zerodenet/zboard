@@ -279,6 +279,9 @@
       <form id="ssh-form" ref="sshFormElement" class="form-grid" novalidate @submit.prevent="saveSSH">
         <p class="field-hint field-full">密码、私钥和提权凭据不会暂存，重新登录后需再次输入。已提交的安装、升级和 BBR 操作请在任务记录中查看结果。</p>
         <PageAlert v-if="sshErrors.formError.value" class="field-full" tone="danger" title="无法保存 SSH 配置">{{ sshErrors.formError.value }}</PageAlert>
+        <FormField v-if="sshOpen" v-slot="{ controlAttrs }" label="SSH 跳板" name="node-ssh-jump" :error="sshErrors.fields.ssh_jump_node_id" hint="可选。选择已验证 SSH 的直连节点作为前置，清除选择后恢复直连。" full>
+          <NodeLookup v-model="sshForm.ssh_jump_node_id" v-bind="controlAttrs" :ssh-jump-for-node-id="sshForm.node_id" placeholder="直连，或搜索跳板节点" preserve-selection-on-cancel />
+        </FormField>
         <FormField v-slot="{ controlAttrs }" label="SSH 主机" name="node-ssh-host" :error="sshErrors.fields.ssh_host" required><UiInput v-model.trim="sshForm.ssh_host" v-bind="controlAttrs" placeholder="192.0.2.10" /></FormField>
         <FormField v-slot="{ controlAttrs }" label="端口" name="node-ssh-port" :error="sshErrors.fields.ssh_port" required><PortInput v-model="sshForm.ssh_port" v-bind="controlAttrs" /></FormField>
         <FormField v-slot="{ controlAttrs }" label="用户" name="node-ssh-user" :error="sshErrors.fields.ssh_user" required><UiInput v-model.trim="sshForm.ssh_user" v-bind="controlAttrs" /></FormField>
@@ -311,6 +314,7 @@ import { compareKernelVersions } from '../utils/kernelVersion'
 import NodeKernelUpload from '../components/NodeKernelUpload.vue'
 import NodeRetirementDialog from '../components/NodeRetirementDialog.vue'
 import type { AdminTask } from '../api/client'
+import NodeLookup from '../components/NodeLookup.vue'
 import NodeSetupGuide from '../components/NodeSetupGuide.vue'
 import NodeProxyPools from '../components/NodeProxyPools.vue'
 import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
@@ -491,7 +495,7 @@ const operationResource = useRemoteResource<{ task: AdminTask; result: Awaited<R
 })
 const createForm = reactive({ name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[] })
 const editForm = reactive({ id: 0, name: '', region: '', address: '', remark: '', lifecycle_status: 'active', is_enabled: true })
-const sshForm = reactive({ node_id: 0, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_auth_method: 'password' as 'password' | 'private_key', original_auth_method: 'password' as 'password' | 'private_key', ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: false, ssh_privilege_mode: 'none' as 'none' | 'sudo' | 'su', ssh_privilege_password: '', hasPrivilegePassword: false, passwordlessSudo: false })
+const sshForm = reactive({ node_id: 0, ssh_jump_node_id: 0, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_auth_method: 'password' as 'password' | 'private_key', original_auth_method: 'password' as 'password' | 'private_key', ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: false, ssh_privilege_mode: 'none' as 'none' | 'sudo' | 'su', ssh_privilege_password: '', hasPrivilegePassword: false, passwordlessSudo: false })
 const requiresSSHCredential = computed(() => !sshForm.hasCredential || sshForm.ssh_auth_method !== sshForm.original_auth_method)
 const createFormElement = ref<HTMLElement | null>(null)
 const editFormElement = ref<HTMLElement | null>(null)
@@ -502,7 +506,7 @@ const sshErrors = useFormErrors()
 const nodeCreateFieldMap: Record<string, string> = { name: 'name', region: 'region', address: 'address' }
 const nodeEditFieldMap: Record<string, string> = { name: 'name', region: 'region', address: 'address', lifecycle_status: 'lifecycle_status', is_enabled: 'is_enabled' }
 const sshFieldMap: Record<string, string> = {
-  ssh_host: 'ssh_host', ssh_port: 'ssh_port', ssh_user: 'ssh_user', ssh_auth_method: 'ssh_auth_method',
+  ssh_jump_node_id: 'ssh_jump_node_id', ssh_host: 'ssh_host', ssh_port: 'ssh_port', ssh_user: 'ssh_user', ssh_auth_method: 'ssh_auth_method',
   ssh_password: 'ssh_password', ssh_private_key: 'ssh_private_key', ssh_private_key_passphrase: 'ssh_private_key_passphrase',
   ssh_privilege_mode: 'ssh_privilege_mode', ssh_privilege_password: 'ssh_privilege_password',
 }
@@ -544,7 +548,7 @@ for (const [source, field] of [
   [() => editForm.lifecycle_status, 'lifecycle_status'], [() => editForm.is_enabled, 'is_enabled'],
 ] as Array<[() => unknown, string]>) watch(source, () => editErrors.clear(field))
 for (const [source, field] of [
-  [() => sshForm.ssh_host, 'ssh_host'], [() => sshForm.ssh_port, 'ssh_port'], [() => sshForm.ssh_user, 'ssh_user'],
+  [() => sshForm.ssh_jump_node_id, 'ssh_jump_node_id'], [() => sshForm.ssh_host, 'ssh_host'], [() => sshForm.ssh_port, 'ssh_port'], [() => sshForm.ssh_user, 'ssh_user'],
   [() => sshForm.ssh_password, 'ssh_password'], [() => sshForm.ssh_private_key, 'ssh_private_key'],
   [() => sshForm.ssh_private_key_passphrase, 'ssh_private_key_passphrase'],
   [() => sshForm.ssh_privilege_mode, 'ssh_privilege_mode'], [() => sshForm.ssh_privilege_password, 'ssh_privilege_password'],
@@ -610,7 +614,7 @@ function lifecycleLabel(value?: string) { return ({ active: '正常', maintenanc
 function lifecycleTone(node: any): 'success' | 'warning' | 'neutral' { return node.lifecycle_status === 'maintenance' ? 'warning' : node.lifecycle_status === 'retired' ? 'neutral' : node.is_enabled ? 'success' : 'neutral' }
 function kernelListLabel(value?: string) { return ({ unknown: '未检测', not_installed: '未安装', healthy: '健康', degraded: '异常', failed: '失败', unsupported: '不兼容', publishing: '发布中', apply_failed: '应用失败', reconciling: '待核对' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
 function kernelListTone(value?: string): 'success' | 'warning' | 'danger' | 'neutral' { if (value === 'healthy') return 'success'; if (!value || value === 'unknown') return 'neutral'; if (value === 'not_installed' || value === 'unsupported' || value === 'publishing' || value === 'reconciling') return 'warning'; return 'danger' }
-function sshDescription(node: any) { if (!node.ssh_host) return '尚未配置'; const auth = node.ssh_auth_method === 'private_key' ? '私钥' : '密码'; const privilege = ({ none: 'root 直连', sudo: 'sudo 提权', su: 'su 提权' } as Record<string,string>)[node.ssh_privilege_mode || 'none']; const host = node.ssh_host_key_fingerprint ? '主机身份已固定' : '等待首次连接'; return `${auth}认证 · ${privilege} · ${host}` }
+function sshDescription(node: any) { if (!node.ssh_host) return '尚未配置'; const auth = node.ssh_auth_method === 'private_key' ? '私钥' : '密码'; const privilege = ({ none: 'root 登录', sudo: 'sudo 提权', su: 'su 提权' } as Record<string,string>)[node.ssh_privilege_mode || 'none']; const host = node.ssh_host_key_fingerprint ? '主机身份已固定' : '等待首次连接'; return `${auth}认证 · ${privilege} · ${host}${node.ssh_jump_node_id ? ' · 经跳板' : ''}` }
 function serviceLabel(value?: string) { return ({ active: '运行中', inactive: '已停止', failed: '启动失败', not_found: '未安装', unknown: '未检测' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
 function controlLabel(value?: string) { return value === 'healthy' ? '健康' : value === 'unavailable' ? '不可用' : !value || value === 'unknown' ? '未检测' : formatUnknownValue('状态', value) }
 function serviceTone(value?: string): 'success' | 'warning' | 'danger' | 'neutral' { return value === 'active' ? 'success' : value === 'inactive' || value === 'not_found' ? 'warning' : value === 'failed' ? 'danger' : 'neutral' }
@@ -901,7 +905,7 @@ const assetDraftRecovery = useReauthenticationDraft({
     // Recovery neither submits nor restarts any pending system action.
   },
 })
-function openSSH(node: any) { assetEditorGeneration++; const privilegeMode = node.ssh_privilege_mode || 'none'; const authMethod = node.ssh_auth_method || 'password'; Object.assign(sshForm, { node_id: node.id, ssh_host: node.ssh_host || '', ssh_port: node.ssh_port || 22, ssh_user: node.ssh_user || 'root', ssh_auth_method: authMethod, original_auth_method: authMethod, ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: Boolean(node.ssh_configured), ssh_privilege_mode: privilegeMode, ssh_privilege_password: '', hasPrivilegePassword: Boolean(node.ssh_privilege_password_configured), passwordlessSudo: privilegeMode === 'sudo' && !node.ssh_privilege_password_configured }); sshErrors.clear(); sshState.markClean(); sshOpen.value = true }
+function openSSH(node: any) { assetEditorGeneration++; const privilegeMode = node.ssh_privilege_mode || 'none'; const authMethod = node.ssh_auth_method || 'password'; Object.assign(sshForm, { node_id: node.id, ssh_jump_node_id: node.ssh_jump_node_id || 0, ssh_host: node.ssh_host || '', ssh_port: node.ssh_port || 22, ssh_user: node.ssh_user || 'root', ssh_auth_method: authMethod, original_auth_method: authMethod, ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: Boolean(node.ssh_configured), ssh_privilege_mode: privilegeMode, ssh_privilege_password: '', hasPrivilegePassword: Boolean(node.ssh_privilege_password_configured), passwordlessSudo: privilegeMode === 'sudo' && !node.ssh_privilege_password_configured }); sshErrors.clear(); sshState.markClean(); sshOpen.value = true }
 function openTerminal(node: any) { terminalNode.value = node; terminalOpen.value = true }
 async function runOptionalBBRInitialization(nodeID: number) {
   bbrBusy.value = true
@@ -960,7 +964,7 @@ async function saveSSH() {
   if (!valid) return
   saving.value = true
   try {
-    const payload: any = { ssh_host: sshForm.ssh_host, ssh_port: sshForm.ssh_port, ssh_user: sshForm.ssh_user, ssh_auth_method: sshForm.ssh_auth_method, ssh_privilege_mode: sshForm.ssh_privilege_mode }
+    const payload: Parameters<typeof updateNodeSSH>[1] = { ssh_jump_node_id: sshForm.ssh_jump_node_id, ssh_host: sshForm.ssh_host, ssh_port: sshForm.ssh_port, ssh_user: sshForm.ssh_user, ssh_auth_method: sshForm.ssh_auth_method, ssh_privilege_mode: sshForm.ssh_privilege_mode }
     if (sshForm.ssh_auth_method === 'password' && sshForm.ssh_password) payload.ssh_password = sshForm.ssh_password
     if (sshForm.ssh_auth_method === 'private_key' && sshForm.ssh_private_key) payload.ssh_private_key = sshForm.ssh_private_key
     if (sshForm.ssh_auth_method === 'private_key' && (sshForm.ssh_private_key_passphrase || sshForm.clearPassphrase)) payload.ssh_private_key_passphrase = sshForm.clearPassphrase ? '' : sshForm.ssh_private_key_passphrase

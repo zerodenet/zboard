@@ -712,7 +712,7 @@ func certificateExecutionNodeModel(row capabilitynetwork.CertificateExecutionNod
 		SSHAuthMethod: row.SSHAuthMethod, SSHPwd: row.SSHPwdCiphertext,
 		SSHPrivateKeyPassphrase: row.SSHPrivateKeyPassphraseCiphertext,
 		SSHPrivilegeMode:        row.SSHPrivilegeMode, SSHPrivilegePassword: row.SSHPrivilegePasswordCiphertext,
-		SSHHostKeyFingerprint: row.SSHHostKeyFingerprint,
+		SSHHostKeyFingerprint: row.SSHHostKeyFingerprint, SSHJumpNodeID: row.SSHJumpNodeID,
 	}
 }
 

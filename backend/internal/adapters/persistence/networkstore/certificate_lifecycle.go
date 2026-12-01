@@ -274,7 +274,7 @@ func (s CertificateLifecycle) PrepareCertificateOperation(ctx context.Context, o
 		SSHAuthMethod: node.SSHAuthMethod, SSHPwdCiphertext: node.SSHPwd,
 		SSHPrivateKeyPassphraseCiphertext: node.SSHPrivateKeyPassphrase,
 		SSHPrivilegeMode:                  node.SSHPrivilegeMode, SSHPrivilegePasswordCiphertext: node.SSHPrivilegePassword,
-		SSHHostKeyFingerprint: node.SSHHostKeyFingerprint,
+		SSHHostKeyFingerprint: node.SSHHostKeyFingerprint, SSHJumpNodeID: node.SSHJumpNodeID,
 	}
 	if certificate.ProviderAccountID != nil {
 		var provider model.ProviderAccount

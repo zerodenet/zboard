@@ -28,6 +28,7 @@ type NodeInventoryItem struct {
 }
 
 type NodeInventoryQuery struct {
+	SSHJumpForNodeID                              uint
 	ID                                            uint
 	Search, Region, LifecycleStatus, KernelStatus string
 	Enabled, ConnectorOnline                      *bool

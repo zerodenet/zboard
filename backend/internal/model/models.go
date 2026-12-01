@@ -193,6 +193,7 @@ type Node struct {
 	LastSeenAt              *time.Time `json:"last_seen_at"`
 	LastSyncAt              *time.Time `json:"last_sync_at"`
 	Version                 string     `json:"version" gorm:"size:64"`
+	SSHJumpNodeID           *uint      `json:"ssh_jump_node_id,omitempty" gorm:"column:ssh_jump_node_id;index:idx_nodes_ssh_jump_node_id"`
 	SSHHost                 string     `json:"ssh_host" gorm:"size:64"`
 	SSHPort                 int        `json:"ssh_port" gorm:"default:22"`
 	SSHUser                 string     `json:"ssh_user" gorm:"size:64"`

@@ -22,11 +22,17 @@ func (h *handlers) projectZeroNodeEventsBounded(ctx context.Context, events []ze
 }
 
 func (h *handlers) projectZeroNodeEventsWithMerge(ctx context.Context, events []zeroevent.Envelope, merge bool) (int, error) {
-	samples, err := zeroFlowSamplesWithMerge(events, merge)
+	samples, forwards, err := zeroFlowSamplesAndForwards(events, merge)
 	if err != nil {
 		return 0, err
 	}
 	limit := zeroEventConsumerBatchLimit(zeroEventReadWindowLimit, h.services.TrafficReadsUseSQLite())
+	for start := 0; start < len(forwards); start += limit {
+		if err := h.services.PortForwards().RecordTraffic(ctx, forwards[start:min(start+limit, len(forwards))]); err != nil {
+			return 0, err
+		}
+	}
+
 	sources := make([]network.ObservationSource, 0, len(events))
 	for _, event := range events {
 		if event.NodeID == 0 {
@@ -97,7 +103,7 @@ func (h *handlers) projectZeroNodeEventsWithMerge(ctx context.Context, events []
 			log.Printf("fair use buffered coverage projection failed: %v", result.CoverageErr)
 		}
 	}
-	return len(samples), nil
+	return len(samples) + len(forwards), nil
 }
 
 type zeroSamplePosition struct {
@@ -113,6 +119,11 @@ func zeroFlowSamples(events []zeroevent.Envelope) ([]metering.FlowSample, error)
 	return zeroFlowSamplesWithMerge(events, true)
 }
 func zeroFlowSamplesWithMerge(events []zeroevent.Envelope, merge bool) ([]metering.FlowSample, error) {
+	samples, _, err := zeroFlowSamplesAndForwards(events, merge)
+	return samples, err
+}
+
+func zeroFlowSamplesAndForwards(events []zeroevent.Envelope, merge bool) ([]metering.FlowSample, []network.PortForwardSample, error) {
 	// Do not move a later sample backwards across another asset, even when
 	// that other asset reported a DIFFERENT flow or only a stats observation.
 	// The maps are bounded by this existing input window; no payload is copied.
@@ -132,6 +143,7 @@ func zeroFlowSamplesWithMerge(events []zeroevent.Envelope, merge bool) ([]meteri
 	}
 	result := make([]metering.FlowSample, 0, len(events))
 	latest := make(map[zeroBufferedFlowKey]zeroSamplePosition)
+	var forwards []network.PortForwardSample
 	type reportKey struct {
 		node uint64
 		id   string
@@ -143,16 +155,23 @@ func zeroFlowSamplesWithMerge(events []zeroevent.Envelope, merge bool) ([]meteri
 		}
 	}
 	for _, buffered := range events {
-		if buffered.Type != "flow.updated" || buffered.NodeID == 0 {
+		if (buffered.Type != "flow.updated" && buffered.Type != "flow.completed") || buffered.NodeID == 0 {
 			continue
 		}
 		event := zeroBufferedEnvelopeAsEvent(buffered)
 		flow, err := parseZeroFlowProjection(event)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if sample, ok := portForwardSample(uint(buffered.NodeID), event, flow); ok {
+			forwards = append(forwards, sample)
+			continue
+		}
+		if buffered.Type == "flow.completed" {
+			continue
 		}
 		if flow.PrincipalKey == "" {
-			return nil, &zeroEventRequestError{message: "flow event has no attributable principal_key"}
+			return nil, nil, &zeroEventRequestError{message: "flow event has no attributable principal_key"}
 		}
 		if isMieruMigrationPrincipal(flow.PrincipalKey) {
 			continue
@@ -184,5 +203,5 @@ func zeroFlowSamplesWithMerge(events []zeroevent.Envelope, merge bool) ([]meteri
 			delete(latest, key)
 		}
 	}
-	return result, nil
+	return result, forwards, nil
 }

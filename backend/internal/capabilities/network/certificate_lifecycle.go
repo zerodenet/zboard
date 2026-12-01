@@ -98,6 +98,7 @@ type CertificateExecutionNode struct {
 	SSHPrivateKeyPassphraseCiphertext string
 	SSHPrivilegeMode                  string
 	SSHPrivilegePasswordCiphertext    string
+	SSHJumpNodeID                     *uint
 	SSHHostKeyFingerprint             string
 }
 

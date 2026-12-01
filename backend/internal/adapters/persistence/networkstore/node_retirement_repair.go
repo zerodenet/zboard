@@ -10,7 +10,7 @@ import (
 // Failed retirements may refresh credentials for the same pinned host. They
 // cannot rebind the target or clear host trust, and active/unknown work is fenced.
 func retirementSSHRepairAllowed(tx *gorm.DB, node model.Node, change network.NodeSSHConfigurationChange) bool {
-	if node.LifecycleStatus != "deleting" || change.ResetHostKey || node.SSHHost != change.SSHHost || node.SSHPort != change.SSHPort {
+	if node.LifecycleStatus != "deleting" || change.ResetHostKey || (change.SSHJumpNodeID != nil && *change.SSHJumpNodeID != node.SSHJumpID()) || node.SSHHost != change.SSHHost || node.SSHPort != change.SSHPort {
 		return false
 	}
 	var retirement model.NodeRetirement

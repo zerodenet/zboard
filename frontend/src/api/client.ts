@@ -381,6 +381,7 @@ export interface AdminNodeListItem {
 	connector_last_seen_at?: string
 	connector_online: boolean
 	ssh_configured: boolean
+	ssh_jump_node_id?: number
 	ssh_verified_at?: string
 	enabled_protocol_count: number
 	kernel_state?: NodeKernelState
@@ -415,6 +416,7 @@ export async function fetchNodesPage(params: {
 	limit?: number
 	q?: string
 	nodeId?: number
+	sshJumpForNodeId?: number
 	region?: string
 	lifecycleStatus?: string
 	enabled?: boolean
@@ -426,6 +428,7 @@ export async function fetchNodesPage(params: {
 	const query = new URLSearchParams()
 	appendPageParams(query, params)
 	if (params.nodeId) query.set('node_id', String(params.nodeId))
+	if (params.sshJumpForNodeId) query.set('ssh_jump_for_node_id', String(params.sshJumpForNodeId))
 	if (params.region) query.set('region', params.region)
 	if (params.lifecycleStatus) query.set('lifecycle_status', params.lifecycleStatus)
 	if (params.enabled !== undefined) query.set('enabled', String(params.enabled))
@@ -507,6 +510,7 @@ export async function testNodeSSH(nodeId: number) {
 }
 
 export async function updateNodeSSH(nodeId: number, payload: {
+  ssh_jump_node_id?: number
   ssh_host: string
   ssh_port: number
   ssh_user: string
@@ -777,8 +781,8 @@ export async function probeRealityDomains(nodeID: number, domains: string[], sig
 	return unwrap(response)
 }
 
-export async function fetchProtocolEndpoints(nodeId?: number) {
-	const response = await api.get(nodeId ? `/admin/protocol-endpoints?node_id=${nodeId}` : '/admin/protocol-endpoints')
+export async function fetchProtocolEndpoints(nodeId?: number, options: ApiRequestOptions = {}) {
+	const response = await api.get(nodeId ? `/admin/protocol-endpoints?node_id=${nodeId}` : '/admin/protocol-endpoints', { signal: options.signal })
 	return unwrap(response) || []
 }
 
@@ -2669,6 +2673,22 @@ export async function fetchNetworkEntries(): Promise<NetworkEntry[]> { return un
 export async function saveNetworkEntry(id: number, data: Record<string, unknown>): Promise<NetworkEntry> {
   return unwrap(id ? await api.put(`/admin/network-entries/${id}`, data) : await api.post('/admin/network-entries', data))
 }
+export interface NetworkEntryBatchPort {
+  endpoint_id: number
+  port: number
+  public_port: number
+  network: 'tcp' | 'tcp_udp'
+  name?: string
+}
+
+export async function createNetworkEntriesBatch(data: {
+  node_id: number
+  address: string
+  listen_address: string
+  ports: NetworkEntryBatchPort[]
+}): Promise<NetworkEntry[]> {
+  return unwrap(await api.post('/admin/network-entries/batch', data))
+}
 export async function deleteNetworkEntry(id: number) { return unwrap(await api.delete(`/admin/network-entries/${id}`)) }
 
 export interface NodeProxyPool { nodes?: {id: number; name: string}[]; id: number; node_id: number; name: string; revision: number; entry_count: number; subscription_configured?: boolean; subscription_format?: string; auto_sync?: boolean; sync_interval_seconds?: number; subscription_node_count?: number; last_sync_at?: string; next_sync_at?: string; last_sync_error?: string }
@@ -2754,4 +2774,37 @@ export async function fetchUserDeletionPreview(id: number): Promise<UserDeletion
 }
 export async function deleteAdminUser(id: number): Promise<void> {
   await api.delete(`/admin/users/${id}`)
+}
+
+export interface SharedPortForward {
+  id: number
+  node_id: number
+  node_name: string
+  listen_address: string
+  port: number
+  target_address: string
+  target_port: number
+  enabled: boolean
+  pending: boolean
+  last_error: string
+  observed: boolean
+  bytes_up: number | null
+  bytes_down: number | null
+}
+
+export async function fetchSharedPortForwards(period: string, options: ApiRequestOptions = {}): Promise<SharedPortForward[]> {
+  return unwrap(await api.get('/admin/port-forwards', { params: { period }, signal: options.signal }))
+}
+
+export async function createSharedPortForwards(batch: {
+  node_id: number
+  listen_address: string
+  mappings: import('../utils/portForwardBatch').PortForwardMapping[]
+}) {
+  return unwrap(await api.post('/admin/port-forwards', batch))
+}
+
+export async function changeSharedPortForward(id: number, enabled?: boolean) {
+  const url = `/admin/port-forwards/${id}`
+  return unwrap(enabled === undefined ? await api.delete(url) : await api.put(url, { enabled }))
 }

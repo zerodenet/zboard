@@ -120,3 +120,19 @@ describe('NodeLookup default browsing', () => {
     expect(options()).toHaveLength(2)
   })
 })
+
+describe('NodeLookup SSH jump browsing', () => {
+  it('preserves and displays a missing jump until it is explicitly cleared', async () => {
+    vi.mocked(fetchNodesPage).mockResolvedValueOnce(page([]))
+    const wrapper = mount(NodeLookup, { attachTo: document.body, props: { modelValue: 7, sshJumpForNodeId: 12, preserveSelectionOnCancel: true } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('节点 #7（不可用）')
+    vi.mocked(fetchNodesPage).mockResolvedValue(page([node(2)]))
+    await open(wrapper)
+    expect(fetchNodesPage).toHaveBeenLastCalledWith(expect.objectContaining({ sshJumpForNodeId: 12 }), expect.anything())
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('[aria-label="清除选择"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([0])
+  })
+})

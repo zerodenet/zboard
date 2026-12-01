@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
@@ -21,6 +22,7 @@ const (
 )
 
 type DialRequest struct {
+	Jump                    *DialRequest
 	Host                    string
 	Port                    int
 	User                    string
@@ -38,15 +40,65 @@ type DialResult struct {
 }
 
 func Dial(ctx context.Context, request DialRequest) (DialResult, error) {
+	if request.Jump == nil {
+		return dial(ctx, request, nil)
+	}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout(request.Timeout))
+	defer cancel()
+	jumpRequest := *request.Jump
+	if jumpRequest.Jump != nil {
+		return DialResult{}, errors.New("SSH 跳板只支持单跳")
+	}
+	if err := ValidateHostKeyFingerprint(jumpRequest.ExpectedHostFingerprint); err != nil {
+		return DialResult{}, fmt.Errorf("SSH 跳板主机指纹无效: %w", err)
+	}
+	jump, err := dial(ctx, jumpRequest, nil)
+	if err != nil {
+		return DialResult{Elapsed: time.Since(started)}, fmt.Errorf("连接 SSH 跳板失败: %w", err)
+	}
+	result, err := dial(ctx, request, jump.Client)
+	result.Elapsed = time.Since(started)
+	if err != nil {
+		_ = jump.Client.Close()
+	}
+	return result, err
+}
+
+type jumpChannel struct {
+	net.Conn
+	jump      *cryptossh.Client
+	closeOnce sync.Once
+}
+
+func (c *jumpChannel) Close() error {
+	// Closing the transport also closes the forwarding channel and unblocks
+	// a target handshake if the jump server stops responding.
+	c.closeOnce.Do(func() { _ = c.jump.Close() })
+	return nil
+}
+
+func openSSHTransport(ctx context.Context, address string, jump *cryptossh.Client) (net.Conn, error) {
+	if jump == nil {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
+	channel, err := jump.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("SSH 跳板无法转发到目标 %s: %w", address, err)
+	}
+	return &jumpChannel{Conn: channel, jump: jump}, nil
+}
+
+func dial(ctx context.Context, request DialRequest, jump *cryptossh.Client) (DialResult, error) {
 	started := time.Now()
 	auth, err := authMethod(request.AuthMethod, request.Credential, request.PrivateKeyPassphrase)
 	if err != nil {
+		if jump != nil {
+			err = fmt.Errorf("目标 SSH 凭据无效: %w", err)
+		}
 		return DialResult{Elapsed: time.Since(started)}, err
 	}
-	timeout := request.Timeout
-	if timeout <= 0 {
-		timeout = 12 * time.Second
-	}
+	timeout := dialTimeout(request.Timeout)
 	observed := ""
 	address := net.JoinHostPort(strings.TrimSpace(request.Host), strconv.Itoa(request.Port))
 	config := &cryptossh.ClientConfig{
@@ -57,13 +109,8 @@ func Dial(ctx context.Context, request DialRequest) (DialResult, error) {
 	}
 	handshakeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	raw, err := (&net.Dialer{}).DialContext(handshakeCtx, "tcp", address)
+	raw, err := openSSHTransport(handshakeCtx, address, jump)
 	if err != nil {
-		return DialResult{Elapsed: time.Since(started)}, err
-	}
-	deadline, _ := handshakeCtx.Deadline()
-	if err := raw.SetDeadline(deadline); err != nil {
-		_ = raw.Close()
 		return DialResult{Elapsed: time.Since(started)}, err
 	}
 	closed := make(chan struct{})
@@ -78,11 +125,11 @@ func Dial(ctx context.Context, request DialRequest) (DialResult, error) {
 	if handshakeCtx.Err() != nil {
 		err = handshakeCtx.Err()
 	}
-	if err == nil {
-		err = raw.SetDeadline(time.Time{})
-	}
 	if err != nil {
 		_ = raw.Close()
+		if jump != nil {
+			err = fmt.Errorf("连接目标 SSH 失败: %w", err)
+		}
 		return DialResult{ObservedHostFingerprint: observed, Elapsed: time.Since(started)}, err
 	}
 	return DialResult{
@@ -90,6 +137,13 @@ func Dial(ctx context.Context, request DialRequest) (DialResult, error) {
 		ObservedHostFingerprint: observed,
 		Elapsed:                 time.Since(started),
 	}, nil
+}
+
+func dialTimeout(timeout time.Duration) time.Duration {
+	if timeout > 0 {
+		return timeout
+	}
+	return 12 * time.Second
 }
 
 func ParsePrivateKey(privateKey, passphrase string) (cryptossh.Signer, error) {

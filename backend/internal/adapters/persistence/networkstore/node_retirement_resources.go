@@ -25,7 +25,7 @@ type retirementMaterial struct {
 
 func retirementHostExclusive(tx *gorm.DB, node model.Node) error {
 	var count int64
-	q := tx.Model(&model.Node{}).Where("id <> ? AND lifecycle_status <> ?", node.ID, "archived").Where("(LOWER(TRIM(ssh_host)) = ? AND ssh_port = ?) OR (ssh_host_key_fingerprint <> '' AND ssh_host_key_fingerprint = ?)", strings.ToLower(strings.TrimSpace(node.SSHHost)), node.SSHPort, node.SSHHostKeyFingerprint)
+	q := tx.Model(&model.Node{}).Where("id <> ? AND lifecycle_status <> ?", node.ID, "archived").Where(sshCleanupIdentity(tx, node.SSHHost, node.SSHPort, node.SSHJumpID(), node.SSHHostKeyFingerprint))
 	if err := q.Count(&count).Error; err != nil {
 		return err
 	}
@@ -128,5 +128,5 @@ func (s NodeRetirement) Material(ctx context.Context, id uint, runID string, ste
 		return network.RetirementMaterial{}, err
 	}
 	n, d, c := m.Node, m.DNS, m.Certificate
-	return network.RetirementMaterial{SSH: network.NodeCleanupSnapshot{NodeID: n.ID, Host: n.SSHHost, Port: n.SSHPort, User: n.SSHUser, AuthMethod: n.SSHAuthMethod, CredentialCiphertext: n.SSHPwd, PassphraseCiphertext: n.SSHPrivateKeyPassphrase, PrivilegeMode: n.SSHPrivilegeMode, PrivilegePasswordCiphertext: n.SSHPrivilegePassword, HostKeyFingerprint: n.SSHHostKeyFingerprint}, Mode: m.Mode, RemoteCleanupPossible: m.RemoteCleanupPossible, RemoteCleanupReason: m.RemoteCleanupReason, DNS: network.ManagedDNSRecord{ID: d.ID, NodeID: d.NodeID, ProviderAccountID: d.ProviderAccountID, ProviderZoneID: d.ProviderZoneID, ProviderRecordID: d.ProviderRecordID, DomainName: d.DomainName, RecordType: d.RecordType, RecordValue: d.RecordValue, TTL: d.TTL, Proxied: d.Proxied, ObservedHash: d.ObservedHash, LastSyncedAt: d.LastSyncedAt}, CertificateID: c.ID, CertPath: c.CertPath, KeyPath: c.KeyPath, Shared: m.Shared}, nil
+	return network.RetirementMaterial{SSH: network.NodeCleanupSnapshot{NodeID: n.ID, JumpNodeID: n.SSHJumpNodeID, Host: n.SSHHost, Port: n.SSHPort, User: n.SSHUser, AuthMethod: n.SSHAuthMethod, CredentialCiphertext: n.SSHPwd, PassphraseCiphertext: n.SSHPrivateKeyPassphrase, PrivilegeMode: n.SSHPrivilegeMode, PrivilegePasswordCiphertext: n.SSHPrivilegePassword, HostKeyFingerprint: n.SSHHostKeyFingerprint}, Mode: m.Mode, RemoteCleanupPossible: m.RemoteCleanupPossible, RemoteCleanupReason: m.RemoteCleanupReason, DNS: network.ManagedDNSRecord{ID: d.ID, NodeID: d.NodeID, ProviderAccountID: d.ProviderAccountID, ProviderZoneID: d.ProviderZoneID, ProviderRecordID: d.ProviderRecordID, DomainName: d.DomainName, RecordType: d.RecordType, RecordValue: d.RecordValue, TTL: d.TTL, Proxied: d.Proxied, ObservedHash: d.ObservedHash, LastSyncedAt: d.LastSyncedAt}, CertificateID: c.ID, CertPath: c.CertPath, KeyPath: c.KeyPath, Shared: m.Shared}, nil
 }

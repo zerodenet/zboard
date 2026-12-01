@@ -22,7 +22,7 @@ func (h *handlers) RetireResource(ctx context.Context, nodeID uint, runID string
 		return "", &network.RemoteCleanupUnconfirmed{Reason: material.RemoteCleanupReason}
 	}
 	s := material.SSH
-	node := model.Node{ID: s.NodeID, SSHHost: s.Host, SSHPort: s.Port, SSHUser: s.User, SSHAuthMethod: s.AuthMethod, SSHPwd: s.CredentialCiphertext, SSHPrivateKeyPassphrase: s.PassphraseCiphertext, SSHPrivilegeMode: s.PrivilegeMode, SSHPrivilegePassword: s.PrivilegePasswordCiphertext, SSHHostKeyFingerprint: s.HostKeyFingerprint}
+	node := model.Node{ID: s.NodeID, SSHJumpNodeID: s.JumpNodeID, SSHHost: s.Host, SSHPort: s.Port, SSHUser: s.User, SSHAuthMethod: s.AuthMethod, SSHPwd: s.CredentialCiphertext, SSHPrivateKeyPassphrase: s.PassphraseCiphertext, SSHPrivilegeMode: s.PrivilegeMode, SSHPrivilegePassword: s.PrivilegePasswordCiphertext, SSHHostKeyFingerprint: s.HostKeyFingerprint}
 	switch step.Kind {
 	case "dns":
 		if material.Shared {
@@ -117,18 +117,7 @@ func (h *handlers) retirementSSH(ctx context.Context, node model.Node, command s
 	if err := sshadapter.ValidateHostKeyFingerprint(node.SSHHostKeyFingerprint); err != nil {
 		return err
 	}
-	credential, err := h.credentialCipher.Decrypt(node.SSHPwd)
-	if err != nil {
-		return err
-	}
-	passphrase := ""
-	if normalizeSSHAuthMethod(node.SSHAuthMethod) == sshAuthPrivateKey {
-		passphrase, err = h.credentialCipher.Decrypt(node.SSHPrivateKeyPassphrase)
-		if err != nil {
-			return err
-		}
-	}
-	result, err := sshadapter.Dial(ctx, sshadapter.DialRequest{Host: node.SSHHost, Port: node.SSHPort, User: node.SSHUser, AuthMethod: normalizeSSHAuthMethod(node.SSHAuthMethod), Credential: credential, PrivateKeyPassphrase: passphrase, ExpectedHostFingerprint: node.SSHHostKeyFingerprint})
+	result, err := h.dialNodeSSHTransport(ctx, node)
 	if err != nil {
 		return err
 	}

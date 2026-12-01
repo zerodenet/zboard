@@ -3,6 +3,7 @@ package zero
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,7 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 		success                     bool
 	}{
 		{"IPv4 ingress to IPv6 exit", "127.0.0.1", "only_ipv6", "", true},
+		{"shared port forward", "127.0.0.1", "", "", true},
 		{"IPv6 ingress and bound loopback", "::1", "only_ipv6", func() string {
 			if runtime.GOOS == "darwin" {
 				return "lo0"
@@ -78,7 +80,35 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer os.RemoveAll(root)
-			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+			observed := make(chan struct{}, 1)
+			reports := make(chan string, 24)
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				var event struct {
+					EventType    string `json:"event_type"`
+					PrincipalKey string `json:"principal_key"`
+					Payload      struct {
+						Inbound struct{ Tag string }
+						Traffic struct {
+							Up   int64 `json:"bytes_up"`
+							Down int64 `json:"bytes_down"`
+						}
+					}
+				}
+				err := json.NewDecoder(request.Body).Decode(&event)
+				select {
+				case reports <- fmt.Sprintf("%s tag=%q usage=%+v error=%v", event.EventType, event.Payload.Inbound.Tag, event.Payload.Traffic, err):
+				default:
+				}
+				if err == nil && event.EventType == "flow.completed" && event.PrincipalKey == "" &&
+					event.Payload.Inbound.Tag == network.PortForwardTag(91) &&
+					event.Payload.Traffic.Up > 0 && event.Payload.Traffic.Down > 0 {
+					select {
+					case observed <- struct{}{}:
+					default:
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
 			defer receiver.Close()
 			source := ",\"source_ip\":\"::1\""
 			if !scenario.success {
@@ -89,12 +119,32 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 				iface = ",\"interface\":\"" + scenario.iface + "\""
 			}
 			path := fmt.Sprintf(`enc:{"outbounds":[{"tag":"direct-exit","protocol":{"type":"direct"},"dial":{"address_family":"%s"%s%s}}],"target":"direct-exit"}`, scenario.family, source, iface)
-			data, _, err := (RuntimeConfigurationRenderer{Cipher: runtimeConfigurationCipher{}}).Render(RuntimeConfigurationRenderRequest{NodeID: 1, APIKey: "local-test", Now: time.Now(), Snapshot: network.RuntimeConfigurationSnapshot{SiteURL: receiver.URL, NetworkEntries: []network.RuntimeConfigurationNetworkEntry{{ID: 9, Port: port, ListenAddress: scenario.listen, Network: "tcp_udp", PathConfig: path, Landing: network.RuntimeConfigurationLanding{EndpointExists: true, NodeExists: true, Active: true, NodeEnabled: true, Protocol: "vless", Address: "::1", PublicPort: echo.Addr().(*net.TCPAddr).Port}}}}})
+			snapshot := network.RuntimeConfigurationSnapshot{SiteURL: receiver.URL}
+			targetPort := echo.Addr().(*net.TCPAddr).Port
+			if scenario.name == "shared port forward" {
+				snapshot.PortForwards = []network.RuntimePortForward{{ID: 91, Port: port, ListenAddress: scenario.listen, TargetAddress: "::1", TargetPort: targetPort}}
+			} else {
+				snapshot.NetworkEntries = []network.RuntimeConfigurationNetworkEntry{{ID: 9, Port: port, ListenAddress: scenario.listen, Network: "tcp_udp", PathConfig: path, Landing: network.RuntimeConfigurationLanding{EndpointExists: true, NodeExists: true, Active: true, NodeEnabled: true, Protocol: "vless", Address: "::1", PublicPort: targetPort}}}
+			}
+			data, _, err := (RuntimeConfigurationRenderer{Cipher: runtimeConfigurationCipher{}}).Render(RuntimeConfigurationRenderRequest{NodeID: 1, APIKey: "local-test", Now: time.Now(), Snapshot: snapshot})
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Isolate the renderer's documented node-owned outbox from real state.
-			data = bytes.ReplaceAll(data, []byte("/var/lib/zerodenet/event-outbox.jsonl"), []byte(filepath.Join(root, "outbox.jsonl")))
+			// This scenario checks webhook content. Use the in-memory dispatcher
+			// so the test host's disk reserve cannot stall synthetic delivery.
+			if scenario.name == "shared port forward" {
+				var config map[string]any
+				if err := json.Unmarshal(data, &config); err != nil {
+					t.Fatal(err)
+				}
+				delete(config["api"].(map[string]any), "outbox_path")
+				data, err = json.Marshal(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				data = bytes.ReplaceAll(data, []byte("/var/lib/zerodenet/event-outbox.jsonl"), []byte(filepath.Join(root, "outbox.jsonl")))
+			}
 			config := filepath.Join(root, "config.json")
 			socket := filepath.Join(root, "control.sock")
 			if err := os.WriteFile(config, data, 0600); err != nil {
@@ -154,6 +204,19 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 					t.Fatalf("%s bypassed hard dial constraint", transport)
 				}
 			}
+			if scenario.name == "shared port forward" {
+				select {
+				case <-observed:
+				case <-time.After(5 * time.Second):
+					var evidence []string
+					for len(reports) > 0 {
+						evidence = append(evidence, <-reports)
+					}
+					output, _ := os.ReadFile(filepath.Join(root, "kernel.log"))
+					t.Fatalf("no bidirectional completion: reports=%v kernel=%s", evidence, output)
+				}
+			}
+
 		})
 	}
 }

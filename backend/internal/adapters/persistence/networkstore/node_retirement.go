@@ -226,7 +226,7 @@ func (s NodeRetirement) start(ctx context.Context, actor, id uint, mode string, 
 		row.State = "queued"
 		row.LastError = ""
 		payload, _ := json.Marshal(network.NodeRetirementRunInput{Revision: network.NodeRetirementRevision, NodeID: id})
-		resource := network.NodeCleanupResource(node.SSHHost, node.SSHPort)
+		resource := network.NodeCleanupResource(node.SSHHost, node.SSHPort, node.SSHJumpID())
 		if node.SSHHost == "" || mode == "detach" || mode == "delete" {
 			resource = fmt.Sprintf("node-retirement:%d", id)
 		}
