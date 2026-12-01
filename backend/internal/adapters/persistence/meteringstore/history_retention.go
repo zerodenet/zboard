@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// Older traffic may already have been compacted to UTC days before monthly
+// comparison began using a longer projection. Keep the graph precision contract.
+const hourlyGraphPrecisionHorizon = 30 * 24 * time.Hour
+
 func historyCoverage(from, to time.Time, bucket string, now time.Time) metering.HistoryCoverage {
 	c := metering.HistoryCoverage{From: from.UTC(), To: to.UTC(), Bucket: bucket, RetainedFrom: now.UTC().Add(-LedgerDayHorizon).Truncate(24 * time.Hour)}
 	if !c.To.After(c.RetainedFrom) {
@@ -17,7 +21,7 @@ func historyCoverage(from, to time.Time, bucket string, now time.Time) metering.
 		c.Truncated = true
 	}
 	width := time.Minute
-	if c.From.Before(now.Add(-LedgerHourHorizon).Truncate(24*time.Hour)) || bucket == "day" {
+	if c.From.Before(now.Add(-hourlyGraphPrecisionHorizon).Truncate(24*time.Hour)) || bucket == "day" {
 		width = 24 * time.Hour
 		c.Bucket = "day"
 	} else if c.From.Before(now.Add(-LedgerMinuteHorizon)) || bucket == "hour" {
@@ -50,7 +54,7 @@ func normalizeTrafficTrendHistory(q metering.TrafficTrendQuery, now time.Time) (
 			break
 		}
 	}
-	if !q.From.Before(now.Add(-LedgerHourHorizon).Truncate(24*time.Hour)) && !(partial && q.From.Before(now.Add(-LedgerMinuteHorizon))) {
+	if !q.From.Before(now.Add(-hourlyGraphPrecisionHorizon).Truncate(24*time.Hour)) && !(partial && q.From.Before(now.Add(-LedgerMinuteHorizon))) {
 		return q, nil
 	}
 	from, _ := time.Parse("2006-01-02", q.From.Format("2006-01-02"))

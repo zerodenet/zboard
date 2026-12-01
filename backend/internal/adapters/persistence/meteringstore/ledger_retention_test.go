@@ -62,7 +62,7 @@ func TestLedgerRetentionMergeReplayLifetimeAndLateReport(t *testing.T) {
 			t.Fatal(r, err)
 		}
 	}
-	now = base.Add(32 * 24 * time.Hour)
+	now = base.Add(LedgerHourHorizon + 2*24*time.Hour)
 	if n, err := retention.Drain(t.Context(), 100); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}

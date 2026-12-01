@@ -476,6 +476,11 @@ func RunMigrations(db *gorm.DB) error {
 	if err := reconcileProtocolEndpointDeliverySchema(db); err != nil {
 		return err
 	}
+	if IsSQLite(db) {
+		if err := reconcileTrafficMonthlyComparison(db); err != nil {
+			return err
+		}
+	}
 	return menustore.Seed(db)
 }
 
@@ -531,6 +536,12 @@ func runMigrations(db *gorm.DB) error {
 			return fmt.Errorf("check migration %s: %w", version, err)
 		}
 		if applied > 0 {
+			continue
+		}
+		if version == trafficMonthlyComparisonVersion {
+			if err := reconcileTrafficMonthlyComparison(db); err != nil {
+				return err
+			}
 			continue
 		}
 		if version == orderCatalogHistoryVersion {

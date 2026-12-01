@@ -34,6 +34,18 @@ func rebuildMinuteAwareHourly(tx *gorm.DB) error {
 			}
 		}
 	}
+	var from time.Time
+	if tx.Migrator().HasColumn("traffic_records", "retention_level") {
+		from = tx.NowFunc().UTC().Add(-metering.HourlyHistoryHorizon).Truncate(24 * time.Hour)
+	}
+	if err := tx.Exec("DELETE FROM traffic_usage_hourly").Error; err != nil {
+		return err
+	}
+	return insertMinuteAwareHourly(tx, from, time.Time{})
+}
+
+// Insert buckets for the selected UTC hour boundaries.
+func insertMinuteAwareHourly(tx *gorm.DB, from, to time.Time) error {
 	columns := []string{"raw_bytes", "upload_bytes", "download_bytes", "used_bytes", "record_count"}
 	selected := []string{"r.record_at", "COALESCE(r.user_id,0) AS user_id", "COALESCE(r.subscription_id,0) AS subscription_id", "COALESCE(r.node_id,0) AS node_id", "COALESCE(r.protocol_endpoint_id,0) AS protocol_endpoint_id", "COALESCE(r.protocol_multiplier_milli,0) AS protocol_multiplier_milli"}
 	for _, c := range columns {
@@ -52,13 +64,16 @@ func rebuildMinuteAwareHourly(tx *gorm.DB) error {
 	}
 	target := append([]string{"record_at"}, dims...)
 	target = append(target, columns...)
-	if err := tx.Exec("DELETE FROM traffic_usage_hourly").Error; err != nil {
-		return err
+	var filters []string
+	var args []any
+	if !from.IsZero() {
+		filters, args = append(filters, "r.record_at >= ?"), append(args, from)
 	}
-	if tx.Migrator().HasColumn("traffic_records", "retention_level") {
-		source += " WHERE r.record_at >= ?"
-		cut := tx.NowFunc().UTC().Add(-metering.HourlyHistoryHorizon).Truncate(24 * time.Hour)
-		return tx.Exec("INSERT INTO traffic_usage_hourly("+strings.Join(target, ",")+") SELECT "+strings.Join(values, ",")+" FROM ("+source+") AS projected_source WHERE record_count>0 GROUP BY "+hour+","+strings.Join(dims, ","), cut).Error
+	if !to.IsZero() {
+		filters, args = append(filters, "r.record_at < ?"), append(args, to)
 	}
-	return tx.Exec("INSERT INTO traffic_usage_hourly(" + strings.Join(target, ",") + ") SELECT " + strings.Join(values, ",") + " FROM (" + source + ") AS projected_source WHERE record_count>0 GROUP BY " + hour + "," + strings.Join(dims, ",")).Error
+	if len(filters) > 0 {
+		source += " WHERE " + strings.Join(filters, " AND ")
+	}
+	return tx.Exec("INSERT INTO traffic_usage_hourly("+strings.Join(target, ",")+") SELECT "+strings.Join(values, ",")+" FROM ("+source+") AS projected_source WHERE record_count>0 GROUP BY "+hour+","+strings.Join(dims, ","), args...).Error
 }
