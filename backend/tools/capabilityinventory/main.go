@@ -27,6 +27,10 @@ type Entry struct {
 }
 
 var explicitWriteOwners = map[string]string{
+	"portForwards.Create":                     "network",
+	"portForwards.Change":                     "network",
+	"h.services.PortForwards().RecordTraffic": "metering",
+
 	"h.services.ObservationIntents.Retry":                                        "resources",
 	"h.services.SubscriptionTermination.Terminate":                               "commerce",
 	"h.services.SubscriptionTermination.TerminateForAdministrator":               "commerce",
@@ -87,6 +91,10 @@ var explicitWriteOwners = map[string]string{
 // Model ownership is intentionally enumerated by exact type name. This is a
 // reviewed P0 ledger, not a package- or filename-prefix heuristic.
 var explicitModelOwners = map[string]string{
+	"PortForward":           "network",
+	"PortForwardFlowCursor": "metering",
+	"PortForwardHour":       "metering",
+
 	"MenuNode":                           "experience",
 	"MenuRevision":                       "experience",
 	"AccountRegistrationEvent":           "identity",
@@ -329,6 +337,7 @@ var explicitRoutePrefixes = []struct {
 	{"/api/v1/admin/wallet-debits", "commerce"},
 	{"/api/v1/admin/plan-skus", "commerce"},
 	{"/api/v1/admin/plans", "commerce"},
+	{"/api/v1/admin/port-forwards", "network"},
 	{"/api/v1/admin/plugin-market", "extensions"},
 	{"/api/v1/admin/plugins", "extensions"},
 	{"/api/v1/admin/protocol-deployments", "resources"},

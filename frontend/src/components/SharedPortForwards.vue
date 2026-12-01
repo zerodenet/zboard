@@ -32,14 +32,14 @@
     <EmptyState v-else-if="!resource.loading.value && !resource.error.value" title="还没有端口转发" description="选择监听节点，批量添加 TCP/UDP 端口映射。" />
 
     <ModalDialog :open="editing" :busy="saving" title="批量创建 TCP/UDP 转发" @close="editing = false">
-      <form id="shared-port-forward-form" class="stack" novalidate @submit.prevent="submit">
-        <p v-if="formError" class="publish-error" role="alert">{{ formError }}</p>
-        <FormField v-slot="{ controlAttrs }" label="监听节点" name="port-forward-node" required><NodeLookup v-model="form.node_id" v-bind="controlAttrs" /></FormField>
-        <FormField v-slot="{ controlAttrs }" label="本地监听地址" name="port-forward-listen" required><UiInput v-model.trim="form.listen_address" v-bind="controlAttrs" placeholder="0.0.0.0 或节点内网 IP" /></FormField>
+      <form id="shared-port-forward-form" ref="formElement" class="stack" novalidate @submit.prevent="submit">
+        <PageAlert v-if="errors.formError.value" tone="danger">{{ errors.formError.value }}</PageAlert>
+        <FormField v-slot="{ controlAttrs }" label="监听节点" name="port-forward-node" :error="errors.fields.node_id" required><NodeLookup v-model="form.node_id" v-bind="controlAttrs" /></FormField>
+        <FormField v-slot="{ controlAttrs }" label="本地监听地址" name="port-forward-listen" :error="errors.fields.listen_address" required><UiInput v-model.trim="form.listen_address" v-bind="controlAttrs" placeholder="0.0.0.0 或节点内网 IP" /></FormField>
         <FormField v-slot="{ controlAttrs }" label="目标来源" name="port-forward-source"><UiSelect v-model="form.source" v-bind="controlAttrs" :options="targetSources" /></FormField>
-        <FormField v-if="form.source === 'node'" v-slot="{ controlAttrs }" label="目标节点" name="port-forward-target-node" required><NodeLookup v-model="form.target_node" v-bind="controlAttrs" @select="selectTargetNode" /></FormField>
-        <FormField v-slot="{ controlAttrs }" label="目标地址" name="port-forward-target" required><UiInput v-model.trim="form.target_address" v-bind="controlAttrs" :placeholder="form.source === 'local' ? '127.0.0.1' : '目标 IP 或域名'" /></FormField>
-        <FormField v-slot="{ controlAttrs }" label="端口映射" name="port-forward-mappings" hint="每行填写监听端口和目标端口，中间用空格分隔。支持端口段，例如 30001-30005 443-447。" required><UiTextarea v-model.trim="form.mappings" v-bind="controlAttrs" rows="5" placeholder="30001 443" /></FormField>
+        <FormField v-if="form.source === 'node'" v-slot="{ controlAttrs }" label="目标节点" name="port-forward-target-node" :error="errors.fields.target_node" required><NodeLookup v-model="form.target_node" v-bind="controlAttrs" @select="selectTargetNode" /></FormField>
+        <FormField v-slot="{ controlAttrs }" label="目标地址" name="port-forward-target" :error="errors.fields.target_address" required><UiInput v-model.trim="form.target_address" v-bind="controlAttrs" :placeholder="form.source === 'local' ? '127.0.0.1' : '目标 IP 或域名'" /></FormField>
+        <FormField v-slot="{ controlAttrs }" label="端口映射" name="port-forward-mappings" :error="errors.fields.mappings" hint="每行填写监听端口和目标端口，中间用空格分隔。支持端口段，例如 30001-30005 443-447。" required><UiTextarea v-model.trim="form.mappings" v-bind="controlAttrs" rows="5" placeholder="30001 443" /></FormField>
       </form>
       <template #footer="{ requestClose }">
         <UiButton type="button" variant="secondary" @click="requestClose">取消</UiButton>
@@ -52,6 +52,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { changeSharedPortForward, createSharedPortForwards, fetchSharedPortForwards, type AdminNodeListItem, type SharedPortForward } from '../api/client'
+import { useFormErrors } from '../composables/useFormState'
 import { useRemoteResource } from '../composables/useRemoteResource'
 import { confirmAction } from '../utils/feedback'
 import { formatBytes } from '../utils/format'
@@ -62,6 +63,7 @@ import EndpointAddress from './EndpointAddress.vue'
 import FormField from './FormField.vue'
 import ModalDialog from './ModalDialog.vue'
 import NodeLookup from './NodeLookup.vue'
+import PageAlert from './PageAlert.vue'
 import PageHeader from './PageHeader.vue'
 import PageRefreshButton from './PageRefreshButton.vue'
 import RowActions from './RowActions.vue'
@@ -87,11 +89,12 @@ const editing = ref(false)
 const saving = ref(false)
 const message = ref('')
 const actionError = ref('')
-const formError = ref('')
+const errors = useFormErrors()
+const formElement = ref<HTMLElement | null>(null)
 
 function openEditor() {
   Object.assign(form, { node_id: 0, listen_address: '0.0.0.0', source: 'address', target_node: 0, target_address: '', mappings: '' })
-  formError.value = ''
+  errors.clear()
   editing.value = true
 }
 
@@ -99,6 +102,11 @@ watch(() => form.source, source => {
   form.target_node = 0
   form.target_address = source === 'local' ? '127.0.0.1' : ''
 })
+watch(() => form.node_id, () => errors.clear('node_id'))
+watch(() => form.listen_address, () => errors.clear('listen_address'))
+watch(() => form.target_node, () => errors.clear('target_node'))
+watch(() => form.target_address, () => errors.clear('target_address'))
+watch(() => form.mappings, () => errors.clear('mappings'))
 watch(period, () => { void resource.load() })
 onMounted(() => { void resource.load() })
 
@@ -108,20 +116,26 @@ function selectTargetNode(node: AdminNodeListItem | null) {
 
 async function submit() {
   if (saving.value) return
-  formError.value = ''
-  if (!form.node_id || !form.listen_address || !form.target_address || (form.source === 'node' && !form.target_node)) {
-    formError.value = '请填写监听节点、监听地址和目标地址。'
-    return
+  const fields: Record<string, string> = {}
+  if (!form.node_id) fields.node_id = '请选择监听节点。'
+  if (!form.listen_address) fields.listen_address = '请输入本地监听地址。'
+  if (form.source === 'node' && !form.target_node) fields.target_node = '请选择目标节点。'
+  if (!form.target_address) fields.target_address = '请输入目标地址。'
+  let mappings: ReturnType<typeof parsePortForwardMappings> = []
+  try {
+    mappings = parsePortForwardMappings(form.mappings, form.target_address)
+  } catch (cause) {
+    fields.mappings = cause instanceof Error ? cause.message : '请输入有效的端口映射。'
   }
+  if (!await errors.applyValidation(fields, formElement)) return
   saving.value = true
   try {
-    const mappings = parsePortForwardMappings(form.mappings, form.target_address)
     await createSharedPortForwards({ node_id: form.node_id, listen_address: form.listen_address, mappings })
     editing.value = false
     message.value = `已创建 ${mappings.length} 条转发，等待配置发布。`
     await resource.load()
-  } catch (cause: any) {
-    formError.value = cause?.response?.data?.message || cause?.message || '端口转发保存失败。'
+  } catch (cause) {
+    await errors.applyApiError(cause, '端口转发保存失败。', formElement)
   } finally {
     saving.value = false
   }

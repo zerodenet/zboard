@@ -14,7 +14,7 @@ func (h *handlers) PortForwardsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	store := h.services.PortForwards()
+	portForwards := h.services.PortForwards()
 	switch r.Method {
 	case http.MethodGet:
 		now := time.Now().UTC()
@@ -30,7 +30,7 @@ func (h *handlers) PortForwardsHandler(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, "无效的流量统计周期。")
 			return
 		}
-		rows, err := store.List(r.Context(), claims.UserID, from.Unix(), now.Truncate(time.Hour).Add(time.Hour).Unix())
+		rows, err := portForwards.List(r.Context(), claims.UserID, from.Unix(), now.Truncate(time.Hour).Add(time.Hour).Unix())
 		if err != nil {
 			writePortForwardError(w, err)
 			return
@@ -42,7 +42,7 @@ func (h *handlers) PortForwardsHandler(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, err.Error())
 			return
 		}
-		rows, err := store.Create(r.Context(), claims.UserID, batch)
+		rows, err := portForwards.Create(r.Context(), claims.UserID, batch)
 		if err != nil {
 			writePortForwardError(w, err)
 			return
@@ -63,7 +63,7 @@ func (h *handlers) PortForwardsHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := store.Change(r.Context(), claims.UserID, id, request.Enabled); err != nil {
+		if err := portForwards.Change(r.Context(), claims.UserID, id, request.Enabled); err != nil {
 			writePortForwardError(w, err)
 			return
 		}
