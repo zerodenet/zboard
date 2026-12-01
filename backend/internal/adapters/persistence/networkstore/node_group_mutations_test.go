@@ -19,6 +19,35 @@ func nodeGroupMutationService(db *gorm.DB) network.NodeGroupMutations {
 	}}
 }
 
+func TestNodeGroupMutationsCreateEmptyDisabledGroupAndEnableLater(t *testing.T) {
+	db, _ := administrationFixture(t)
+	endpoint, _ := seedNetworkEntryMutationFixture(t, db)
+	service := nodeGroupMutationService(db)
+
+	disabled := false
+	created, err := service.Create(t.Context(), 1, network.NodeGroupCreateRequest{
+		Name: "IXP", Code: "ixp", IsEnabled: &disabled,
+	})
+	if err != nil || created.NodeGroup.ID == 0 || created.NodeGroup.IsEnabled || created.ReconcileTask != nil {
+		t.Fatalf("empty group=%+v error=%v", created, err)
+	}
+	stored, err := service.Repository.LoadNodeGroupMutation(t.Context(), 1, created.NodeGroup.ID)
+	if err != nil || stored.Group.IsEnabled || len(stored.Group.ProtocolEndpointIDs) > 0 || len(stored.Group.NetworkEntryIDs) > 0 {
+		t.Fatalf("stored empty group=%+v error=%v", stored.Group, err)
+	}
+	enabled := true
+	revision := stored.Group.Revision
+	request := network.NodeGroupUpdateRequest{ID: stored.Group.ID, ExpectedRevision: &revision, IsEnabled: &enabled}
+	if _, err := service.Update(t.Context(), 1, request); err == nil {
+		t.Fatal("enabled an empty group")
+	}
+	request.ProtocolEndpointIDs = &[]uint{endpoint.ID}
+	updated, err := service.Update(t.Context(), 1, request)
+	if err != nil || !updated.NodeGroup.IsEnabled || len(updated.NodeGroup.ProtocolEndpointIDs) != 1 || updated.ReconcileTask == nil {
+		t.Fatalf("enabled group=%+v error=%v", updated, err)
+	}
+}
+
 func TestNodeGroupMutationsPersistRelationsTasksAuditsAndRevision(t *testing.T) {
 	db, _ := administrationFixture(t)
 	endpoint, existing := seedNetworkEntryMutationFixture(t, db)

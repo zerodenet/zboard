@@ -118,8 +118,11 @@ func (s NodeGroupMutations) Create(ctx context.Context, actor uint, request Node
 		return NodeGroupMutationResult{}, &NodeGroupMutationValidation{Message: "节点组信息校验失败。", Fields: map[string]string{"protocol_endpoint_ids": "启用的节点组至少需要一个可用协议端点。"}}
 	}
 	return s.Repository.CommitNodeGroupMutation(ctx, actor, nil, NodeGroupMutationChange{
-		Group:            NodeGroupRecord{Name: name, Code: code, Description: description, IsEnabled: enabled, Revision: 1, ProtocolEndpointIDs: endpointIDs, NetworkEntryIDs: entryIDs},
-		ReplaceEndpoints: true, ReplaceEntries: true, CredentialProtocols: normalizedProtocolSet(request.CredentialProtocols), Now: s.now(),
+		Group:               NodeGroupRecord{Name: name, Code: code, Description: description, IsEnabled: enabled, Revision: 1, ProtocolEndpointIDs: endpointIDs, NetworkEntryIDs: entryIDs},
+		ReplaceEndpoints:    len(endpointIDs) > 0,
+		ReplaceEntries:      len(entryIDs) > 0,
+		CredentialProtocols: normalizedProtocolSet(request.CredentialProtocols),
+		Now:                 s.now(),
 	})
 }
 

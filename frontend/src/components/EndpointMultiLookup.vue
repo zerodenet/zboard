@@ -3,11 +3,11 @@
     <div class="lookup-search"><UiIcon name="search" /><UiInput v-model.trim="search" :placeholder="placeholder" :aria-label="`搜索${memberLabel}`" maxlength="100" /></div>
     <p v-if="error" class="lookup-error" role="alert"><UiIcon name="alert" />{{ error }}</p>
     <div class="lookup-scope">
-      <span aria-live="polite">{{ loading ? '正在解析筛选范围…' : `当前筛选 ${resultTotal} 个可用${memberLabel}` }}</span>
+      <span aria-live="polite">{{ loading ? '正在搜索…' : `${resultTotal} 个可选${memberLabel}` }}</span>
       <div class="lookup-scope-actions">
         <UiButton variant="ghost" size="sm" type="button" :disabled="loading || Boolean(bulkAction) || !results.length" @click="invertPage">本页反选</UiButton>
-        <UiButton variant="secondary" size="sm" type="button" :loading="bulkAction === 'add'" :disabled="loading || Boolean(bulkAction) || resultTotal === 0" @click="applyFilteredSelection('add')"><UiIcon name="plus" />全部加入</UiButton>
-        <UiButton variant="ghost" size="sm" type="button" :loading="bulkAction === 'remove'" :disabled="loading || Boolean(bulkAction) || resultTotal === 0" @click="applyFilteredSelection('remove')"><UiIcon name="minus" />从待保存成员移除</UiButton>
+        <UiButton variant="secondary" size="sm" type="button" :loading="bulkAction === 'add'" :disabled="loading || Boolean(bulkAction) || resultTotal === 0" @click="applyFilteredSelection('add')"><UiIcon name="plus" />加入全部结果</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" :loading="bulkAction === 'remove'" :disabled="loading || Boolean(bulkAction) || resultTotal === 0" @click="applyFilteredSelection('remove')"><UiIcon name="minus" />移除全部结果</UiButton>
       </div>
     </div>
     <p v-if="bulkMessage" class="lookup-draft-status" role="status"><UiIcon name="info" />{{ bulkMessage }}</p>
@@ -22,7 +22,7 @@
     </div>
     <TablePager v-if="resultTotal > resultLimit" :total="resultTotal" :offset="resultOffset" :limit="resultLimit" :loading="loading" @change="changeResultPage" />
     <section class="lookup-selected">
-      <header><strong>已选 {{ modelValue.length }} 个{{ memberLabel }}</strong><small>搜索列表最多展示 25 条；“全部加入/移除”按一次服务端筛选快照处理，已选项每页 50 条</small></header>
+      <header><strong>已选 {{ modelValue.length }} 个{{ memberLabel }}</strong></header>
       <div v-if="modelValue.length" class="selection-chips"><span v-for="id in visibleSelectedIDs" :key="id">{{ selectedLabel(id) }}<UiButton variant="ghost" size="sm" icon type="button" :aria-label="`移除${memberLabel} ${id}`" @click="toggle(id, false)"><UiIcon name="close" /></UiButton></span></div>
       <p v-else>请从上方搜索结果中选择{{ memberLabel }}。</p>
       <nav v-if="selectedPageCount > 1" class="selected-pagination" :aria-label="`已选${memberLabel}分页`">
@@ -105,11 +105,11 @@ async function applyFilteredSelection(operation: 'add' | 'remove') {
     }
     emit('update:modelValue', [...next])
     bulkMessage.value = operation === 'add'
-      ? `筛选快照共 ${snapshot.total} 个${props.serviceKind === 'forward' ? '前置入口' : '端点'}，已加入 ${changed} 个待保存成员。`
-      : `筛选快照共 ${snapshot.total} 个${props.serviceKind === 'forward' ? '前置入口' : '端点'}，已从待保存成员移除 ${changed} 个。`
+      ? `已加入 ${changed} 个${memberLabel.value}，保存后生效。`
+      : `已移除 ${changed} 个${memberLabel.value}，保存后生效。`
   } catch (e: any) {
     if (controller.signal.aborted) return
-    error.value = e?.response?.data?.error?.fields?.q || e?.response?.data?.message || '协议端点筛选快照解析失败。'
+    error.value = e?.response?.data?.error?.fields?.q || e?.response?.data?.message || '无法获取全部搜索结果，请重试。'
   } finally {
     if (selectionController === controller) bulkAction.value = ''
   }

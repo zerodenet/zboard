@@ -16,7 +16,7 @@ vi.mock('../utils/feedback', () => ({ confirmAction: vi.fn(async () => true), no
 const group = { id: 1, name: '高级组', code: 'premium', description: '', is_enabled: true, revision: 3, updated_at: '', protocol_endpoint_count: 0, network_entry_count: 1, protocol_endpoint_ids: null, network_entry_ids: [7] }
 beforeEach(() => { vi.clearAllMocks(); mocks.list.mockResolvedValue({ items: [group], total: 1 }); mocks.detail.mockResolvedValue(group); mocks.update.mockResolvedValue(group) })
 
-it('edits and saves a front-only group without adding the landing endpoint', async () => {
+async function renderGroups() {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: NodeGroups }] })
   await router.push('/'); await router.isReady()
   const wrapper = mount({ template: '<router-view />' }, { global: {
@@ -24,6 +24,34 @@ it('edits and saves a front-only group without adding the landing endpoint', asy
     stubs: { teleport: true, TimeBadge: true, PageRefreshButton: true, EndpointMultiLookup: true, NetworkEntryMultiLookup: true, ModalDialog: { props: ['open'], template: '<div v-if="open"><slot /><slot name="footer" :requestClose="() => {}" /></div>' } },
   } })
   await flushPromises()
+  return wrapper
+}
+
+it('creates an inactive group with only a name and leaves member selection for later', async () => {
+  mocks.create.mockResolvedValue({ id: 2, is_enabled: false })
+  const wrapper = await renderGroups()
+  try {
+    await wrapper.findAll('button').find(button => button.text().includes('创建权限组'))!.trigger('click')
+    const form = wrapper.get('#node-group-form')
+    expect(form.find('#node-group-endpoints').exists()).toBe(false)
+    expect(form.find('#node-group-enabled').exists()).toBe(false)
+    expect(form.get<HTMLElement>('#node-group-optional-fields').element.style.display).toBe('none')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(form.text()).toContain('请输入权限组名称。')
+    expect(mocks.create).not.toHaveBeenCalled()
+    await form.get('#node-group-name').setValue('IXP')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledWith({ name: 'IXP', code: 'ixp', description: '', is_enabled: false })
+    expect(wrapper.find('#node-group-form').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('edits and saves a front-only group without adding the landing endpoint', async () => {
+  const wrapper = await renderGroups()
   await wrapper.findAll('button').find(button => button.text().includes('编辑'))!.trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('前置线路')

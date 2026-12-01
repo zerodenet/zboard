@@ -68,6 +68,13 @@ func (s NodeGroupMutations) CommitNodeGroupMutation(ctx context.Context, actor u
 			if err := tx.Create(&row).Error; err != nil {
 				return nodeGroupConstraintError(err)
 			}
+			// GORM applies the model default on insert for a false boolean.
+			if !change.Group.IsEnabled {
+				if err := tx.Model(&row).UpdateColumn("is_enabled", false).Error; err != nil {
+					return err
+				}
+				row.IsEnabled = false
+			}
 		} else {
 			var locked model.NodeGroup
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, before.Group.ID).Error; err != nil {

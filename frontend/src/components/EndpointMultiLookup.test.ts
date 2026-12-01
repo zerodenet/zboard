@@ -77,7 +77,7 @@ describe('EndpointMultiLookup', () => {
     await flushPromises()
 
     const actions = wrapper.findAll('.lookup-scope-actions button')
-    await actions.find(button => button.text().includes('全部加入'))!.trigger('click')
+    await actions.find(button => button.text().includes('加入全部结果'))!.trigger('click')
     await flushPromises()
 
     expect(fetchProtocolEndpointSelection).toHaveBeenCalledWith(
@@ -85,15 +85,15 @@ describe('EndpointMultiLookup', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([5, 1, 2, 3])
-    expect(wrapper.text()).toContain('筛选快照共 3 个端点，已加入 3 个待保存成员')
+    expect(wrapper.text()).toContain('已加入 3 个协议端点，保存后生效')
     expect(fetchProtocolEndpointsPage).toHaveBeenCalledTimes(2)
 
     await wrapper.setProps({ modelValue: [5, 1, 2, 3] })
-    await actions.find(button => button.text().includes('从待保存成员移除'))!.trigger('click')
+    await actions.find(button => button.text().includes('移除全部结果'))!.trigger('click')
     await flushPromises()
 
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([5])
-    expect(wrapper.text()).toContain('已从待保存成员移除 3 个')
+    expect(wrapper.text()).toContain('已移除 3 个协议端点，保存后生效')
     expect(fetchProtocolEndpointsPage).toHaveBeenCalledTimes(2)
   })
 
@@ -109,7 +109,7 @@ describe('EndpointMultiLookup', () => {
     const wrapper = mount(EndpointMultiLookup, { props: { modelValue: [99], serviceKind: 'forward' } })
     await flushPromises()
     expect(fetchProtocolEndpointsPage).toHaveBeenCalledWith({ serviceKind: 'forward', ids: [99], limit: 50 }, expect.anything())
-    await wrapper.findAll('button').find(button => button.text().includes('全部加入'))!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text().includes('加入全部结果'))!.trigger('click')
     await flushPromises()
     expect(fetchProtocolEndpointSelection).toHaveBeenCalledWith({ serviceKind: 'forward', q: undefined, active: true }, expect.anything())
     expect(wrapper.text()).toContain('3 个前置入口')

@@ -24,34 +24,37 @@
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
-    <ModalDialog :open="editorOpen" :dirty="editorState.dirty.value" :title="form.id ? '编辑权限组' : '创建权限组'" description="独立选择直连服务和前置线路。前置入口会生成父协议认证凭据，但不会下发父协议直连地址。协议参数与流量倍率沿用父协议。" size="xl" :busy="saving" @close="closeEditor">
-      <form id="node-group-form" ref="formElement" class="group-editor" novalidate @submit.prevent="save">
-        <section class="group-members">
-          <header><strong>按需搜索成员</strong><p>列表只展示 25 条；批量加入或移除会解析一次最多 10000 个 ID 的服务端筛选快照，不逐页拼接详情。</p></header>
-          <FormField v-slot="{ controlAttrs }" label="直连协议服务" name="node-group-endpoints" :error="editorErrors.fields.protocol_endpoint_ids" full><EndpointMultiLookup v-model="form.protocol_endpoint_ids" v-bind="controlAttrs" /></FormField>
-          <FormField label="前置线路" name="node-group-network-entries" :error="editorErrors.fields.network_entry_ids" full hint="只选入口即可使用，不需要额外勾选父协议直连。"><NetworkEntryMultiLookup v-model="form.network_entry_ids" /></FormField>
-        </section>
-        <aside class="group-fields">
-          <div v-if="form.id" class="group-editor-meta"><StatusBadge tone="neutral" icon="history">版本 {{ form.revision }}</StatusBadge><TimeBadge :value="form.updated_at" /></div>
+    <ModalDialog :open="editorOpen" :dirty="editorState.dirty.value" :title="form.id ? '编辑权限组' : '创建权限组'" :description="form.id ? undefined : '创建后可添加服务，再启用权限组。'" :size="form.id ? 'xl' : 'sm'" :busy="saving" @close="closeEditor">
+      <form id="node-group-form" ref="formElement" :class="{ 'group-editor': form.id }" novalidate @submit.prevent="save">
+        <section class="group-fields">
           <PageAlert v-if="revisionConflict" tone="warning" title="权限组已在其他会话更新">
             当前草稿基于旧版本，继续覆盖会丢失其他管理员的成员或字段修改。请重新加载最新版本后再编辑。
             <template #actions><UiButton variant="secondary" size="sm" type="button" :loading="editingID === form.id" @click="reloadEditor"><UiIcon name="refresh" />重新加载最新版本</UiButton></template>
           </PageAlert>
           <PageAlert v-if="editorErrors.formError.value" tone="danger" title="无法保存权限组">{{ editorErrors.formError.value }}</PageAlert>
-          <FormField v-slot="{ controlAttrs }" label="权限组名称" name="node-group-name" :error="editorErrors.fields.name" required hint="用于运营识别和套餐选择。"><UiInput v-model.trim="form.name" v-bind="controlAttrs" placeholder="例如：香港标准线路" /></FormField>
-          <FormField v-slot="{ controlAttrs }" label="代码" name="node-group-code" :error="editorErrors.fields.code" hint="创建时可留空自动生成；编辑时保持稳定。"><UiInput v-model.trim="form.code" v-bind="controlAttrs" :disabled="Boolean(form.id)" placeholder="hong-kong-standard" /></FormField>
-          <FormField v-slot="{ controlAttrs }" label="用途说明" name="node-group-description" :error="editorErrors.fields.description" hint="说明该权限组的地域、性能或销售用途。"><UiTextarea v-model.trim="form.description" v-bind="controlAttrs" rows="5" maxlength="255" /></FormField>
-          <FormField v-slot="{ controlAttrs }" label="交付状态" name="node-group-enabled" :error="editorErrors.fields.is_enabled"><label class="check-field"><UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" /><span><strong>启用权限组</strong><br /><small class="field-hint">停用后，新套餐不能再选择该权限组。</small></span></label></FormField>
-        </aside>
+          <FormField v-slot="{ controlAttrs }" label="权限组名称" name="node-group-name" :error="editorErrors.fields.name" required><UiInput v-model.trim="form.name" v-bind="controlAttrs" placeholder="例如：香港标准线路" /></FormField>
+          <UiButton v-if="!form.id" class="group-optional-toggle" variant="ghost" size="sm" type="button" :aria-expanded="optionalFieldsOpen" aria-controls="node-group-optional-fields" @click="optionalFieldsOpen = !optionalFieldsOpen">{{ optionalFieldsOpen ? '收起代码和说明' : '填写代码或说明（可选）' }}</UiButton>
+          <div v-show="form.id || optionalFieldsOpen" id="node-group-optional-fields" class="group-optional-fields">
+            <FormField v-slot="{ controlAttrs }" label="代码" name="node-group-code" :error="editorErrors.fields.code" :hint="form.id ? '' : '留空自动生成。'"><UiInput v-model.trim="form.code" v-bind="controlAttrs" :readonly="Boolean(form.id)" placeholder="hong-kong-standard" /></FormField>
+            <FormField v-slot="{ controlAttrs }" label="用途说明" name="node-group-description" :error="editorErrors.fields.description"><UiTextarea v-model.trim="form.description" v-bind="controlAttrs" rows="3" maxlength="255" /></FormField>
+          </div>
+          <FormField v-if="form.id" v-slot="{ controlAttrs }" label="启用权限组" name="node-group-enabled" :error="editorErrors.fields.is_enabled" :hint="!hasMembers ? '添加至少一个服务后可启用。' : ''">
+            <UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" :disabled="!hasMembers && !form.is_enabled" />
+          </FormField>
+        </section>
+        <section v-if="form.id" class="group-members">
+          <FormField v-slot="{ controlAttrs }" label="直连协议服务" name="node-group-endpoints" :error="editorErrors.fields.protocol_endpoint_ids" full><EndpointMultiLookup v-model="form.protocol_endpoint_ids" v-bind="controlAttrs" /></FormField>
+          <FormField v-slot="{ controlAttrs }" label="前置线路" name="node-group-network-entries" :error="editorErrors.fields.network_entry_ids" full hint="只选入口即可使用。"><NetworkEntryMultiLookup v-model="form.network_entry_ids" v-bind="controlAttrs" /></FormField>
+        </section>
       </form>
-      <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="saving" @click="requestClose">取消</UiButton><UiButton form="node-group-form" type="submit" :loading="saving" :disabled="revisionConflict">保存权限组</UiButton></template>
+      <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="saving" @click="requestClose">取消</UiButton><UiButton form="node-group-form" type="submit" :loading="saving" :disabled="revisionConflict">{{ form.id ? '保存权限组' : '创建权限组' }}</UiButton></template>
     </ModalDialog>
   </section>
 </template>
 
 <script setup lang="ts">
 import TableText from '../components/TableText.vue'
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createNodeGroup, fetchNodeGroupDetail, fetchNodeGroupsPage, updateNodeGroup, type NodeGroupSummary } from '../api/client'
 import DataTable from '../components/DataTable.vue'
@@ -105,10 +108,12 @@ const formElement = ref<HTMLElement | null>(null)
 const originalEndpointIDs = ref<number[]>([])
 const originalEntryIDs = ref<number[]>([])
 const revisionConflict = ref(false)
+const optionalFieldsOpen = ref(false)
 const originalGroupBaseline = ref('')
 let groupEditorGeneration = 0
-const emptyForm = () => ({ id: 0, name: '', code: '', description: '', is_enabled: true, revision: 0, updated_at: '', protocol_endpoint_ids: [] as number[], network_entry_ids: [] as number[] })
+const emptyForm = () => ({ id: 0, name: '', code: '', description: '', is_enabled: false, revision: 0, protocol_endpoint_ids: [] as number[], network_entry_ids: [] as number[] })
 const form = reactive(emptyForm())
+const hasMembers = computed(() => Boolean(form.protocol_endpoint_ids.length || form.network_entry_ids.length))
 const editorState = useDirtyForm(() => form)
 useUnsavedChangesGuard(
   () => editorOpen.value && editorState.dirty.value,
@@ -119,7 +124,10 @@ useUnsavedChangesGuard(
   }),
 )
 const editorErrors = useFormErrors()
-const nodeGroupFieldMap: Record<string, string> = { name: 'name', code: 'code', description: 'description', is_enabled: 'is_enabled', protocol_endpoint_ids: 'protocol_endpoint_ids', network_entry_ids: 'network_entry_ids' }
+const nodeGroupFieldMap: Record<string, string> = { name: 'name', code: 'code', description: 'description', is_enabled: 'is_enabled', protocol_endpoint_ids: 'protocol_endpoint_ids', network_entry_ids: 'network_entry_ids', node_group_membership_changes: 'is_enabled' }
+watch(() => Boolean(editorErrors.fields.code || editorErrors.fields.description), invalid => {
+  if (invalid) optionalFieldsOpen.value = true
+})
 for (const [source, field] of [
   [() => form.name, 'name'], [() => form.code, 'code'], [() => form.description, 'description'],
   [() => [...form.network_entry_ids], 'network_entry_ids'], [() => form.is_enabled, 'is_enabled'], [() => [...form.protocol_endpoint_ids], 'protocol_endpoint_ids'],
@@ -143,7 +151,10 @@ const groupDraftRecovery = useReauthenticationDraft({
     const detail = draft.entityID ? await fetchNodeGroupDetail(draft.entityID) : undefined
     if (!context.isCurrent() || generation !== groupEditorGeneration || editorOpen.value || editingID.value || (draft.entityID > 0 && detail?.id !== draft.entityID)) return false
     // Never pair an old membership draft with a newly fetched revision.
-    Object.assign(form, emptyForm(), { id: draft.entityID, revision: draft.revision }, draft.fields)
+    Object.assign(form, emptyForm(), { id: draft.entityID, revision: draft.revision }, draft.entityID ? draft.fields : {
+      name: draft.fields.name, code: draft.fields.code, description: draft.fields.description,
+    })
+    optionalFieldsOpen.value = Boolean(form.code || form.description)
     originalEndpointIDs.value = [...draft.originalEndpointIDs]
     originalEntryIDs.value = [...draft.originalEntryIDs]
     originalGroupBaseline.value = draft.baseline
@@ -159,7 +170,7 @@ async function applyFilters() { offset.value = 0; await syncURL(); await refresh
 async function clearGroupFilter() { groupID.value = 0; await applyFilters() }
 async function clearFilters() { groupID.value = 0; search.value = ''; enabledFilter.value = ''; await applyFilters() }
 async function changePage(value: { offset: number; limit: number }) { offset.value = value.offset; limit.value = value.limit; await syncURL(); await refresh() }
-function openCreate() { groupEditorGeneration++; Object.assign(form, emptyForm()); originalEndpointIDs.value = []; originalEntryIDs.value = []; revisionConflict.value = false; originalGroupBaseline.value = ''; editorState.markClean(); editorErrors.clear(); editorOpen.value = true }
+function openCreate() { groupEditorGeneration++; Object.assign(form, emptyForm()); originalEndpointIDs.value = []; originalEntryIDs.value = []; revisionConflict.value = false; originalGroupBaseline.value = ''; optionalFieldsOpen.value = false; editorState.markClean(); editorErrors.clear(); editorOpen.value = true }
 async function openEdit(group: NodeGroupSummary) {
   if (editingID.value) return
   groupEditorGeneration++
@@ -174,7 +185,6 @@ async function openEdit(group: NodeGroupSummary) {
       description: detail.description || '',
       is_enabled: Boolean(detail.is_enabled),
       revision: detail.revision,
-      updated_at: detail.updated_at,
       protocol_endpoint_ids: [...(detail.protocol_endpoint_ids || [])],
       network_entry_ids: [...(detail.network_entry_ids || [])],
     })
@@ -203,7 +213,6 @@ async function reloadEditor() {
       description: detail.description || '',
       is_enabled: Boolean(detail.is_enabled),
       revision: detail.revision,
-      updated_at: detail.updated_at,
       protocol_endpoint_ids: [...(detail.protocol_endpoint_ids || [])],
       network_entry_ids: [...(detail.network_entry_ids || [])],
     })
@@ -221,16 +230,17 @@ async function reloadEditor() {
 }
 function closeEditor() { if (!saving.value) editorOpen.value = false }
 async function save() {
+  if (saving.value) return
   if (revisionConflict.value) { editorErrors.formError.value = '草稿基于旧版本，请重新加载后再编辑。'; return }
 	form.name = form.name.trim()
 	form.code = form.code.trim().toLowerCase()
 	form.description = form.description.trim()
 	const valid = await editorErrors.applyValidation(collectFieldErrors({
-		name: !isUtf8LengthInRange(form.name, 1, 80, true) && '权限组名称需包含 1 到 80 个 UTF-8 字节。',
+		name: !form.name ? '请输入权限组名称。' : !isUtf8LengthInRange(form.name, 1, 80, true) && '权限组名称太长，请缩短后保存。',
 		code: !isBlank(form.code) && !isSlug(form.code, 80) && '代码只能包含小写字母、数字和单个连字符，且不能超过 80 个 UTF-8 字节。',
 		description: !isUtf8LengthInRange(form.description, 0, 255) && '用途说明不能超过 255 个 UTF-8 字节。',
-		protocol_endpoint_ids: form.is_enabled && !form.protocol_endpoint_ids.length && !form.network_entry_ids.length && '启用的权限组至少需要选择一个直连服务或前置线路。',
-	}), formElement, '请更正标记字段后再保存权限组。')
+		is_enabled: Boolean(form.id) && form.is_enabled && !hasMembers.value && '请保留至少一个服务，或取消启用权限组。',
+	}), formElement, '')
 	if (!valid) return
 	const nextEndpointIDs = new Set(form.protocol_endpoint_ids)
 	const nextEntryIDs = new Set(form.network_entry_ids)
@@ -243,11 +253,14 @@ async function save() {
 	})) return
 	saving.value = true; error.value = ''; message.value = ''
 	try {
-		const payload = { name: form.name, code: form.code || generatedGroupCode(form.name), description: form.description, is_enabled: form.is_enabled, protocol_endpoint_ids: form.protocol_endpoint_ids, network_entry_ids: form.network_entry_ids, ...(form.id ? { expected_revision: form.revision } : {}) }
-		const result = form.id ? await updateNodeGroup(form.id, payload) : await createNodeGroup(payload)
+		const details = { name: form.name, code: form.code || generatedGroupCode(form.name), description: form.description }
+		const result = form.id ? await updateNodeGroup(form.id, {
+			...details, is_enabled: form.is_enabled, protocol_endpoint_ids: form.protocol_endpoint_ids,
+			network_entry_ids: form.network_entry_ids, expected_revision: form.revision,
+		}) : await createNodeGroup({ ...details, is_enabled: false })
 		if (result.reconcile_task) trackAdminTask(result.reconcile_task)
 		editorOpen.value = false
-		message.value = result.reconcile_task ? `权限组已保存，凭证与节点配置对齐任务 #${result.reconcile_task.id} 已启动。` : '权限组已保存。'
+		message.value = result.reconcile_task ? '权限组已保存，正在同步服务。' : form.id ? '权限组已保存。' : '权限组已创建。添加服务后可启用。'
 		await refresh()
 	}
 	catch (e: any) {
@@ -265,6 +278,13 @@ onMounted(refresh)
 </script>
 
 <style scoped>
-:deep(.group-table code) { color: var(--code-text); background: var(--code-soft); padding: 3px 6px; border-radius: 5px; }.group-editor { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(320px,.7fr); min-height: 520px; }.group-members,.group-fields { min-width: 0; padding: 20px; }.group-members { border-right: 1px solid var(--line); background: var(--surface-soft); }.group-members>header { margin-bottom: 14px; }.group-members>header strong { font-size: 13px; }.group-members>header p { margin: 4px 0 0; color: var(--muted); font-size:12px; }.group-fields { display: grid; align-content: start; gap: 14px; }.group-editor-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.check-field { min-height: var(--control-height); align-items: center; }
-@media(max-width:850px){.group-editor{grid-template-columns:1fr}.group-members{border-right:0;border-bottom:1px solid var(--line)}}
+:deep(.group-table code) { color: var(--code-text); background: var(--code-soft); padding: 3px 6px; border-radius: 5px; }
+.group-editor { display: grid; grid-template-columns: minmax(280px,.7fr) minmax(0,1.3fr); gap: 20px; }
+.group-fields, .group-optional-fields, .group-members { display: grid; align-content: start; gap: 14px; min-width: 0; }
+.group-optional-toggle { justify-self: start; }
+.group-members { padding-inline-start: 20px; border-inline-start: 1px solid var(--line); }
+@media (max-width: 850px) {
+  .group-editor { grid-template-columns: 1fr; }
+  .group-members { padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
+}
 </style>
