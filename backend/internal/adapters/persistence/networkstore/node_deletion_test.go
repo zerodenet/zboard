@@ -75,9 +75,9 @@ func TestNodeDeleteUpgradesLegacyDetachAndNeverRetainsProviderDNS(t *testing.T) 
 			if err := db.Model(&model.ManagedDNSRecord{}).Where("node_id = 1").Count(&dns).Error; err != nil || dns != 0 || remote.dns != 2 {
 				t.Fatal("delete retained provider DNS", dns, remote.dns, err)
 			}
-			var certificate model.ManagedCertificate
-			if err := db.First(&certificate, 9).Error; err != nil || certificate.Status != "deleted" || certificate.ProviderAccountID != nil || certificate.AutoRenew {
-				t.Fatal("certificate management not deleted", certificate, err)
+			var certificates int64
+			if err := db.Unscoped().Model(&model.ManagedCertificate{}).Where("id = ?", 9).Count(&certificates).Error; err != nil || certificates != 0 {
+				t.Fatal("certificate management row retained after deletion", certificates, err)
 			}
 			var history int64
 			if err := db.Model(&model.CertificateOperation{}).Where("id = ?", operation.ID).Count(&history).Error; err != nil || history != 1 {
