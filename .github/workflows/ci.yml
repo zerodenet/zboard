@@ -45,6 +45,10 @@ jobs:
 
   mysql:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     services:
       mysql:
         image: mysql:8.4
@@ -69,21 +73,26 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
       - name: Verify MySQL profile policy
+        if: matrix.shard == 0
         working-directory: .
         run: python3 -m unittest discover -s scripts -p 'test_mysql_profiles.py'
       - name: Test account overview on actual MySQL
+        if: matrix.shard == 0
         run: go test ./internal/adapters/persistence/identitystore -run 'TestAccountDirectory|TestAccountCleanupOverview' -count=1 -v
       - name: Test actual MySQL core migrations and transactions
         # Extended scale/copy matrices remain mandatory full acceptance.
         # Dynamic discovery defaults every unlisted new MySQL test to core.
-        # Server-wide source-lock copy tests run after financial race tests.
+        # Each shard gets its own service container. Commands remain serial
+        # within a shard to isolate server-wide copy locks.
         working-directory: .
-        run: python3 scripts/mysql_profiles.py --profile core --output-dir artifacts/mysql-core
+        run: >-
+          python3 scripts/mysql_profiles.py --profile core --output-dir artifacts/mysql-core
+          --shard-index ${{ matrix.shard }} --shard-count ${{ strategy.job-total }}
       - name: Preserve MySQL core inventory, exact commands and failures
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mysql-core-${{ github.sha }}-${{ github.run_attempt }}
+          name: mysql-core-${{ github.sha }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: artifacts/mysql-core
           if-no-files-found: error
 

@@ -136,6 +136,18 @@ class MySQLProfilesTest(unittest.TestCase):
         self.assertEqual(labels, sorted(labels, key={'business': 0, 'jobs': 1, 'copy': 2}.get))
         self.assertEqual(groups, profiles.groups(set(reversed(sorted(selected))), inventory))
 
+    def test_shards_execute_whole_groups_exactly_once(self):
+        plan = [{'group': f'group-{index}', 'expected': [('./handler', f'TestCase{index}')]}
+                for index in range(11)]
+        shards = [profiles.shard_plan(plan, index, 4) for index in range(4)]
+        combined = [item for shard in shards for item in shard]
+        self.assertCountEqual(combined, plan)
+        self.assertEqual([len(shard) for shard in shards], [3, 3, 3, 2])
+        self.assertEqual(profiles.shard_plan(plan, 0, 1), plan)
+        for index, count in [(-1, 4), (4, 4), (0, 0), (0, 12)]:
+            with self.subTest(index=index, count=count), self.assertRaises(ValueError):
+                profiles.shard_plan(plan, index, count)
+
     def test_sharding_does_not_bypass_cross_package_extended_collision(self):
         selected = {('./handler', f'TestMySQLCase{i:03d}') for i in range(40)}
         selected.add(('./other', 'TestMySQLShared'))

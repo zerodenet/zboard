@@ -139,6 +139,13 @@ def groups(selection, inventory):
     return result
 
 
+def shard_plan(plan, index, count):
+    """Distribute complete execution groups among isolated MySQL servers."""
+    if not 1 <= count <= len(plan) or not 0 <= index < count:
+        raise ValueError('invalid shard index/count for the MySQL execution plan')
+    return plan[index::count]
+
+
 def result_summary(events, expected, module):
     terminal = {}
     skipped = []
@@ -267,13 +274,20 @@ def main(argv=None):
     parser.add_argument('--profile', required=True, choices=('core', 'extended', 'full'))
     parser.add_argument('--output-dir', required=True, type=Path, help='new directory preserving all JSON and receipts')
     parser.add_argument('--plan-only', action='store_true', help='compile/list actual tests; do not run test bodies')
+    parser.add_argument('--shard-index', type=int, default=0, help='zero-based index of this isolated MySQL runner')
+    parser.add_argument('--shard-count', type=int, default=1, help='total number of independent MySQL runners')
     args = parser.parse_args(argv)
+    if not 0 <= args.shard_index < args.shard_count:
+        parser.error('shard index must be zero-based and less than the shard count')
+    if args.shard_count > 1 and args.profile != 'core':
+        parser.error('sharding is supported for the CI core profile')
     root = Path(__file__).resolve().parents[1]
     backend = root / 'backend'
     output = args.output_dir.resolve()
     # Never overwrite evidence from a previous invocation.
     output.mkdir(parents=True, exist_ok=False)
     receipt = {'profile': args.profile, 'plan_only': args.plan_only, 'status': 'failed', 'commands': [], 'results': []}
+    receipt['shard'] = {'index': args.shard_index, 'count': args.shard_count}
     fingerprints = None
     try:
         if not args.plan_only and not os.environ.get('ZBOARD_TEST_MYSQL_DSN', '').strip():
@@ -312,14 +326,16 @@ def main(argv=None):
         selected_profiles = ['core', 'extended'] if args.profile == 'full' else [args.profile]
         for chosen in selected_profiles:
             for label, packages, expression, expected in groups(partitions[chosen], inventory):
-                # All these packages share one isolated MySQL server. Serialize
-                # package execution so migration/copy DDL cannot compete with
-                # financial suites for its locks, redo and disk budget. Test
-                # bodies, within-test races and the original15m limit stay intact.
+                # Packages on the same runner share its MySQL server. Serialize
+                # them so copy DDL cannot compete with this runner's other tests.
                 command = ['go', 'test', '-json', '-p', '1', *packages, '-run', expression, '-count=1', '-timeout', '15m']
                 plan.append({'profile': chosen, 'group': label, 'command': command, 'expected': sorted(expected)})
+        if args.shard_count > 1:
+            write_json(output / 'full-plan.json', plan)
+        plan = shard_plan(plan, args.shard_index, args.shard_count)
         write_json(output / 'plan.json', plan)
         receipt['counts'] = {k: len(v) for k, v in partitions.items()}
+        receipt['selected_tests'] = sum(len(item['expected']) for item in plan)
         if args.plan_only:
             receipt['status'] = 'planned_not_executed'
             return 0
