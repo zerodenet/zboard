@@ -275,7 +275,9 @@ describe('AdminLayout navigation', () => {
     expect(wrapper.get('.admin-page-navigation-link[aria-current="page"]').text()).toBe('规则集')
     expect(wrapper.get('.topbar-context').text()).toBe('交易')
     expect(wrapper.get('.admin-build-info').text()).toContain('版本 0.3.0')
-    expect(wrapper.get('.admin-build-info').text()).toContain('构建时间')
+    expect(wrapper.get('.admin-build-info').text()).not.toContain('构建时间')
+    await wrapper.get('.admin-build-info button[aria-label="查看版本详情"]').trigger('click')
+    expect(wrapper.get('.admin-build-info .version-popover').text()).toContain('构建时间')
     expect(wrapper.find('.admin-account').exists()).toBe(false)
   })
 
@@ -383,7 +385,7 @@ describe('AdminLayout navigation', () => {
     await wrapper.get('.menu-button').trigger('click')
     await flushPromises()
     const first = wrapper.get<HTMLAnchorElement>('.admin-brand-home').element
-    const last = wrapper.findAll<HTMLElement>('.app-sidebar a[href]').at(-1)!.element
+    const last = wrapper.get<HTMLElement>('.admin-build-info .version-trigger').element
     last.focus()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
     expect(document.activeElement).toBe(first)

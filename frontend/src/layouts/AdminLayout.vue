@@ -14,7 +14,7 @@
       <NavigationNotice v-if="menus.error.value && !menus.pageError.value" :message="menus.error.value" :loading="menus.loading.value" @retry="menus.load()" />
       <AdminNavigation @select-page="navigationOpen = false" />
 
-      <AdminVersionStatus :info="systemInfo" :about="aboutPage" @navigate="navigationOpen = false" />
+      <AdminVersionStatus :info="systemInfo" :about="aboutPage" :active="!mobile || navigationOpen" @navigate="navigationOpen = false" />
     </aside>
 
     <div class="app-workspace" :inert="drawerModal">
