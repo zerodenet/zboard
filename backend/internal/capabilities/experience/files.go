@@ -40,7 +40,7 @@ func (f StoredFile) URL() string {
 type FileRepository interface {
 	SaveFile(context.Context, TicketActor, StoredFile) error
 	ReadFile(context.Context, TicketActor, string, bool) (StoredFile, error)
-	DeleteFile(context.Context, TicketActor, string, time.Time) (StoredFile, error)
+	DeleteFile(context.Context, TicketActor, string, func(context.Context, string) error) error
 }
 
 type ReadSeekCloser interface {
@@ -120,19 +120,15 @@ func (s Files) Read(ctx context.Context, actor TicketActor, id string, publicOnl
 	return file, blob, err
 }
 
-func (s Files) Delete(ctx context.Context, actor TicketActor, id string, now time.Time) error {
+func (s Files) Delete(ctx context.Context, actor TicketActor, id string) error {
 	if actor.ID == 0 {
 		return ErrPermission
 	}
 	if _, err := uuid.Parse(id); err != nil {
 		return ErrNotFound
 	}
-	file, err := s.Repository.DeleteFile(ctx, actor, id, now.UTC())
-	if err != nil {
-		return err
-	}
 	if s.Blobs == nil {
 		return errors.New("file storage is not configured")
 	}
-	return s.Blobs.Remove(ctx, file.ID)
+	return s.Repository.DeleteFile(ctx, actor, id, s.Blobs.Remove)
 }

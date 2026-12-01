@@ -90,7 +90,7 @@ func (h *handlers) FileDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-	err = h.services.Files.Delete(r.Context(), experience.TicketActor{ID: claims.UserID, IsAdmin: claims.IsAdmin}, id, time.Now())
+	err = h.services.Files.Delete(r.Context(), experience.TicketActor{ID: claims.UserID, IsAdmin: claims.IsAdmin}, id)
 	if handleFileError(w, err) {
 		return
 	}
