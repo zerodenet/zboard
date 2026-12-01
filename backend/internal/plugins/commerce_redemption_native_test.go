@@ -337,6 +337,19 @@ func assertNativeRedemptionPostFence(t *testing.T, payload []byte, mutation stri
 	m, db, v := importNativeRedemption(t, payload)
 	v, provider := enableNativeRedemption(t, m, v)
 	api := nativeRedemptionAPI(t, m, v.ID)
+	var replacement *process
+	if mutation == "runtime" {
+		// Keep native process startup outside the blocked RPC's deadline.
+		// The replacement becomes current only after the old RPC starts.
+		m.mu.Lock()
+		prepared, err := m.prepare(t.Context(), v)
+		m.mu.Unlock()
+		if err != nil {
+			t.Fatal("prepare replacement native runtime", err)
+		}
+		replacement = prepared
+		defer func() { replacement.close() }()
+	}
 	r := nativeRedemptionRequest(t, provider, nativeRedemptionHashText(mutation), "wait-"+mutation)
 	switch mutation {
 	case "generation", "disabled":
@@ -402,12 +415,9 @@ func assertNativeRedemptionPostFence(t *testing.T, payload []byte, mutation stri
 	case "runtime":
 		m.mu.Lock()
 		old := m.processes[v.ID]
-		var replacement *process
-		replacement, err = m.prepare(ctx, v)
-		if err == nil {
-			m.processes[v.ID] = replacement
-			t.Cleanup(old.close)
-		}
+		m.processes[v.ID] = replacement
+		replacement = nil
+		t.Cleanup(old.close)
 		m.mu.Unlock()
 	case "disabled":
 		want = ErrUnavailable
