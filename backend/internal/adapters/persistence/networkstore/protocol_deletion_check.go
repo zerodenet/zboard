@@ -25,7 +25,11 @@ func (s ProtocolEndpointRemoval) CheckProtocolEndpointDeletion(ctx context.Conte
 		}
 		var endpoint model.ProtocolEndpoint
 		if err := tx.Unscoped().First(&endpoint, id).Error; err != nil {
-			return removalError(err)
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			out, err = deletedProtocolCheck(tx, id)
+			return err
 		}
 		var node model.Node
 		if err := tx.First(&node, endpoint.NodeID).Error; err != nil {
@@ -36,6 +40,14 @@ func (s ProtocolEndpointRemoval) CheckProtocolEndpointDeletion(ctx context.Conte
 	})
 	return
 }
+func deletedProtocolCheck(tx *gorm.DB, id uint) (network.DeletionCheck, error) {
+	var inputs model.ProtocolAccountingEndpoint
+	if err := tx.Select("id").First(&inputs, id).Error; err != nil {
+		return network.DeletionCheck{}, removalError(err)
+	}
+	return network.DeletionCheck{ID: id, AlreadyDeleted: true, Blockers: []network.DeletionBlocker{}, Warnings: []network.DeletionBlocker{}, Effects: []string{"该协议已删除，历史流量和账本保留，无需再次删除。"}}, nil
+}
+
 func deletionAdministrator(tx *gorm.DB, actor uint) (model.User, error) {
 	admin, err := providerAdmin(tx, actor)
 	if errors.Is(err, network.ErrProviderPermission) {

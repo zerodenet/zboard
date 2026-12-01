@@ -100,8 +100,8 @@ func (s CompletionAccounting) Complete(ctx context.Context, in metering.Complete
 				}
 				subscription = closedQuotaSubscription(subscription, closed)
 			}
-			var endpoint model.ProtocolEndpoint
-			if err := tx.Unscoped().First(&endpoint, credential.ProtocolEndpointID).Error; err != nil {
+			endpoint, err := authorities.endpoint(tx, credential.ProtocolEndpointID)
+			if err != nil {
 				return err
 			}
 

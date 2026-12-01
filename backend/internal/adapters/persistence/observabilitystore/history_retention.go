@@ -137,11 +137,11 @@ func (s HistoryRetention) HasPendingHistory(ctx context.Context, target observab
 	if target == observability.PeriodicSuccess || target == observability.PeriodicFailure {
 		return jobstore.New(s.DB).HasPrunablePeriodic(ctx, cutoff, target == observability.PeriodicSuccess)
 	}
-	var ids []uint
 	if target == observability.ArchivedFlowCursors {
-		err := archivedCursorNodes(s.DB.WithContext(ctx), cutoff).Order("archived_at,id").Limit(1).Pluck("id", &ids).Error
-		return len(ids) > 0, err
+		node, err := nextRetiredCursorNode(s.DB.WithContext(ctx), cutoff)
+		return node.id != 0, err
 	}
+	var ids []uint
 	q, _, column, _, err := historyQuery(s.DB.WithContext(ctx), target, cutoff)
 	if err != nil {
 		return false, err

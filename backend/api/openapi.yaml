@@ -2903,7 +2903,7 @@ paths:
     delete:
       tags: [nodes]
       summary: Delete a node asset and its local associations
-      description: "Starts the same durable deletion command as POST /admin/nodes/{id}/deletion. Provider DNS with confirmed ownership is cleaned up. Shared records and records whose ownership cannot be confirmed are retained. SSH cleanup is best effort with explicit unconfirmed results. Historical billing identities and records are retained."
+      description: "Starts the same durable deletion command as POST /admin/nodes/{id}/deletion. Provider DNS with confirmed ownership is cleaned up. Shared records and records whose ownership cannot be confirmed are retained. SSH cleanup is best effort with explicit unconfirmed results. After cleanup the node, its protocol services, and managed DNS and certificate records are removed from the panel database. Billing and operation history is retained."
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
       responses:
@@ -3530,13 +3530,14 @@ paths:
     delete:
       tags: [plans, admin]
       summary: Delete a product and its sales specifications
-      description: Removes the entry from the catalog while preserving existing orders, commercial snapshots and subscriptions. Requires a current active administrator. Deleting the last purchasable SKU also moves its product to draft. Repeated deletion is idempotent.
+      description: Permanently removes the plan and its sales specifications. Orders awaiting fulfillment, subscriptions and automatic renewals block deletion. Historical orders retain their original catalog IDs and purchase snapshots. Requires a current active administrator.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Catalog entry deleted }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     get:
       tags:
         - plans
@@ -5336,7 +5337,7 @@ paths:
     delete:
       tags: [nodes, admin]
       summary: Delete a protocol endpoint while preserving historical identity
-      description: Rechecks the active administrator and current dependencies inside the transaction. Group, plan and subscription references and unconfirmed publication work are nonblocking impact warnings. The server and other independently configured protocols are retained; parent associations to the removed protocol are cleared. Competing host deletion remains serialized. Removes current front entries and bindings, revokes current grants, records a terminal deletion marker, and queues runtime withdrawal. Retains the original endpoint identity, traffic records, cumulative cursors, credential ownership and deployment evidence without rewriting their foreign keys. A duplicate delete, including a protocol already deleted with its host, is idempotent. Runtime cleanup is queued only for a newly deleted live endpoint.
+      description: Rechecks the active administrator and current dependencies inside the transaction. Group, plan and subscription references and unconfirmed publication work are nonblocking impact warnings. The server and other independently configured protocols are retained; parent associations to the removed protocol are cleared. Competing host deletion remains serialized. Removes current front entries and bindings, revokes current grants, deletes the endpoint row, and queues runtime withdrawal. Historical records retain their original IDs. The former ports and multiplier remain available for late traffic accounting. A duplicate delete, including a protocol already deleted with its host, is idempotent. Runtime cleanup is queued only for a newly deleted live endpoint.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
       responses:
@@ -5578,13 +5579,14 @@ paths:
     delete:
       tags: [plans, admin]
       summary: Delete a sales specification
-      description: Removes the entry from the catalog while preserving existing orders, commercial snapshots and subscriptions. Requires a current active administrator. Deleting the last purchasable SKU also moves its product to draft. Repeated deletion is idempotent.
+      description: Permanently removes the sales specification. Orders awaiting fulfillment, subscriptions and automatic renewals block deletion. Historical orders retain their original catalog IDs and purchase snapshots. Deleting the last purchasable SKU moves the plan to draft. Requires a current active administrator.
       parameters:
         - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Catalog entry deleted }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     get:
       tags: [plans]
       summary: Get one sales specification for editing

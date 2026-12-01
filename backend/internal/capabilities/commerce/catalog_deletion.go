@@ -1,6 +1,11 @@
 package commerce
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrCatalogEntryInUse = errors.New("catalog entry is referenced")
 
 type CatalogDeletionRepository interface {
 	DeletePlan(context.Context, uint, uint) error

@@ -483,6 +483,9 @@ func runMigrations(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("database is required")
 	}
+	if err := preflightNetworkHardDeleteSchema(db); err != nil {
+		return err
+	}
 	if IsSQLite(db) {
 		return runSQLiteMigrations(db)
 	}
@@ -528,6 +531,18 @@ func runMigrations(db *gorm.DB) error {
 			return fmt.Errorf("check migration %s: %w", version, err)
 		}
 		if applied > 0 {
+			continue
+		}
+		if version == orderCatalogHistoryVersion {
+			if err := reconcileOrderCatalogHistorySchema(db); err != nil {
+				return err
+			}
+			continue
+		}
+		if version == networkHardDeleteVersion {
+			if err := reconcileNetworkHardDeleteSchema(db); err != nil {
+				return err
+			}
 			continue
 		}
 		if version == protocolEndpointDeliveryVersion {

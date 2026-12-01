@@ -1583,25 +1583,25 @@ async function saveSKU() {
 }
 
 async function removePlan(plan: PlanDetail) {
-  if (deleting.value || !await confirmAction({ title: '删除套餐？', message: `删除“${plan.name}”及其销售规格，已有订单和订阅保留。`, confirmText: '删除套餐', tone: 'danger' })) return
+  if (deleting.value || !await confirmAction({ title: '删除套餐？', message: `永久删除“${plan.name}”及其销售规格。如果仍有待履约订单或订阅引用，请将套餐转为草稿。`, confirmText: '删除套餐', tone: 'danger' })) return
   deleting.value = true
   try {
     await deletePlan(plan.id)
     await closeDetails()
     await refresh()
-    notify('套餐已删除', '已有订单和订阅保留。', 'success')
+    notify('套餐已删除', '', 'success')
   } catch (cause: any) {
     notify('删除失败', cause?.response?.data?.message || '请稍后重试。', 'danger')
   } finally { deleting.value = false }
 }
 async function removeSKU(sku: PlanSKU) {
-  if (deleting.value || !await confirmAction({ title: '删除销售规格？', message: `删除“${sku.name}”，已有订单和订阅保留。删除最后一个可新购规格时，套餐自动转为草稿。`, confirmText: '删除规格', tone: 'danger' })) return
+  if (deleting.value || !await confirmAction({ title: '删除销售规格？', message: `永久删除“${sku.name}”。如果仍有待履约订单或订阅引用，请停用规格。删除最后一个可新购规格时，套餐自动转为草稿。`, confirmText: '删除规格', tone: 'danger' })) return
   deleting.value = true
   try {
     await deletePlanSKU(sku.id)
     skuOffset.value = 0
     await refreshAll()
-    notify('销售规格已删除', '已有订单和订阅保留。', 'success')
+    notify('销售规格已删除', '', 'success')
   } catch (cause: any) {
     notify('删除失败', cause?.response?.data?.message || '请稍后重试。', 'danger')
   } finally { deleting.value = false }

@@ -56,10 +56,16 @@ func (s OrderSettlement) fulfillConfirmedOrder(tx *gorm.DB, order *model.Order, 
 	}
 	var plan model.Plan
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&plan, order.PlanID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &commerce.ValidationError{Message: "订单原套餐已删除，无法履约。"}
+		}
 		return err
 	}
 	var sku model.PlanSKU
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sku, order.PlanSKUID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &commerce.ValidationError{Message: "订单原销售规格已删除，无法履约。"}
+		}
 		return err
 	}
 	var recoveryGrace *time.Duration

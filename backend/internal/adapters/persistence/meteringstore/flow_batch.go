@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
 	"github.com/zerodenet/zboard/backend/internal/datastore"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -185,8 +186,8 @@ func (s *flowBatch) endpoint(tx *gorm.DB, id uint) (model.ProtocolEndpoint, erro
 	if endpoint, ok := s.endpoints[id]; ok {
 		return endpoint, nil
 	}
-	var endpoint model.ProtocolEndpoint
-	if err := tx.Unscoped().First(&endpoint, id).Error; err != nil {
+	endpoint, err := credentialstore.AccountingEndpoint(tx, id)
+	if err != nil {
 		return endpoint, err
 	}
 	s.endpoints[id] = endpoint

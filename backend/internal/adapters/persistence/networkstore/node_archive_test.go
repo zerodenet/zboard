@@ -20,7 +20,10 @@ import (
 )
 
 func TestNodeArchivePreservesFinancialRowsWithoutAccessingHistory(t *testing.T) {
-	archivePreservesHistory(t, 519)
+	archivePreservesHistory(t, 519, "detach")
+}
+func TestNodeHardDeletePreservesFinancialRowsAndAllowsCursorRetention(t *testing.T) {
+	archivePreservesHistory(t, 519, "delete")
 }
 func TestMySQLNodeArchivePreservesFinancialRowsWithoutAccessingHistory(t *testing.T) {
 	if os.Getenv("ZBOARD_TEST_MYSQL_DSN") == "" {
@@ -34,9 +37,11 @@ func TestMySQLNodeArchivePreservesFinancialRowsWithoutAccessingHistory(t *testin
 			t.Fatal("invalid scale")
 		}
 	}
-	archivePreservesHistory(t, total)
+	for _, mode := range []string{"detach", "delete"} {
+		t.Run(mode, func(t *testing.T) { archivePreservesHistory(t, total, mode) })
+	}
 }
-func archivePreservesHistory(t *testing.T, total int) {
+func archivePreservesHistory(t *testing.T, total int, mode string) {
 	db, _ := administrationFixture(t)
 	now := seedPrincipalIndexOwners(t, db)
 	if err := db.Model(&model.User{}).Where("id = 1").Update("is_admin", true).Error; err != nil {
@@ -108,7 +113,7 @@ func archivePreservesHistory(t *testing.T, total int) {
 		}
 	}
 	store := NodeRetirement{DB: db}
-	if _, err := store.Start(t.Context(), 1, 1, "detach"); err != nil {
+	if _, err := store.Start(t.Context(), 1, 1, mode); err != nil {
 		t.Fatal(err)
 	}
 	remote := &retirementRemoteFixture{store: store, calls: map[string]int{}}
@@ -120,7 +125,7 @@ func archivePreservesHistory(t *testing.T, total int) {
 	db.Callback().Query().Remove("archive:no_history")
 	db.Callback().Update().Remove("archive:no_history")
 	db.Callback().Delete().Remove("archive:no_history")
-	if len(remote.calls) != 0 {
+	if mode == "detach" && len(remote.calls) != 0 {
 		t.Fatal("detach touched remote resources")
 	}
 	var afterLedger []model.TrafficRecord
@@ -135,8 +140,22 @@ func archivePreservesHistory(t *testing.T, total int) {
 		t.Fatal("archive changed historical rows, financial facts, or original FKs")
 	}
 	var node model.Node
-	if err := db.First(&node, 1).Error; err != nil || node.LifecycleStatus != "archived" || node.ArchivedAt == nil || node.IsEnabled || node.NodeCredentialRevokedAt == nil || node.TrafficSecretRevokedAt == nil || node.SSHPwd != "" {
-		t.Fatal("missing archive authority", node, err)
+	var retiredAt time.Time
+	nodeErr := db.First(&node, 1).Error
+	if mode == "delete" {
+		if !errors.Is(nodeErr, gorm.ErrRecordNotFound) {
+			t.Fatal("node record remains", nodeErr)
+		}
+		var deletion model.NodeRetirement
+		if err := db.First(&deletion, "node_id = ?", 1).Error; err != nil || deletion.State != "succeeded" {
+			t.Fatal("physical deletion lost its completion record", deletion, err)
+		}
+		retiredAt = deletion.UpdatedAt
+	} else {
+		if nodeErr != nil || node.LifecycleStatus != "archived" || node.ArchivedAt == nil || node.IsEnabled || node.NodeCredentialRevokedAt == nil || node.TrafficSecretRevokedAt == nil || node.SSHPwd != "" {
+			t.Fatal("missing archive authority", node, nodeErr)
+		}
+		retiredAt = *node.ArchivedAt
 	}
 	for _, id := range []uint{1, 2} {
 		err := db.Transaction(func(tx *gorm.DB) error { return credentialstore.LockCurrentEndpointParents(tx, id, id) })
@@ -152,13 +171,15 @@ func archivePreservesHistory(t *testing.T, total int) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].Node.ID != 2 {
 		t.Fatal("default inventory includes archive", page, err)
 	}
-	page, err = inventory.ListNodes(t.Context(), network.NodeInventoryQuery{LifecycleStatus: "archived"})
-	if err != nil || len(page.Items) != 1 || page.Items[0].Node.ID != 1 {
-		t.Fatal("archive history unavailable", page, err)
-	}
-	active, enabled := "active", true
-	if _, err := (NodeAdministration{DB: db}).UpdateNodeAdministration(t.Context(), 1, network.NodeUpdateRequest{ID: 1, LifecycleStatus: &active, IsEnabled: &enabled}); !errors.Is(err, network.ErrNodeAdministrationDeleting) {
-		t.Fatal("archive was reactivated", err)
+	if mode == "detach" {
+		page, err = inventory.ListNodes(t.Context(), network.NodeInventoryQuery{LifecycleStatus: "archived"})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Node.ID != 1 {
+			t.Fatal("archive history unavailable", page, err)
+		}
+		active, enabled := "active", true
+		if _, err := (NodeAdministration{DB: db}).UpdateNodeAdministration(t.Context(), 1, network.NodeUpdateRequest{ID: 1, LifecycleStatus: &active, IsEnabled: &enabled}); !errors.Is(err, network.ErrNodeAdministrationDeleting) {
+			t.Fatal("archive was reactivated", err)
+		}
 	}
 	var retained model.MeteringReportReceipt
 	if err := db.First(&retained, "node_id = ? AND report_id = ?", receipt.NodeID, receipt.ReportID).Error; err != nil || retained.TrafficRecordID != receipt.TrafficRecordID {
@@ -176,14 +197,19 @@ func archivePreservesHistory(t *testing.T, total int) {
 		t.Fatal("historical reconciliation blocked", err)
 	}
 	var publication model.NodeConfigPublish
-	if err := db.First(&publication, "node_id = 1").Error; err != nil || !publication.Suspended || publication.Generation != 1 {
-		t.Fatal("archive recreated current publication", publication, err)
+	publishErr := db.First(&publication, "node_id = 1").Error
+	if mode == "delete" {
+		if !errors.Is(publishErr, gorm.ErrRecordNotFound) {
+			t.Fatal("deleted node retained publication state", publication, publishErr)
+		}
+	} else if publishErr != nil || !publication.Suspended || publication.Generation != 1 {
+		t.Fatal("archive recreated current publication", publication, publishErr)
 	}
 	retention := observabilitystore.HistoryRetention{DB: db}
-	if n, err := retention.Prune(t.Context(), observability.ArchivedFlowCursors, node.ArchivedAt.Add(-time.Hour), 256); err != nil || n != 0 {
+	if n, err := retention.Prune(t.Context(), observability.ArchivedFlowCursors, retiredAt.Add(-time.Hour), 256); err != nil || n != 0 {
 		t.Fatal("archive grace was bypassed", n, err)
 	}
-	eligible := node.ArchivedAt.Add(time.Hour)
+	eligible := retiredAt.Add(time.Hour)
 	failure := errors.New("GC write failed")
 	db.Callback().Delete().Before("gorm:delete").Register("archive:gc_failure", func(tx *gorm.DB) {
 		if tx.Statement.Table == "flow_usages" {

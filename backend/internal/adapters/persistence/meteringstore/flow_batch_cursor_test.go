@@ -46,7 +46,7 @@ func (c *cohortSQL) Trace(_ context.Context, _ time.Time, sql func() (string, in
 func cohortDB(t *testing.T) (*gorm.DB, model.ProtocolCredential) {
 	t.Helper()
 	db := usageProjectionDB(t, filepath.Join(t.TempDir(), "cohort.db"))
-	if err := db.AutoMigrate(&model.AccountSubject{}, &model.User{}, &model.Node{}, &model.ProtocolEndpoint{}, &model.Subscription{}, &model.ProtocolCredential{}, &model.FlowUsage{}, &model.ClosedEntitlement{}); err != nil {
+	if err := db.AutoMigrate(&model.AccountSubject{}, &model.User{}, &model.Node{}, &model.ProtocolEndpoint{}, &model.ProtocolAccountingEndpoint{}, &model.Subscription{}, &model.ProtocolCredential{}, &model.FlowUsage{}, &model.ClosedEntitlement{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
@@ -348,7 +348,17 @@ func TestDeletedProtocolKeepsLateAccountingAndReplayOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if err := db.Model(&model.ProtocolEndpoint{}).Where("id = ?", cred.ProtocolEndpointID).Updates(map[string]any{"is_active": false, "deleted_at": now}).Error; err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var endpoint model.ProtocolEndpoint
+		if err := tx.First(&endpoint, cred.ProtocolEndpointID).Error; err != nil {
+			return err
+		}
+		inputs := model.ProtocolAccountingEndpoint{ID: endpoint.ID, Port: endpoint.Port, PublicPort: endpoint.PublicPort, MultiplierMilli: endpoint.MultiplierMilli}
+		if err := tx.Create(&inputs).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&endpoint).Error
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&model.ProtocolCredential{}).Where("id = ?", cred.ID).Updates(map[string]any{"status": "revoked", "revoked_at": now}).Error; err != nil {
@@ -366,7 +376,7 @@ func TestDeletedProtocolKeepsLateAccountingAndReplayOwnership(t *testing.T) {
 		t.Fatal(usage, err)
 	}
 	var live int64
-	db.Model(&model.ProtocolEndpoint{}).Where("id = ?", cred.ProtocolEndpointID).Count(&live)
+	db.Unscoped().Model(&model.ProtocolEndpoint{}).Where("id = ?", cred.ProtocolEndpointID).Count(&live)
 	if live != 0 {
 		t.Fatal("late accounting restored current protocol")
 	}

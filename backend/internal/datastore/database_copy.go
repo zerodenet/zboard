@@ -112,6 +112,9 @@ func CopyApplicationData(source, target *gorm.DB) error {
 	if err != nil {
 		return err
 	}
+	if err := preflightNetworkHardDeleteSchema(source); err != nil {
+		return err
+	}
 	if err := preflightProtocolDeletionSchema(source); err != nil {
 		return err
 	}
@@ -216,6 +219,9 @@ func CopyApplicationData(source, target *gorm.DB) error {
 		if e := preserveCopiedLedgerAllocator(target); e != nil {
 			return e
 		}
+	}
+	if err := preserveCopiedResourceAllocators(target, sourceTables); err != nil {
+		return err
 	}
 	return RebuildMySQLTrafficHourly(target)
 }

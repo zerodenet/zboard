@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
@@ -119,13 +120,13 @@ func TestNodeArchivalClearsCurrentRelationsWithoutSSHOrProviderAccess(t *testing
 			t.Fatalf("local cleanup count=%d err=%v", count, err)
 		}
 	}
-	var archived model.Node
-	if err := f.h.db.First(&archived, b.NodeID).Error; err != nil || archived.LifecycleStatus != "archived" || archived.ArchivedAt == nil || archived.IsEnabled || archived.NodeCredentialRevokedAt == nil || archived.TrafficSecretRevokedAt == nil {
-		t.Fatal("archive authority missing", archived, err)
+	var deletedNode model.Node
+	if err := f.h.db.First(&deletedNode, b.NodeID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("node record remains", err)
 	}
 	var endpoint model.ProtocolEndpoint
-	if err := f.h.db.First(&endpoint, b.ID).Error; err != nil || endpoint.IsActive {
-		t.Fatal("historical endpoint identity lost or enabled", endpoint, err)
+	if err := f.h.db.Unscoped().First(&endpoint, b.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("endpoint record remains", err)
 	}
 	var retainedPool model.NodeProxyPool
 	if err := f.h.db.First(&retainedPool, pool.ID).Error; err != nil || retainedPool.AutoSync != pool.AutoSync || retainedPool.Config != pool.Config {
