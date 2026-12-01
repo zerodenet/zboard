@@ -62,10 +62,7 @@ func (s PortForwards) Create(ctx context.Context, actor uint, batch network.Port
 			return &network.NetworkEntryMutationValidation{Message: "监听节点尚未启用。"}
 		}
 		for i, mapping := range batch.Mappings {
-			target := net.ParseIP(mapping.TargetAddress)
-			listen := net.ParseIP(batch.ListenAddress)
-			self := strings.EqualFold(mapping.TargetAddress, node.Address) || target != nil && (target.IsLoopback() || target.IsUnspecified() || target.Equal(listen))
-			if self && mapping.Port == mapping.TargetPort {
+			if portForwardTargetsListener(node.Address, batch.ListenAddress, mapping) {
 				return &network.NetworkEntryMutationValidation{Message: fmt.Sprintf("第 %d 行的目标指回监听端口。", i+1)}
 			}
 			if err := networkEntryMutationPortAvailable(tx, node.ID, mapping.Port, 0); err != nil {
@@ -84,8 +81,58 @@ func (s PortForwards) Create(ctx context.Context, actor uint, batch network.Port
 	return rows, nil
 }
 
+func portForwardTargetsListener(nodeAddress, listenAddress string, mapping network.PortForwardMapping) bool {
+	target := net.ParseIP(mapping.TargetAddress)
+	self := strings.EqualFold(mapping.TargetAddress, nodeAddress) || target != nil && (target.IsLoopback() || target.IsUnspecified() || target.Equal(net.ParseIP(listenAddress)))
+	return self && mapping.Port == mapping.TargetPort
+}
+
+func (s PortForwards) Update(ctx context.Context, actor, id uint, update network.PortForwardUpdate) error {
+	return s.mutate(ctx, actor, id, func(tx *gorm.DB, row model.PortForward, node model.Node) (bool, error) {
+		batch := network.PortForwardBatch{NodeID: node.ID, ListenAddress: update.ListenAddress, Mappings: []network.PortForwardMapping{update.PortForwardMapping}}
+		if err := batch.Normalize(); err != nil {
+			return false, err
+		}
+		mapping := batch.Mappings[0]
+		if portForwardTargetsListener(node.Address, batch.ListenAddress, mapping) {
+			return false, &network.NetworkEntryMutationValidation{Message: "目标指回监听端口。"}
+		}
+		if row.ListenAddress == batch.ListenAddress && row.Port == mapping.Port && row.TargetAddress == mapping.TargetAddress && row.TargetPort == mapping.TargetPort {
+			return false, nil
+		}
+		if row.Enabled && !node.IsEnabled {
+			return false, &network.NetworkEntryMutationValidation{Message: "监听节点尚未启用。"}
+		}
+		if row.Port != mapping.Port {
+			if err := networkEntryMutationPortAvailable(tx, node.ID, mapping.Port, 0); err != nil {
+				return false, err
+			}
+		}
+		err := tx.Model(&row).Updates(map[string]any{
+			"listen_address": batch.ListenAddress, "port": mapping.Port,
+			"target_address": mapping.TargetAddress, "target_port": mapping.TargetPort,
+		}).Error
+		return row.Enabled, err
+	})
+}
+
 // A nil enabled value deletes the rule. Its accumulated usage retains its ID.
 func (s PortForwards) Change(ctx context.Context, actor, id uint, enabled *bool) error {
+	return s.mutate(ctx, actor, id, func(tx *gorm.DB, row model.PortForward, node model.Node) (bool, error) {
+		if enabled == nil {
+			return true, tx.Delete(&row).Error
+		}
+		if row.Enabled == *enabled {
+			return false, nil
+		}
+		if *enabled && !node.IsEnabled {
+			return false, &network.NetworkEntryMutationValidation{Message: "监听节点尚未启用。"}
+		}
+		return true, tx.Model(&row).Update("enabled", *enabled).Error
+	})
+}
+
+func (s PortForwards) mutate(ctx context.Context, actor, id uint, apply func(*gorm.DB, model.PortForward, model.Node) (bool, error)) error {
 	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := nodeAdministrator(tx, actor); err != nil {
 			return err
@@ -107,16 +154,8 @@ func (s PortForwards) Change(ctx context.Context, actor, id uint, enabled *bool)
 			}
 			return err
 		}
-		if enabled == nil {
-			err = tx.Delete(&row).Error
-		} else if row.Enabled == *enabled {
-			return nil
-		} else if *enabled && !node.IsEnabled {
-			return &network.NetworkEntryMutationValidation{Message: "监听节点尚未启用。"}
-		} else {
-			err = tx.Model(&row).Update("enabled", *enabled).Error
-		}
-		if err != nil {
+		publish, err := apply(tx, row, node)
+		if err != nil || !publish {
 			return err
 		}
 		return EnqueuePublication(tx, node.ID, 0, actor)

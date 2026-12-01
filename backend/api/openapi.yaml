@@ -1614,6 +1614,25 @@ paths:
   /api/v1/admin/port-forwards/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    patch:
+      tags: [admin, nodes]
+      summary: Update a forward in place on its existing listener node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listen_address, port, target_address, target_port]
+              properties:
+                listen_address: { type: string }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                target_address: { type: string }
+                target_port: { type: integer, minimum: 1, maximum: 65535 }
+      responses:
+        "200": { description: Rule and usage history retained; changed active rules are queued for publication }
+        "400": { description: Invalid or conflicting rule }
+        "404": { description: Forward missing }
     put:
       tags: [admin, nodes]
       summary: Enable or disable a shared forward

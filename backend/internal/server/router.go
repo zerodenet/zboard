@@ -157,6 +157,7 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodGet, "/api/v1/admin/port-forwards", h.PortForwardsHandler),
 		newRoute(http.MethodPost, "/api/v1/admin/port-forwards", h.PortForwardsHandler),
 		newRoute(http.MethodPut, "/api/v1/admin/port-forwards/:id", h.PortForwardsHandler),
+		newRoute(http.MethodPatch, "/api/v1/admin/port-forwards/:id", h.PortForwardsHandler),
 		newRoute(http.MethodDelete, "/api/v1/admin/port-forwards/:id", h.PortForwardsHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/network-entries", h.NetworkEntriesHandler),
 		newRoute(http.MethodPost, "/api/v1/admin/network-entries", h.NetworkEntriesHandler),

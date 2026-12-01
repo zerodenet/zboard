@@ -33,6 +33,11 @@ type PortForwardBatch struct {
 	Mappings      []PortForwardMapping `json:"mappings"`
 }
 
+type PortForwardUpdate struct {
+	ListenAddress string `json:"listen_address"`
+	PortForwardMapping
+}
+
 var ErrPortForwardMissing = errors.New("port forward not found")
 
 func (b *PortForwardBatch) Normalize() error {

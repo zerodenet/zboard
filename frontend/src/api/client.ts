@@ -2808,3 +2808,7 @@ export async function changeSharedPortForward(id: number, enabled?: boolean) {
   const url = `/admin/port-forwards/${id}`
   return unwrap(enabled === undefined ? await api.delete(url) : await api.put(url, { enabled }))
 }
+
+export async function updateSharedPortForward(id: number, update: import('../utils/portForwardBatch').PortForwardMapping & { listen_address: string }) {
+  return unwrap(await api.patch(`/admin/port-forwards/${id}`, update))
+}

@@ -88,6 +88,7 @@ func TestSharedPortForwardPublishesBareTCPUDPAndMetersListener(t *testing.T) {
 		Data []struct {
 			ID       uint
 			Observed bool
+			Pending  bool
 			Up       *int64 `json:"bytes_up"`
 			Down     *int64 `json:"bytes_down"`
 		}
@@ -117,6 +118,31 @@ func TestSharedPortForwardPublishesBareTCPUDPAndMetersListener(t *testing.T) {
 		t.Fatalf("completion sample charged as a subscription or discarded: samples=%v forwards=%v error=%v", samples, forwards, err)
 	}
 	path := fmt.Sprintf("%s/%d", base, id)
+	if w := manage(http.MethodPatch, path, f.admin, `{"listen_address":"0.0.0.0","port":32202,"target_address":"new-landing.example.test","target_port":7443}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("editing into an occupied listener port: %d %s", w.Code, w.Body)
+	}
+	if w := manage(http.MethodPatch, path, f.admin, `{"listen_address":"0.0.0.0","port":32201,"target_address":"127.0.0.1","target_port":32201}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("editing into a self-loop: %d %s", w.Code, w.Body)
+	}
+	if err := f.h.db.Delete(&model.NodeConfigPublish{}, "node_id = ?", node.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := manage(http.MethodPatch, path, f.admin, `{"listen_address":"0.0.0.0","port":32201,"target_address":"new-landing.example.test","target_port":7443}`); w.Code != http.StatusOK {
+		t.Fatalf("edit destination on the existing listener port: %d %s", w.Code, w.Body)
+	}
+	payload, _, err = f.h.compileNodeRuntimeConfig(node, "connector-test", "0.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &config); err != nil || len(config.Inbounds) != 3 || config.Inbounds[0].Tag != network.PortForwardTag(id) ||
+		config.Inbounds[0].Protocol.Target != "new-landing.example.test" || config.Inbounds[0].Protocol.Port != 7443 {
+		t.Fatalf("edited listener not rendered with the original identity: %v %s", err, payload)
+	}
+	w = manage(http.MethodGet, base+"?period=all", f.admin, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &list); w.Code != http.StatusOK || err != nil || len(list.Data) != 3 ||
+		list.Data[2].ID != id || !list.Data[2].Pending || list.Data[2].Up == nil || *list.Data[2].Up != 80 || list.Data[2].Down == nil || *list.Data[2].Down != 53 {
+		t.Fatalf("editing did not queue publication while retaining traffic totals: %d %s (%v)", w.Code, w.Body, err)
+	}
 	if w := manage(http.MethodPut, path, f.admin, `{"enabled":false}`); w.Code != http.StatusOK {
 		t.Fatalf("disable: %d %s", w.Code, w.Body)
 	}

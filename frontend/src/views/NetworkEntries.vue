@@ -1,6 +1,6 @@
 <template>
   <section class="standard-page">
-    <PageHeader v-if="!editorOnly" :title="embedded ? '协议前置' : '前置转发服务'">
+    <PageHeader v-if="!editorOnly" :title="embedded ? '协议前置' : '前置转发服务'" :show-section-navigation="!embedded">
       <template #actions><PageRefreshButton label="刷新前置转发" :loading="loading" @click="load" /><UiButton variant="secondary" @click="openBatch">批量创建固定落地</UiButton><UiButton @click="edit()">创建入口</UiButton></template>
     </PageHeader>
     <TransientFeedback :success="message" :error="error" />

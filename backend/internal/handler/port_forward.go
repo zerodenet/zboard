@@ -48,10 +48,23 @@ func (h *handlers) PortForwardsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		OK(w, rows)
-	case http.MethodPut, http.MethodDelete:
+	case http.MethodPatch, http.MethodPut, http.MethodDelete:
 		id, err := parsePathID(r.URL.Path, "/api/v1/admin/port-forwards/")
 		if err != nil {
 			BadRequest(w, err.Error())
+			return
+		}
+		if r.Method == http.MethodPatch {
+			var update network.PortForwardUpdate
+			if err := decodeBody(r, &update); err != nil {
+				BadRequest(w, err.Error())
+				return
+			}
+			if err := portForwards.Update(r.Context(), claims.UserID, id, update); err != nil {
+				writePortForwardError(w, err)
+				return
+			}
+			OK(w, map[string]uint{"id": id})
 			return
 		}
 		var request struct {
