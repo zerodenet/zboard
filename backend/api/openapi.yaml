@@ -7610,9 +7610,11 @@ components:
         kernel_state: { type: object, nullable: true }
         traffic_usage:
           description: Cumulative Zero upstream and downstream bytes. Null until the first applied sample.
-          nullable: true
-          allOf:
+          anyOf:
             - $ref: "#/components/schemas/NodeTrafficUsage"
+            - type: object
+              nullable: true
+              enum: [null]
         enabled_protocol_count:
           type: integer
           format: int64
