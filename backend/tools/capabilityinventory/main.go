@@ -165,6 +165,7 @@ var explicitModelOwners = map[string]string{
 	"AutomaticRenewalScan":               "commerce",
 	"OrderDiscountRedemption":            "commerce",
 	"OrderFunding":                       "commerce",
+	"PlanNodeGroup":                      "commerce",
 	"Plan":                               "commerce",
 	"PlanSKU":                            "commerce",
 	"PlanSKUOperation":                   "commerce",
