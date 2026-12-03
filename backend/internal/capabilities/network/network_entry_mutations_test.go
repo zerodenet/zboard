@@ -25,6 +25,36 @@ func TestNetworkEntryUpdatePreservesOmittedIPv6ListenAddress(t *testing.T) {
 	}
 }
 
+func TestNetworkEntryOnlyValidatesListenAddressForManagedMode(t *testing.T) {
+	repository := &networkEntryMutationRepositoryStub{snapshot: NetworkEntryMutationSnapshot{
+		Entry: NetworkEntryRecord{ID: 5, NodeID: 1, EndpointID: 2, Revision: 4, DeploymentMode: "managed", ListenAddress: "::"},
+	}}
+	service := NetworkEntryMutations{Repository: repository, Cipher: proxyPoolMutationCipher{}, Inspector: proxyPoolMutationInspectorFunc(func(context.Context, string, bool) (ProxyPoolConfigurationFacts, error) {
+		return ProxyPoolConfigurationFacts{}, nil
+	})}
+	staleListen := "not-an-ip"
+	request := NetworkEntryMutationRequest{
+		ID: 5, ExpectedRevision: 4, DeploymentMode: "external", EndpointID: 2, Name: "entry", Address: "entry.example.test",
+		ListenAddress: &staleListen, Port: 10000, PublicPort: 10000, Enabled: true,
+	}
+	external, err := service.Save(t.Context(), 7, request)
+	if err != nil || external.Entry.ListenAddress != DefaultProtocolListenAddress || external.Entry.NodeID != 0 {
+		t.Fatalf("external save retained a local listener: %+v, %v", external.Entry, err)
+	}
+	repository.snapshot.Entry = external.Entry
+	repository.snapshot.Entry.ListenAddress = staleListen
+	request.ExpectedRevision = external.Entry.Revision
+	request.DeploymentMode, request.NodeID = "managed", 1
+	if _, err := service.Save(t.Context(), 7, request); err == nil {
+		t.Fatal("managed request accepted an invalid listen address")
+	}
+	request.ListenAddress = nil
+	managed, err := service.Save(t.Context(), 7, request)
+	if err != nil || managed.Entry.ListenAddress != DefaultProtocolListenAddress {
+		t.Fatalf("managed save reused an external listen address: %+v, %v", managed.Entry, err)
+	}
+}
+
 type networkEntryMutationRepositoryStub struct {
 	snapshot NetworkEntryMutationSnapshot
 	pool     NetworkEntryProxyPoolSnapshot

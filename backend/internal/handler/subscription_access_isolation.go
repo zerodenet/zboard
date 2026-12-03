@@ -92,13 +92,14 @@ func (h *handlers) ScopedClientSubscriptionHandler(w http.ResponseWriter, r *htt
 			return
 		}
 	}
-	manifestNodes, err := h.buildProjectedSubscriptionManifestNodes(r.Context(), subscriptions, filter, now)
+	groups := selectedSubscriptionProjectionGroups(sources, filter)
+	manifestNodes, err := h.buildProjectedSubscriptionManifestNodes(r.Context(), subscriptions, filter, now, groups)
 	if err != nil {
 		ServerError(w, err)
 		return
 	}
 	if len(subscriptions) > 0 {
-		if err := h.sortSubscriptionManifestNodes(subscriptions, manifestNodes); err != nil {
+		if err := h.sortSubscriptionManifestNodes(subscriptions, manifestNodes, groups); err != nil {
 			ServerError(w, fmt.Errorf("resolve subscription delivery order: %w", err))
 			return
 		}

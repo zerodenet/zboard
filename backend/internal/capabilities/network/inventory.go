@@ -25,6 +25,7 @@ type NodeInventoryItem struct {
 	Node                 NodeAdministrationRecord
 	KernelState          *NodeKernelRecord
 	EnabledProtocolCount int64
+	TrafficUsage         *NodeTrafficUsage
 }
 
 type NodeInventoryQuery struct {

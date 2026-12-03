@@ -2,9 +2,9 @@ package entitlementstore
 
 import (
 	"context"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -18,8 +18,12 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 	groupIDs := make([]uint, 0, len(subscriptions))
 	subscriptionIDs := make([]uint, 0, len(subscriptions))
 	seenGroup := make(map[uint]struct{}, len(subscriptions))
+	seenSubscription := make(map[uint]struct{}, len(subscriptions))
 	for _, subscription := range subscriptions {
-		subscriptionIDs = append(subscriptionIDs, subscription.ID)
+		if _, exists := seenSubscription[subscription.ID]; !exists {
+			seenSubscription[subscription.ID] = struct{}{}
+			subscriptionIDs = append(subscriptionIDs, subscription.ID)
+		}
 		if _, exists := seenGroup[subscription.NodeGroupID]; !exists {
 			seenGroup[subscription.NodeGroupID] = struct{}{}
 			groupIDs = append(groupIDs, subscription.NodeGroupID)

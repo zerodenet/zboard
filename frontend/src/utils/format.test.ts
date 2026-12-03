@@ -18,6 +18,11 @@ describe('formatters', () => {
     expect(formatCurrency(undefined)).toBe('-')
   })
 
+  it('formats fractional byte axis ticks with the byte unit', () => {
+    expect(formatBytes(0.5)).toBe('0.50 B')
+    expect(formatSignedBytes(-0.5)).toBe('-0.50 B')
+  })
+
   it('uses concise usage values without affecting precise quota formatting', () => {
     expect(formatCompactBytes(620.0003 * 1024 ** 2)).toBe('620 MB')
     expect(formatCompactBytes(25.89 * 1024)).toBe('25.89 KB')

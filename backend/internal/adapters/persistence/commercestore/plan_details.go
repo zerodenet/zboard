@@ -44,6 +44,11 @@ func (s PlanDetails) read(ctx context.Context, actor, id uint, public bool) (com
 		if found.RowsAffected > 0 {
 			out.Group = &group
 		}
+		extras, err := planExtraGroups(tx, []uint{id})
+		if err != nil {
+			return err
+		}
+		out.Plan = withPlanGroups(out.Plan, out.Group, extras[id])
 		counts := tx.Model(&model.PlanSKU{}).Where("plan_id = ? AND archived_at IS NULL", id)
 		if public {
 			counts = counts.Where("is_active = ?", true).Where("EXISTS (SELECT 1 FROM plan_sku_operations WHERE plan_sku_operations.plan_sku_id = plan_skus.id AND plan_sku_operations.operation = ?)", "purchase")

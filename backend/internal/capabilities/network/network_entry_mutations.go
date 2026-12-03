@@ -153,15 +153,18 @@ func (s NetworkEntryMutations) Save(ctx context.Context, actor uint, request Net
 	}
 
 	listen := DefaultProtocolListenAddress
-	if before != nil && before.Entry.ListenAddress != "" {
-		listen = before.Entry.ListenAddress
-	}
-	if request.ListenAddress != nil {
-		listen = *request.ListenAddress
-	}
-	listen, listenErr := NormalizeProtocolListenAddress(listen)
-	if listenErr != nil {
-		return NetworkEntryMutationResult{}, &NetworkEntryMutationValidation{Message: "请输入有效的入口本地 IPv4 或 IPv6 监听地址。"}
+	if request.DeploymentMode == "managed" {
+		if before != nil && before.Entry.DeploymentMode != "external" && before.Entry.ListenAddress != "" {
+			listen = before.Entry.ListenAddress
+		}
+		if request.ListenAddress != nil {
+			listen = *request.ListenAddress
+		}
+		var err error
+		listen, err = NormalizeProtocolListenAddress(listen)
+		if err != nil {
+			return NetworkEntryMutationResult{}, &NetworkEntryMutationValidation{Message: "请输入有效的入口本地 IPv4 或 IPv6 监听地址。"}
+		}
 	}
 	poolID := request.ProxyPoolID
 	pathCiphertext := ""

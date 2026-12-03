@@ -13,10 +13,16 @@ import (
 
 // Build entries from explicit group grants, never by expanding the direct
 // endpoint list. A landing credential alone is not a grant to any entry.
-func (h *handlers) buildAuthorizedNetworkEntries(ctx context.Context, subscriptions []model.Subscription, filter subscriptionProjectionFilter, now time.Time) ([]subscriptionManifestNode, error) {
+func (h *handlers) buildAuthorizedNetworkEntries(ctx context.Context, subscriptions []model.Subscription, filter subscriptionProjectionFilter, now time.Time, selectedGroups ...subscriptionProjectionGroups) ([]subscriptionManifestNode, error) {
+	var groups subscriptionProjectionGroups
+	if len(selectedGroups) > 0 {
+		groups = selectedGroups[0]
+	}
 	targets := make([]entitlements.NetworkEntryProjectionSubscription, 0, len(subscriptions))
 	for _, subscription := range subscriptions {
-		targets = append(targets, entitlements.NetworkEntryProjectionSubscription{ID: subscription.ID, NodeGroupID: subscription.NodeGroupID})
+		for _, groupID := range groups.forSubscription(subscription) {
+			targets = append(targets, entitlements.NetworkEntryProjectionSubscription{ID: subscription.ID, NodeGroupID: groupID})
+		}
 	}
 	projection, err := h.services.NetworkEntryProjection.Load(ctx, targets, now)
 	if err != nil {
@@ -51,7 +57,11 @@ func (h *handlers) buildAuthorizedNetworkEntries(ctx context.Context, subscripti
 	result := []subscriptionManifestNode{}
 	seen := map[uint]bool{}
 	for _, sub := range subscriptions {
-		for _, entry := range entriesByGroup[sub.NodeGroupID] {
+		var entries []model.NetworkEntry
+		for _, groupID := range groups.forSubscription(sub) {
+			entries = append(entries, entriesByGroup[groupID]...)
+		}
+		for _, entry := range entries {
 			if entry.DeploymentMode != "external" && entryDelivery[entry.ID] == "pending" {
 				continue
 			}

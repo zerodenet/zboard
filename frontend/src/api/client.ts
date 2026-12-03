@@ -368,7 +368,14 @@ export interface NodeCounterEvidence {
 	stats_received_at?: string | null
 }
 
+export interface NodeTrafficUsage {
+	used_bytes: number
+	sampled_at: string
+	reset_at?: string
+}
+
 export interface AdminNodeListItem {
+	traffic_usage?: NodeTrafficUsage | null
 	observation?: NodeCounterEvidence
 	id: number
 	name: string
@@ -441,6 +448,10 @@ export async function fetchNodesPage(params: {
 export async function fetchNode(id: number, options: ApiRequestOptions = {}): Promise<AdminNodeDetail> {
 	const response = await api.get(`/nodes/${id}`, { signal: options.signal })
 	return unwrap(response)
+}
+
+export async function resetNodeTraffic(id: number): Promise<NodeTrafficUsage> {
+	return unwrap(await api.post(`/nodes/${id}/traffic/reset`))
 }
 
 export type NodeAddressCandidateSource = 'node_address' | 'node_address_dns' | 'ssh_host' | 'ssh_host_dns' | 'ssh_global'
@@ -1291,6 +1302,8 @@ export interface PlanSummary {
   slug: string
   summary: string
   node_group_id: number
+  node_group_ids?: number[]
+  node_groups?: PlanNodeGroupSummary[]
   node_group?: PlanNodeGroupSummary
   is_active: boolean
   sort_order: number

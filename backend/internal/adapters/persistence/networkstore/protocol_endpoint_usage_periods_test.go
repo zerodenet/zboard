@@ -48,16 +48,16 @@ func TestProtocolEndpointUsageResetStartsNewPeriodWithoutChangingAccounting(t *t
 			t.Fatalf("usage=%+v want today=%d total=%d", got[endpoint.ID], wantToday, wantTotal)
 		}
 	}
-	assertUsage(0, 0)
+	assertUsage(150, 0)
 	if err := db.Model(&usage).Updates(map[string]any{"used_bytes": 190, "record_count": 2}).Error; err != nil {
 		t.Fatal(err)
 	}
-	assertUsage(40, 40)
+	assertUsage(190, 40)
 	second, err := store.ResetProtocolEndpointUsage(context.Background(), admin.ID, endpoint.ID, "更换端口", now)
 	if err != nil || second.PeriodUsedBytes != 40 {
 		t.Fatalf("second=%+v err=%v", second, err)
 	}
-	assertUsage(0, 0)
+	assertUsage(190, 0)
 	nextDay := now.Add(24 * time.Hour)
 	if err := db.Create(&model.ProtocolEndpointUsageDaily{ProtocolEndpointID: endpoint.ID, UsageDate: nextDay.Format("2006-01-02"), UsedBytes: 20, LastRecordAt: nextDay, UpdatedAt: nextDay}).Error; err != nil {
 		t.Fatal(err)
@@ -80,6 +80,29 @@ func TestProtocolEndpointUsageResetStartsNewPeriodWithoutChangingAccounting(t *t
 	}
 	if err := db.Model(&model.AuditLog{}).Where("action = ?", "protocol_endpoint.usage_reset").Count(&count).Error; err != nil || count != 2 {
 		t.Fatalf("audit count=%d err=%v", count, err)
+	}
+
+	expiry := now.Add(meteringstore.LedgerDayHorizon + 48*time.Hour)
+	retention := meteringstore.LedgerRetention{DB: db, Now: func() time.Time { return expiry }}
+	for range 2 {
+		if _, err := retention.Drain(t.Context(), 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&model.ProtocolEndpointUsageDaily{}).Where("protocol_endpoint_id = ?", endpoint.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("expired daily rows=%d err=%v", count, err)
+	}
+	afterExpiry, err := read.ProtocolUsage(t.Context(), []uint{endpoint.ID}, expiry)
+	if err != nil || afterExpiry[endpoint.ID].UsedBytesTotal != 20 || afterExpiry[endpoint.ID].UsedBytesToday != 0 {
+		t.Fatalf("usage after chart expiry=%+v err=%v", afterExpiry, err)
+	}
+	third, err := store.ResetProtocolEndpointUsage(t.Context(), admin.ID, endpoint.ID, "清零累计", expiry)
+	if err != nil || third.PeriodUsedBytes != 20 {
+		t.Fatalf("third=%+v err=%v", third, err)
+	}
+	afterReset, err := read.ProtocolUsage(t.Context(), []uint{endpoint.ID}, expiry)
+	if err != nil || afterReset[endpoint.ID].UsedBytesTotal != 0 {
+		t.Fatalf("usage after carryover reset=%+v err=%v", afterReset, err)
 	}
 }
 

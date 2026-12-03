@@ -66,6 +66,7 @@ type Services struct {
 	NodeGroupMutations               network.NodeGroupMutations
 	NodeAdministration               network.NodeAdministration
 	NetworkInventory                 network.Inventory
+	NodeTraffic                      network.NodeTrafficResetter
 	ManagedPublicationInventory      network.ManagedPublicationInventory
 	NativeOperationStatus            network.NativeOperationStatus
 	DNSDeletion                      network.DNSDeletion
@@ -164,6 +165,7 @@ func New(db *gorm.DB, secret string) *Services {
 	s.NetworkEntryQueries = network.NetworkEntryQueries{Repository: networkstore.NetworkEntryQueries{DB: db}}
 	s.NodeGroupMutations = network.NodeGroupMutations{Repository: networkstore.NodeGroupMutations{DB: db}}
 	s.NodeAdministration = network.NodeAdministration{Repository: networkstore.NodeAdministration{DB: db}}
+	s.NodeTraffic = networkstore.NodeTraffic{DB: db}
 	s.NetworkInventory = network.Inventory{Repository: networkstore.Inventory{DB: db, ReadDatabase: s.trafficDatabase}}
 	s.ManagedPublicationInventory = network.ManagedPublicationInventory{Repository: networkstore.ManagedPublicationInventory{DB: db}}
 	s.NativeOperationStatus = network.NativeOperationStatus{Repository: networkstore.NativeOperationStatus{DB: db}}

@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"math"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -34,8 +34,11 @@ func reconcileKernelPolicy(ctx context.Context, db *gorm.DB, subscriptionID uint
 		}
 		var bindings []networkstore.CredentialEndpointRoute
 		if sub.CredentialMaterialMode == 1 {
-			var e error
-			bindings, e = networkstore.LockCurrentCredentialEndpointRoutes(tx, sub.NodeGroupID)
+			groups, e := networkstore.CurrentSubscriptionGroupIDs(tx, sub)
+			if e != nil {
+				return e
+			}
+			bindings, e = networkstore.LockCurrentCredentialEndpointRoutes(tx, groups...)
 			if e != nil {
 				return e
 			}

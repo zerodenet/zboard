@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
@@ -135,10 +136,10 @@ func topologyDeletionGroupWarnings(tx *gorm.DB, endpointID, entryID uint, lock b
 			continue
 		}
 		var plans, subscriptions int64
-		if err := tx.Model(&model.Plan{}).Where("node_group_id = ? AND is_active = ?", group.ID, true).Count(&plans).Error; err != nil {
+		if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", group.ID, group.ID, true).Count(&plans).Error; err != nil {
 			return nil, err
 		}
-		if err := tx.Model(&model.Subscription{}).Where("node_group_id = ? AND status = ? AND end_at > ?", group.ID, "active", time.Now().UTC()).Count(&subscriptions).Error; err != nil {
+		if err := tx.Model(&model.Subscription{}).Where(credentialstore.SubscriptionGroupMatch("subscriptions", "?")+" AND status = ? AND end_at > ?", group.ID, group.ID, "active", time.Now().UTC()).Count(&subscriptions).Error; err != nil {
 			return nil, err
 		}
 		if group.IsEnabled || plans > 0 || subscriptions > 0 {

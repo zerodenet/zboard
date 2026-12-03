@@ -438,6 +438,11 @@ func applyProjection(tx *gorm.DB, h model.NodeObservationIntent, source network.
 			return badReference(invalid("invalid counter receiver time"))
 		}
 	}
+	if statsAdvanced && consistent {
+		if err := addNodeTrafficSample(tx, node, *stats, source.Observation.Stats); err != nil {
+			return err
+		}
+	}
 	if statsAdvanced && consistent && (override.IsZero() || !stats.ReceivedAt.Before(override)) {
 		r := tx.Model(&model.Node{}).Where("id = ? AND asset_tag = ?", node.ID, node.AssetTag).Updates(map[string]any{"active_flows": source.Observation.Stats.ActiveSessions, "bytes_up": source.Observation.Stats.BytesUp, "bytes_down": source.Observation.Stats.BytesDown})
 		if r.Error != nil {

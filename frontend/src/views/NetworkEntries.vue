@@ -19,25 +19,23 @@
       </DataTable>
       <EmptyState v-else title="还没有前置入口" description="登记外部入口，或由面板托管 A 的端口转发；握手和认证由父协议完成。" />
     </section>
-    <ModalDialog :open="open" :title="editing ? '编辑前置转发服务' : '创建前置转发服务'" :busy="saving" size="xl" @close="open = false">
-      <div class="modal-form">
-        <p class="entry-preview">入口只提供转发地址，客户端认证与协议握手由父协议完成。入口授权会生成父协议凭据，但不会额外下发落地直连地址。</p>
-        <p v-if="formError" class="entry-error" role="alert">{{ formError }}</p>
-        <FormField label="入口名称" required full hint="客户端订阅直接显示此名称，不再追加落地协议名称。展示位置可在「订阅展示顺序」中调整。"><UiInput v-model.trim="form.name" maxlength="80" placeholder="例如：香港入口" /></FormField>
-        <FormField label="转发部署方式" full><UiSelect v-model="form.deployment_mode" :options="[{label:'外部已部署转发',value:'external'},{label:'面板托管 Zero 转发',value:'managed'}]" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed'" label="入口节点 A" required><NodeLookup v-model="form.node_id" @select="node => { if(node && !editing) { form.address = node.address || ''; form.listen_address = String(node.address || '').includes(':') ? '::' : '0.0.0.0' } }" /></FormField>
-        <FormField label="落地节点 B" required><NodeLookup v-model="landingNode" /></FormField>
-        <FormField label="父协议（B 的实际协议）" required full :hint="endpointError || '入口继承父协议的握手参数与用户凭据，交付范围独立管理。'"><UiSelect v-model="form.endpoint_id" :options="endpointOptions" :disabled="!landingNode || endpointLoading" placeholder="选择落地协议" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed'" label="入口本地监听地址" hint="0.0.0.0 监听 IPv4；:: 监听 IPv6。IPv6 通配是否同时接收 IPv4 取决于节点系统。" required full><UiInput v-model.trim="form.listen_address" placeholder="0.0.0.0 或 ::" /></FormField>
-        <FormField label="客户端入口地址" required full :hint="form.deployment_mode === 'external' ? '填写外部转发的客户端地址，面板不部署入口服务器。' : '客户端连接的 IP 或域名，面板会发布 A 的转发配置。'"><UiInput v-model.trim="form.address" placeholder="entry.example.com" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed'" label="A 的监听端口" required><PortInput v-model="form.port" /></FormField>
-        <FormField label="客户端入口端口" required hint="存在端口映射时填写映射后的端口。"><PortInput v-model="form.public_port" /></FormField>
-        <FormField label="转发传输" hint="旧内核和仅 TCP 的代理路径可选 TCP；Hysteria2 必须选择 TCP/UDP。"><UiSelect v-model="form.network" :options="[{label: 'TCP 与 UDP', value: 'tcp_udp'}, {label: '仅 TCP', value: 'tcp'}]" /></FormField>
-        <FormField label="服务状态"><UiSelect v-model="form.enabled" :options="[{ label: '启用', value: true }, { label: '停用', value: false }]" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed'" label="A 到 B 的路径" full hint="直连落地不需要代理凭据。代理路径支持 Zero 的出口、自动测速组和链式代理组。"><UiSelect v-model="pathMode" :options="pathOptions" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed' && pathMode === 'pool'" label="共享代理池" :hint="poolError || '只使用入口节点 A 自己的代理池。'" required full><UiSelect v-model="poolID" :options="poolOptions" :disabled="poolLoading" placeholder="选择 A 的共享代理池" /><a v-if="form.node_id" :href="`/admin/nodes?node=${form.node_id}&tab=pools`">管理 A 的共享代理池</a></FormField>
+    <ModalDialog :open="open" :title="editing ? '编辑前置转发服务' : '创建前置转发服务'" :busy="saving" initial-focus-selector="#entry-name" size="lg" @close="open = false">
+      <div ref="formElement" class="modal-form">
+        <p v-if="saveErrors.formError.value" class="entry-error" role="alert">{{ saveErrors.formError.value }}</p>
+        <FormField label="入口名称" name="entry-name" :error="saveErrors.fields.name" v-slot="{ controlAttrs }" required><UiInput v-bind="controlAttrs" v-model.trim="form.name" maxlength="80" placeholder="例如：香港入口" /></FormField>
+        <FormField label="部署方式" name="entry-mode" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="form.deployment_mode" :options="[{label:'外部转发',value:'external'},{label:'面板托管',value:'managed'}]" /></FormField>
+        <FormField v-if="form.deployment_mode === 'managed'" label="入口节点" name="entry-node" :error="saveErrors.fields.node_id" v-slot="{ controlAttrs }" required><NodeLookup v-bind="controlAttrs" v-model="form.node_id" @select="selectManagedNode" /></FormField>
+        <FormField v-if="form.deployment_mode === 'managed'" label="本地监听地址" name="entry-listen-address" :error="saveErrors.fields.listen_address" v-slot="{ controlAttrs }" required><UiInput v-bind="controlAttrs" v-model.trim="form.listen_address" placeholder="0.0.0.0 或 ::" /></FormField>
+        <FormField label="落地节点" name="entry-landing-node" v-slot="{ controlAttrs }" required><NodeLookup v-bind="controlAttrs" v-model="landingNode" /></FormField>
+        <FormField label="落地协议" name="entry-endpoint" v-slot="{ controlAttrs }" required :error="endpointError || saveErrors.fields.endpoint_id"><UiSelect v-bind="controlAttrs" v-model="form.endpoint_id" :options="endpointOptions" :disabled="!landingNode || endpointLoading" :placeholder="endpointLoading ? '正在加载协议' : '选择落地协议'" /></FormField>
+        <FormField label="客户端入口地址" name="entry-address" :error="saveErrors.fields.address" v-slot="{ controlAttrs }" required><UiInput v-bind="controlAttrs" v-model.trim="form.address" placeholder="entry.example.com" /></FormField>
+        <FormField label="客户端入口端口" name="entry-public-port" :error="saveErrors.fields.public_port" v-slot="{ controlAttrs }" required><PortInput v-bind="controlAttrs" v-model="form.public_port" /></FormField>
+        <FormField v-if="form.deployment_mode === 'managed'" label="本地监听端口" name="entry-listen-port" :error="saveErrors.fields.port" v-slot="{ controlAttrs }" required><PortInput v-bind="controlAttrs" v-model="form.port" /></FormField>
+        <FormField label="传输" name="entry-network" :error="saveErrors.fields.network" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="form.network" :options="[{label: 'TCP 与 UDP', value: 'tcp_udp'}, {label: '仅 TCP', value: 'tcp'}]" /></FormField>
+        <FormField label="服务状态" name="entry-enabled" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="form.enabled" :options="[{ label: '启用', value: true }, { label: '停用', value: false }]" /></FormField>
+        <FormField v-if="form.deployment_mode === 'managed'" label="转发路径" name="entry-path" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="pathMode" :options="pathOptions" /></FormField>
+        <FormField v-if="form.deployment_mode === 'managed' && pathMode === 'pool'" label="共享代理池" name="entry-pool" v-slot="{ controlAttrs }" :error="poolError || saveErrors.fields.proxy_pool_id" required full><UiSelect v-bind="controlAttrs" v-model="poolID" :options="poolOptions" :disabled="poolLoading" placeholder="选择入口节点的代理池" /><a v-if="form.node_id" :href="`/admin/nodes?node=${form.node_id}&tab=pools`">管理代理池</a></FormField>
         <FormField label="关联节点组" full><NodeGroupMembershipEditor v-model="memberships" :can-add="form.enabled" /></FormField>
-        <p class="entry-preview">客户端使用入口地址和端口，协议参数与凭据沿用父协议。将入口加入套餐的节点组后，系统会生成父协议凭据，只下发此入口。落地直连只有单独加入节点组才会下发；流量按父协议计量。</p>
       </div>
       <template #footer><UiButton variant="secondary" @click="open = false">取消</UiButton><UiButton :loading="saving" @click="save">{{ form.deployment_mode === 'external' ? '保存入口' : '保存并发布' }}</UiButton></template>
     </ModalDialog>
@@ -47,7 +45,7 @@
 </template>
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { fetchNetworkEntries, saveNetworkEntry, deleteNetworkEntry, fetchProtocolEndpoints, fetchNodeProxyPools, type NetworkEntry, type ProtocolEndpointNodeGroupMembership } from '../api/client'
+import { fetchNetworkEntries, saveNetworkEntry, deleteNetworkEntry, fetchProtocolEndpoints, fetchNodeProxyPools, type AdminNodeListItem, type NetworkEntry, type ProtocolEndpointNodeGroupMembership } from '../api/client'
 import NetworkEntryBatchDialog from '../components/NetworkEntryBatchDialog.vue'
 import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import PageRefreshButton from '../components/PageRefreshButton.vue'
@@ -67,44 +65,75 @@ import PortInput from '../components/PortInput.vue'
 import UiInput from '../components/UiInput.vue'
 import UiSelect from '../components/UiSelect.vue'
 import NodeGroupMembershipEditor from '../components/NodeGroupMembershipEditor.vue'
+import { useFormErrors } from '../composables/useFormState'
 import {buildProtocolNodeGroupMembershipChanges} from '../utils/protocolNodeGroupMembership'
 const props=withDefaults(defineProps<{embedded?:boolean;editorOnly?:boolean}>(),{embedded:false,editorOnly:false})
 const emit=defineEmits<{saved:[]}>()
 const entries = ref<NetworkEntry[]>([]), loading = ref(false), saving = ref(false), open = ref(false)
-const error = ref(''), message = ref(''), formError = ref(''), endpointError = ref(''), endpointLoading = ref(false)
+const error = ref(''), message = ref(''), endpointError = ref(''), endpointLoading = ref(false)
 const editing = ref<NetworkEntry | null>(null), landingNode = ref(0), endpointOptions = ref<{label: string; value: number}[]>([])
 const form = reactive({deployment_mode: 'external' as 'external' | 'managed', network: 'tcp_udp', name: '', node_id: 0, endpoint_id: 0, address: '', listen_address: '0.0.0.0', port: 10000, public_port: 10000, enabled: true})
+const formElement = ref<HTMLElement | null>(null)
+const saveErrors = useFormErrors()
+const entryFields = Object.fromEntries(['name', 'node_id', 'listen_address', 'endpoint_id', 'address', 'public_port', 'port', 'network', 'proxy_pool_id'].map(field => [field, field]))
 const pathMode = ref('direct')
 const poolID=ref(0),poolLoading=ref(false),poolError=ref(''),poolOptions=ref<{label:string;value:number}[]>([])
 const memberships=ref<ProtocolEndpointNodeGroupMembership[]>([]),originalMemberships=ref<ProtocolEndpointNodeGroupMembership[]>([])
-const pathOptions = computed(() => [...(editing.value?.has_path ? [{label: '保留现有代理路径', value: 'keep'}] : []), {label: '直连落地', value: 'direct'}, {label: '使用 A 的共享代理池', value: 'pool'}])
+const pathOptions = computed(() => [...(editing.value?.has_path ? [{label: '保留现有代理路径', value: 'keep'}] : []), {label: '直连落地', value: 'direct'}, {label: '使用共享代理池', value: 'pool'}])
 
 function failure(cause: any) { const data = cause?.response?.data; const fields = data?.error?.fields; return [data?.message || cause?.message || '操作失败。', ...Object.values(fields || {})].join(' ') }
 async function load() { loading.value = true; error.value = ''; try { entries.value = await fetchNetworkEntries() } catch(cause) { error.value = failure(cause) } finally { loading.value = false } }
 let selectionSequence = 0
 watch(landingNode, async id => {
   const sequence = ++selectionSequence; endpointOptions.value = []; endpointError.value = ''; form.endpoint_id = 0
+  endpointLoading.value = Boolean(id)
   if (!id) return
-  endpointLoading.value = true
   try { const rows = await fetchProtocolEndpoints(id); if(sequence !== selectionSequence) return; endpointOptions.value = rows.filter((row: any) => row.is_active).map((row: any) => ({label: row.name, value: row.id})); if(editing.value && endpointOptions.value.some(row => row.value === editing.value?.endpoint_id)) form.endpoint_id = editing.value.endpoint_id }
   catch(cause) { if(sequence === selectionSequence) endpointError.value = failure(cause) }
   finally { if(sequence === selectionSequence) endpointLoading.value = false }
 })
+function selectManagedNode(node: AdminNodeListItem | null) {
+  if (!node || editing.value || form.deployment_mode !== 'managed') return
+  if (!form.address) form.address = node.address || ''
+  if (form.listen_address === '0.0.0.0' || form.listen_address === '::') {
+    form.listen_address = node.address?.includes(':') ? '::' : '0.0.0.0'
+  }
+}
+watch(() => form.deployment_mode, () => saveErrors.clear())
+for (const field of ['name', 'node_id', 'listen_address', 'endpoint_id', 'address', 'public_port', 'port', 'network'] as const) {
+  watch(() => form[field], () => saveErrors.clear(field))
+}
+watch(poolID, () => saveErrors.clear('proxy_pool_id'))
 function edit(entry?: NetworkEntry) {
-  editing.value = entry || null; landingNode.value = entry?.landing_node_id || 0; formError.value = ''; pathMode.value = entry?.proxy_pool_id ? 'pool' : entry?.has_path ? 'keep' : 'direct';poolID.value=entry?.proxy_pool_id||0;memberships.value=(entry?.node_group_memberships||[]).map(item=>({...item}));originalMemberships.value=memberships.value.map(item=>({...item}))
+  editing.value = entry || null; landingNode.value = entry?.landing_node_id || 0; saveErrors.clear(); pathMode.value = entry?.proxy_pool_id ? 'pool' : entry?.has_path ? 'keep' : 'direct';poolID.value=entry?.proxy_pool_id||0;memberships.value=(entry?.node_group_memberships||[]).map(item=>({...item}));originalMemberships.value=memberships.value.map(item=>({...item}))
   Object.assign(form, entry ? {deployment_mode: entry.deployment_mode || 'managed', network: entry.network || 'tcp_udp', name: entry.name, node_id: entry.node_id, endpoint_id: entry.endpoint_id, address: entry.address, listen_address: entry.listen_address || '0.0.0.0', port: entry.port, public_port: entry.public_port, enabled: entry.enabled} : {deployment_mode: 'external', network: 'tcp_udp', name: '', node_id: 0, endpoint_id: 0, address: '', listen_address: '0.0.0.0', port: 10000, public_port: 10000, enabled: true})
   open.value = true
 }
 async function save() {
-  saving.value = true; formError.value = ''
+  saving.value = true; saveErrors.clear()
   try {
-    const payload: Record<string, unknown> = {...form, revision: editing.value?.revision || 0}
-    payload.parent_protocol_id=form.endpoint_id;payload.node_group_membership_changes=buildProtocolNodeGroupMembershipChanges(originalMemberships.value,memberships.value)
-    if(form.deployment_mode === 'external') {payload.node_id=0;payload.port=form.public_port;payload.proxy_pool_id=0;payload.path_config={}}
-    else if(pathMode.value === 'direct') { payload.path_config = {};payload.proxy_pool_id=0 }
-    if(form.deployment_mode === 'managed' && pathMode.value === 'pool') { if(!poolID.value)throw new Error('请选择 A 的共享代理池。');payload.proxy_pool_id=poolID.value;payload.path_config={} }
+    const { node_id, port, listen_address, ...shared } = form
+    const payload: Record<string, unknown> = {
+      ...shared,
+      revision: editing.value?.revision || 0,
+      parent_protocol_id: form.endpoint_id,
+      node_group_membership_changes: buildProtocolNodeGroupMembershipChanges(originalMemberships.value, memberships.value),
+    }
+    if (shared.deployment_mode === 'external') {
+      Object.assign(payload, { node_id: 0, port: shared.public_port, proxy_pool_id: 0, path_config: {} })
+    } else {
+      Object.assign(payload, { node_id, port, listen_address })
+      if (pathMode.value === 'direct') Object.assign(payload, { path_config: {}, proxy_pool_id: 0 })
+      if (pathMode.value === 'pool') {
+        if (!poolID.value) throw new Error('请选择入口节点的共享代理池。')
+        Object.assign(payload, { path_config: {}, proxy_pool_id: poolID.value })
+      }
+    }
     await saveNetworkEntry(editing.value?.id || 0, payload); open.value = false; message.value = '已保存服务和节点组关联。'; emit('saved'); if(!props.editorOnly) await load()
-  } catch(cause) { formError.value = failure(cause) } finally { saving.value = false }
+  } catch (cause) {
+    const result = await saveErrors.applyApiError(cause, failure(cause), formElement, entryFields)
+    if (!Object.keys(result.fields).length) saveErrors.formError.value = failure(cause)
+  } finally { saving.value = false }
 }
 const batchOpen = ref(false)
 function openBatch() { batchOpen.value = true }
@@ -123,11 +152,11 @@ async function entryDeleted() {
 }
 
 let poolSequence=0
-watch(()=>form.node_id,async (id,previous)=>{const seq=++poolSequence;poolOptions.value=[];poolError.value='';if(previous && id !== editing.value?.node_id)poolID.value=0;if(!id)return;poolLoading.value=true;try{const pools=await fetchNodeProxyPools(id);if(seq===poolSequence)poolOptions.value=pools.map(pool=>({label:pool.name,value:pool.id}))}catch(cause){if(seq===poolSequence)poolError.value=failure(cause)}finally{if(seq===poolSequence)poolLoading.value=false}})
+watch(()=>form.node_id,async (id,previous)=>{const seq=++poolSequence;poolOptions.value=[];poolError.value='';if(previous && id !== editing.value?.node_id)poolID.value=0;poolLoading.value=Boolean(id);if(!id)return;try{const pools=await fetchNodeProxyPools(id);if(seq===poolSequence)poolOptions.value=pools.map(pool=>({label:pool.name,value:pool.id}))}catch(cause){if(seq===poolSequence)poolError.value=failure(cause)}finally{if(seq===poolSequence)poolLoading.value=false}})
 defineExpose({edit,load,remove})
 // The combined page loads a bounded forward projection itself.
 onMounted(()=>{if(!props.editorOnly) void load()})
 </script>
 <style scoped>
-.modal-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.modal-form>p{grid-column:1/-1}.modal-form :deep(.form-field-full){grid-column:1/-1}@media(max-width:640px){.modal-form{grid-template-columns:1fr}}.standard-page,.panel{min-width:0;max-width:100%}.panel{overflow:hidden}.path-input{width:100%;font-family:monospace;padding:12px;border:1px solid var(--line);border-radius:8px;resize:vertical}.entry-error{color:var(--danger);overflow-wrap:anywhere}.entry-preview{grid-column:1/-1;color:var(--text-secondary)}pre{white-space:pre-wrap;overflow-wrap:anywhere}.nowrap{white-space:nowrap}
+.modal-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.modal-form>p{grid-column:1/-1}.modal-form :deep(.form-field-full){grid-column:1/-1}@media(max-width:640px){.modal-form{grid-template-columns:1fr}}.standard-page,.panel{min-width:0;max-width:100%}.panel{overflow:hidden}.path-input{width:100%;font-family:monospace;padding:12px;border:1px solid var(--line);border-radius:8px;resize:vertical}.entry-error{color:var(--danger);overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}.nowrap{white-space:nowrap}
 </style>

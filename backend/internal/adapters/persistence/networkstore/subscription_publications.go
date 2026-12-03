@@ -1,20 +1,22 @@
 package networkstore
 
 import (
+	"sort"
+
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
-	"sort"
 )
 
 // CurrentCredentialEndpointIDs resolves both membership sources as locking
 // current reads. A locking SELECT outside a derived UNION does not make that
 // UNION's nested reads current under MySQL repeatable-read isolation.
-func CurrentCredentialEndpointIDs(tx *gorm.DB, groupID uint) ([]uint, error) {
+func CurrentCredentialEndpointIDs(tx *gorm.DB, groupIDs ...uint) ([]uint, error) {
 	var direct, forward []uint
-	if err := tx.Model(&model.NodeGroupEndpoint{}).Clauses(currentResourceReadLock(tx)).Where("node_group_id = ?", groupID).Order("protocol_endpoint_id").Pluck("protocol_endpoint_id", &direct).Error; err != nil {
+	if err := tx.Model(&model.NodeGroupEndpoint{}).Clauses(currentResourceReadLock(tx)).Where("node_group_id IN ?", groupIDs).Order("protocol_endpoint_id").Pluck("protocol_endpoint_id", &direct).Error; err != nil {
 		return nil, currentResourceReadError(err)
 	}
-	if err := tx.Table("node_group_network_entries AS membership").Clauses(currentResourceReadLock(tx)).Select("entry.endpoint_id").Joins("JOIN network_entries AS entry ON entry.id = membership.network_entry_id").Where("membership.node_group_id = ? AND entry.enabled = ?", groupID, true).Order("entry.endpoint_id").Pluck("entry.endpoint_id", &forward).Error; err != nil {
+	if err := tx.Table("node_group_network_entries AS membership").Clauses(currentResourceReadLock(tx)).Select("entry.endpoint_id").Joins("JOIN network_entries AS entry ON entry.id = membership.network_entry_id").Where("membership.node_group_id IN ? AND entry.enabled = ?", groupIDs, true).Order("entry.endpoint_id").Pluck("entry.endpoint_id", &forward).Error; err != nil {
 		return nil, currentResourceReadError(err)
 	}
 	seen := make(map[uint]bool, len(direct)+len(forward))
@@ -72,8 +74,8 @@ func enqueueNodePublicationForEndpoints(tx *gorm.DB, nodeID, triggerEndpointID, 
 
 // CurrentCredentialEndpoints returns current metadata under the same immediate
 // lock discipline as routing; callers still own the enclosing business transaction.
-func CurrentCredentialEndpoints(tx *gorm.DB, groupID uint) ([]model.ProtocolEndpoint, error) {
-	ids, err := CurrentCredentialEndpointIDs(tx, groupID)
+func CurrentCredentialEndpoints(tx *gorm.DB, groupIDs ...uint) ([]model.ProtocolEndpoint, error) {
+	ids, err := CurrentCredentialEndpointIDs(tx, groupIDs...)
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
@@ -108,8 +110,8 @@ type CredentialEndpointRoute struct {
 // LockCurrentCredentialEndpointRoutes can prepare grant routing before any
 // credential writes. Other callers may already retain credential locks: immediate
 // acquisition returns a conflict instead of adding a reverse endpoint wait.
-func LockCurrentCredentialEndpointRoutes(tx *gorm.DB, groupID uint) ([]CredentialEndpointRoute, error) {
-	ids, err := CurrentCredentialEndpointIDs(tx, groupID)
+func LockCurrentCredentialEndpointRoutes(tx *gorm.DB, groupIDs ...uint) ([]CredentialEndpointRoute, error) {
+	ids, err := CurrentCredentialEndpointIDs(tx, groupIDs...)
 	if err != nil || len(ids) == 0 {
 		return nil, currentResourceReadError(err)
 	}
@@ -134,12 +136,21 @@ func LockCurrentCredentialEndpointRoutes(tx *gorm.DB, groupID uint) ([]Credentia
 	return nodes, currentResourceReadError(err)
 }
 
+func CurrentSubscriptionGroupIDs(tx *gorm.DB, sub model.Subscription) ([]uint, error) {
+	ids, err := credentialstore.SubscriptionGroupIDs(tx, sub, currentResourceReadLock(tx))
+	return ids, currentResourceReadError(err)
+}
+
 func EnqueueSubscriptionPublications(tx *gorm.DB, subscriptionID, requestedBy uint) error {
 	var sub model.Subscription
-	if err := tx.Clauses(currentResourceReadLock(tx)).Select("id", "node_group_id", "credential_material_mode").First(&sub, subscriptionID).Error; err != nil {
+	if err := tx.Clauses(currentResourceReadLock(tx)).Select("id", "plan_id", "node_group_id", "credential_material_mode").First(&sub, subscriptionID).Error; err != nil {
 		return currentResourceReadError(err)
 	}
-	nodes, err := LockCurrentCredentialEndpointRoutes(tx, sub.NodeGroupID)
+	groups, err := CurrentSubscriptionGroupIDs(tx, sub)
+	if err != nil {
+		return err
+	}
+	nodes, err := LockCurrentCredentialEndpointRoutes(tx, groups...)
 	if err != nil {
 		return err
 	}

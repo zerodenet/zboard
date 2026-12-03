@@ -66,23 +66,29 @@ func (s PlanListing) list(ctx context.Context, actor uint, q commerce.PlanListQu
 		if err := query.Find(&plans).Error; err != nil {
 			return err
 		}
-		if q.LegacyArray {
-			for _, plan := range plans {
-				item := commerce.LegacyPlan{Plan: planView(plan)}
-				if plan.NodeGroup != nil {
-					group := commerce.LegacyPlanGroup(*plan.NodeGroup)
-					item.NodeGroup = &group
-				}
-				out.Legacy = append(out.Legacy, item)
-			}
-			return nil
-		}
 		ids := make([]uint, 0, len(plans))
 		for _, plan := range plans {
 			ids = append(ids, plan.ID)
 		}
+		extras, err := planExtraGroups(tx, ids)
+		if err != nil {
+			return err
+		}
+		if q.LegacyArray {
+			for _, plan := range plans {
+				item := commerce.LegacyPlan{}
+				var primary *commerce.PlanGroupSummary
+				if plan.NodeGroup != nil {
+					group := commerce.LegacyPlanGroup(*plan.NodeGroup)
+					item.NodeGroup = &group
+					primary = &commerce.PlanGroupSummary{ID: group.ID, Name: group.Name, Code: group.Code, IsEnabled: group.IsEnabled}
+				}
+				item.Plan = withPlanGroups(planView(plan), primary, extras[plan.ID])
+				out.Legacy = append(out.Legacy, item)
+			}
+			return nil
+		}
 		var counts map[uint]commerce.PlanSKUCounts
-		var err error
 		if public || q.Operation != "" {
 			counts, err = planCountsForOperation(tx, ids, operation)
 		} else {
@@ -100,6 +106,7 @@ func (s PlanListing) list(ctx context.Context, actor uint, q commerce.PlanListQu
 			if plan.NodeGroup != nil {
 				record.Group = &commerce.PlanGroupSummary{ID: plan.NodeGroup.ID, Name: plan.NodeGroup.Name, Code: plan.NodeGroup.Code, IsEnabled: plan.NodeGroup.IsEnabled}
 			}
+			record.Plan = withPlanGroups(record.Plan, record.Group, extras[plan.ID])
 			if sku, ok := primary[plan.ID]; ok {
 				value := commerce.SKU(sku)
 				record.Primary = &value

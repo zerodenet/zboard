@@ -54,7 +54,7 @@ function renderBatch() {
         NodeLookup: {
           props: ['modelValue'],
           emits: ['update:modelValue', 'select'],
-          template: `<input :value="modelValue" @input="$emit('update:modelValue', Number($event.target.value)); $emit('select', {address: 'node.example.test'})" />`,
+          template: `<input :value="modelValue" @input="$emit('update:modelValue', Number($event.target.value)); $emit('select', {id: Number($event.target.value), address: 'node.example.test'})" />`,
         },
         UiSelect: {
           props: ['modelValue', 'options'],
@@ -84,13 +84,16 @@ it('uses the selected protocol address and public port for pasted listening port
     await wrapper.get('#port-forward-target-node').setValue('9')
     await flushPromises()
     expect(fetchProtocolEndpoints).toHaveBeenCalledWith(9, { signal: expect.any(AbortSignal) })
-    const selector = wrapper.get('#port-forward-target-protocol')
+    const selector = wrapper.get('#port-forward-target-candidate')
     expect(selector.findAll('option').map(option => option.text())).toEqual([
-      '手填地址和端口',
+      '选择地址或协议',
+      '节点地址 · node.example.test',
       'Trojan · landing.example.test:30443',
     ])
+    expect(wrapper.get<HTMLInputElement>('#port-forward-target').element.value).toBe('')
     await selector.setValue('21')
-    expect(wrapper.get<HTMLInputElement>('#port-forward-target').element.value).toBe('landing.example.test:30443')
+    expect(wrapper.get<HTMLInputElement>('#port-forward-target').element.value).toBe('landing.example.test')
+    expect(wrapper.get<HTMLInputElement>('#port-forward-target-port').element.value).toBe('30443')
     await wrapper.findAll('button').find(button => button.text() === '粘贴映射')!.trigger('click')
     await wrapper.get('#port-forward-mappings').setValue('30001-30002')
     await wrapper.get('form').trigger('submit')
@@ -100,6 +103,42 @@ it('uses the selected protocol address and public port for pasted listening port
       listen_address: '0.0.0.0',
       mappings: [30001, 30002].map(port => ({ port, target_address: 'landing.example.test', target_port: 30443 })),
     })
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('uses node data only when a candidate is chosen and keeps address and port editable', async () => {
+  vi.mocked(fetchProtocolEndpoints).mockResolvedValue([
+    { id: 21, node_id: 9, is_active: true, name: 'Trojan', address: '2001:db8::10', port: 443, public_port: 30443 },
+  ])
+  const wrapper = renderBatch()
+  try {
+    await wrapper.findAll('button').find(button => button.text() === '创建转发')!.trigger('click')
+    const address = wrapper.get<HTMLInputElement>('#port-forward-target')
+    const port = wrapper.get<HTMLInputElement>('#port-forward-target-port')
+    await address.setValue('manual.example.test')
+    await port.setValue('12345')
+    await wrapper.get('#port-forward-source').setValue('node')
+    await wrapper.get('#port-forward-target-node').setValue('9')
+    await flushPromises()
+    expect(address.element.value).toBe('manual.example.test')
+    expect(port.element.value).toBe('12345')
+
+    const candidates = wrapper.get('#port-forward-target-candidate')
+    await candidates.setValue('node-address')
+    expect(address.element.value).toBe('node.example.test')
+    expect(port.element.value).toBe('12345')
+
+    await candidates.setValue('21')
+    expect(address.element.value).toBe('2001:db8::10')
+    expect(port.element.value).toBe('30443')
+    await port.setValue('8443')
+    await wrapper.get('#port-forward-target-node').setValue('10')
+    await flushPromises()
+    expect(address.element.value).toBe('2001:db8::10')
+    expect(port.element.value).toBe('8443')
+    expect(address.attributes('readonly')).toBeUndefined()
   } finally {
     wrapper.unmount()
   }

@@ -16,7 +16,7 @@ export function formatBytes(bytes: number | undefined | null): string {
   if (value === 0) return '0 B'
   if (value < 0) return `-${formatBytes(Math.abs(value))}`
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
+  const index = Math.max(0, Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1))
   const normalized = value / 1024 ** index
   return `${normalized.toFixed(byteFractionDigits(normalized))} ${units[index]}`
 }

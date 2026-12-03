@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -25,12 +24,11 @@ func (s PlanCreation) Create(ctx context.Context, actor uint, in commerce.NewPla
 		if err := creationIdentifiers(tx, in); err != nil {
 			return err
 		}
-		exists, enabled, hasEndpoint, err := networkstore.CommerceGroupAvailability(tx, in.Plan.NodeGroupID)
-		if err != nil {
-			return err
-		}
 		request := commerce.PlanUpdateRequest{NodeGroupID: &in.Plan.NodeGroupID, IsActive: &in.Plan.IsActive}
-		if err := commerce.ValidatePlanGroup(in.Plan, request, exists, enabled, hasEndpoint); err != nil {
+		if len(in.Plan.AccessGroupIDs()) > 1 {
+			request.NodeGroupIDs = &in.Plan.NodeGroupIDs
+		}
+		if err := validatePlanAccessGroups(tx, in.Plan, request); err != nil {
 			return err
 		}
 		plan := planRow(in.Plan)
@@ -42,6 +40,11 @@ func (s PlanCreation) Create(ctx context.Context, actor uint, in commerce.NewPla
 				return &commerce.IdentifierConflict{Fields: map[string]string{"slug": "该商品标识已被其他商品使用，请更换后重试。"}}
 			default:
 				return mapped
+			}
+		}
+		if len(in.Plan.AccessGroupIDs()) > 1 {
+			if err := replacePlanExtraGroups(tx, plan.ID, in.Plan.AccessGroupIDs()); err != nil {
+				return err
 			}
 		}
 
@@ -76,6 +79,7 @@ func (s PlanCreation) Create(ctx context.Context, actor uint, in commerce.NewPla
 			return err
 		}
 		out = planView(plan)
+		out.NodeGroupIDs = in.Plan.AccessGroupIDs()
 		return nil
 	})
 	if err != nil {

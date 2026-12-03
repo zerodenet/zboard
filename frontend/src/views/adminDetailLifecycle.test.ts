@@ -9,15 +9,16 @@ import NodeCounterObservation from '../components/NodeCounterObservation.vue'
 import NodeObservationQueue from '../components/NodeObservationQueue.vue'
 import OrderSubscriptionDialog from '../components/OrderSubscriptionDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { feedbackState, settleConfirm } from '../utils/feedback'
 vi.mock('../api/subscriptionAccess', () => ({ fetchOrderSubscriptionAccess: vi.fn() }))
 import Users from './Users.vue'
 import Subscriptions from './Subscriptions.vue'
 
-const mocks = vi.hoisted(() => ({ detail: vi.fn(), events: vi.fn(), list: vi.fn(), pay: vi.fn(), kernel: vi.fn(), bbr: vi.fn(), releases: vi.fn(), load: vi.fn(), task: vi.fn(), protocols: vi.fn(), rotate: vi.fn() }))
+const mocks = vi.hoisted(() => ({ detail: vi.fn(), events: vi.fn(), list: vi.fn(), pay: vi.fn(), kernel: vi.fn(), bbr: vi.fn(), releases: vi.fn(), load: vi.fn(), task: vi.fn(), protocols: vi.fn(), rotate: vi.fn(), resetTraffic: vi.fn() }))
 vi.mock('../api/client', () => ({
   fetchAdminOrderDetail: mocks.detail, fetchAdminUserDetail: mocks.detail,
   fetchAdminSubscriptionDetail: mocks.detail, fetchAdminOrderPaymentEvents: mocks.events,
-  rotateNodeConnectorCredential: mocks.rotate, fetchProtocolEndpointsPage: mocks.protocols, fetchAdminTask: mocks.task, fetchNode: mocks.detail, fetchNodesPage: mocks.list, fetchNodeKernel: mocks.kernel, fetchNodeLoad: mocks.load, fetchZeroReleases: mocks.releases,
+  resetNodeTraffic: mocks.resetTraffic, rotateNodeConnectorCredential: mocks.rotate, fetchProtocolEndpointsPage: mocks.protocols, fetchAdminTask: mocks.task, fetchNode: mocks.detail, fetchNodesPage: mocks.list, fetchNodeKernel: mocks.kernel, fetchNodeLoad: mocks.load, fetchZeroReleases: mocks.releases,
   fetchOrdersPage: mocks.list, fetchUsersPage: mocks.list, fetchSubscriptionsPage: mocks.list,
   cancelOrder: vi.fn(), markOrderPaid: mocks.pay, createAdminUser: vi.fn(), updateAdminUser: vi.fn(),
 }))
@@ -87,6 +88,29 @@ async function render(testCase: typeof cases[number]) {
   await flushPromises()
   return { router, wrapper }
 }
+
+it('shows node consumption and resets only the selected node after confirmation', async () => {
+  const traffic = { used_bytes: 2048, sampled_at: '2026-12-02T00:00:00Z' }
+  const node = { ...detail(1), traffic_usage: traffic }
+  mocks.detail.mockResolvedValue(node)
+  mocks.list.mockResolvedValue({ items: [node], total: 1 })
+  const { wrapper } = await render(cases[3])
+  expect(wrapper.text()).toContain('消耗流量')
+  expect(wrapper.text()).toContain('2.00 KB')
+  const action = wrapper.findAllComponents({ name: 'UiButton' }).find(button => button.text() === '重置流量')!
+  await action.trigger('click')
+  expect(mocks.resetTraffic).not.toHaveBeenCalled()
+  const reset = { ...traffic, used_bytes: 0, reset_at: '2026-12-02T00:01:00Z' }
+  mocks.resetTraffic.mockResolvedValue(reset)
+  mocks.detail.mockResolvedValue({ ...node, traffic_usage: reset })
+  mocks.list.mockResolvedValue({ items: [{ ...node, traffic_usage: reset }], total: 1 })
+  expect(feedbackState.confirm?.title).toBe('重置节点流量')
+  settleConfirm(true)
+  await flushPromises()
+  expect(mocks.resetTraffic).toHaveBeenCalledTimes(1)
+  expect(mocks.resetTraffic).toHaveBeenCalledWith(1)
+  expect(wrapper.text()).toContain('0 B')
+})
 
 it('opens a global observation queue independently of the selected node', async () => {
   const { router, wrapper } = await render(cases.find(testCase => testCase.name === 'nodes')!)

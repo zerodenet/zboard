@@ -2,12 +2,12 @@
 // quote/funding/payment-authorization and attachment fields. Ordinary support
 // textarea content is intentionally preserved verbatim, not scanned or redacted.
 type Scalar = string | number | boolean
-export const planDraftFields = ['name', 'slug', 'summary', 'description', 'node_group_id', 'traffic_bytes', 'speed_limit_mbps', 'max_active_subscriptions', 'is_renewable', 'device_limit', 'family_limit', 'reset_policy', 'traffic_calc_mode', 'is_active', 'sort_order'] as const
+export const planDraftFields = ['name', 'slug', 'summary', 'description', 'traffic_bytes', 'speed_limit_mbps', 'max_active_subscriptions', 'is_renewable', 'device_limit', 'family_limit', 'reset_policy', 'traffic_calc_mode', 'is_active', 'sort_order'] as const
 const textLimits: Record<string, number> = { name: 80, slug: 80, summary: 255, description: 20_000 }
 const booleans = new Set(['is_renewable', 'is_active'])
-export function pickPlanDraft(value: any): Record<string, Scalar> | undefined {
+export function pickPlanDraft(value: any): Record<string, Scalar | number[]> | undefined {
   if (!value || typeof value !== 'object') return
-  const out: Record<string, Scalar> = {}
+  const out: Record<string, Scalar | number[]> = {}
   for (const key of planDraftFields) {
     if (textLimits[key]) {
       if (typeof value[key] !== 'string' || new TextEncoder().encode(value[key]).byteLength > textLimits[key]) return
@@ -15,9 +15,12 @@ export function pickPlanDraft(value: any): Record<string, Scalar> | undefined {
     else if (!Number.isSafeInteger(value[key])) return
     out[key] = value[key]
   }
+  const groups = value.node_group_ids ?? (value.node_group_id === 0 ? [] : [value.node_group_id])
+  if (!Array.isArray(groups) || groups.length > 100 || groups.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(groups).size !== groups.length) return
+  out.node_group_ids = [...groups]
   return out
 }
-export interface PlanRecoveryDraft { entityID: number; revision: number; baseline: string; syncTraffic: boolean; syncReset: boolean; fields: Record<string, Scalar> }
+export interface PlanRecoveryDraft { entityID: number; revision: number; baseline: string; syncTraffic: boolean; syncReset: boolean; fields: Record<string, Scalar | number[]> }
 export function planRecoveryDraft(value: any): PlanRecoveryDraft | undefined {
   const fields = pickPlanDraft(value?.fields)
   if (!fields || !Number.isSafeInteger(value.entityID) || value.entityID < 0 || !Number.isSafeInteger(value.revision) || value.revision < 0 || typeof value.baseline !== 'string' || value.baseline.length > 32_000) return

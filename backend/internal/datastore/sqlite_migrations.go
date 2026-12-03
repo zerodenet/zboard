@@ -27,11 +27,11 @@ func databaseModels() []interface{} {
 	return []interface{}{
 		&model.PluginAuthorization{}, &model.PluginData{}, &model.PluginMigration{},
 		&model.AccountSubject{}, &model.AccountCleanupState{}, &model.User{}, &model.ExternalIdentity{}, &model.Installation{}, &model.SystemConfig{}, &model.Announcement{}, &model.AnnouncementRead{},
-		&model.Plan{}, &model.PlanSKU{}, &model.PlanSKUOperation{}, &model.Node{}, &model.NodeGroup{}, &model.ProtocolEndpoint{}, &model.ProtocolAccountingEndpoint{},
+		&model.Plan{}, &model.PlanNodeGroup{}, &model.PlanSKU{}, &model.PlanSKUOperation{}, &model.Node{}, &model.NodeTrafficUsage{}, &model.NodeGroup{}, &model.ProtocolEndpoint{}, &model.ProtocolAccountingEndpoint{},
 		&model.NodeGroupEndpoint{}, &model.Subscription{}, &model.SubscriptionMutation{}, &model.Order{}, &model.PaymentEvent{}, &model.WalletAccount{}, &model.WalletEntry{}, &model.PaymentAttempt{}, &model.PaymentReceipt{}, &model.OrderFunding{}, &model.WalletAdjustment{}, &model.WalletPayoutResult{}, &model.OrderValueBudget{}, &model.SubscriptionValueSettlement{}, &model.SubscriptionValueSettlementSource{}, &model.SubscriptionAutomaticRenewal{}, &model.AutomaticRenewalScan{}, &model.ConsumptionRefund{},
 		&model.SubscriptionMember{}, &model.SubscriptionToken{}, &model.SubscriptionTemplate{},
 		&model.SubscriptionRuleSet{}, &model.SubscriptionTemplateRuleSetBinding{}, &model.ProtocolCredential{},
-		&model.FlowUsage{}, &model.TrafficRecord{}, &model.ProtocolEndpointUsageDaily{}, &model.ProtocolEndpointUsageReset{}, &model.AuditLog{}, &model.EmailTemplate{},
+		&model.FlowUsage{}, &model.TrafficRecord{}, &model.ProtocolEndpointUsageDaily{}, &model.ProtocolEndpointUsageCarryover{}, &model.ProtocolEndpointUsageReset{}, &model.AuditLog{}, &model.EmailTemplate{},
 		&model.RegistrationEmailChallenge{}, &model.AccountRegistrationEvent{}, &model.Ticket{}, &model.TicketMessage{}, &model.UserAPIToken{},
 		&model.StoredFile{}, &model.TicketAttachment{},
 		&model.Task{}, &model.TaskItem{}, &model.MailDeliveryAttempt{}, &model.SubscriptionAlert{}, &model.SubscriptionAlertScan{}, &model.ProtocolDeployment{}, &model.QuotaEvent{},
@@ -48,6 +48,9 @@ func runSQLiteMigrations(db *gorm.DB) error {
 	models := append([]interface{}{&schemaMigration{}}, databaseModels()...)
 	if err := db.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("apply sqlite schema: %w", err)
+	}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&schemaMigration{Version: "0103_node_traffic_usage.up.sql", AppliedAt: time.Now().UTC()}).Error; err != nil {
+		return err
 	}
 	if err := db.Exec(`UPDATE subscriptions SET reset_quota_bytes = COALESCE(
 		(SELECT traffic_bytes FROM orders WHERE orders.subscription_id = subscriptions.id

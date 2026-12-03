@@ -9,6 +9,7 @@ type PlanCreateRequest struct {
 	IsActive               bool         `json:"is_active"`
 	SKUs                   []SKURequest `json:"skus"`
 	NodeGroupID            uint         `json:"node_group_id"`
+	NodeGroupIDs           *[]uint      `json:"node_group_ids"`
 	TrafficBytes           int64        `json:"traffic_bytes"`
 	SpeedLimitMbps         int          `json:"speed_limit_mbps"`
 	MaxActiveSubscriptions int          `json:"max_active_subscriptions"`

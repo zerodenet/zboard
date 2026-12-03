@@ -3,12 +3,14 @@ package meteringstore
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 type NodeReports struct {
@@ -88,8 +90,8 @@ func (s NodeReports) Record(ctx context.Context, in metering.AuthenticatedNodeRe
 			return err
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Joins("JOIN (SELECT node_group_id, protocol_endpoint_id FROM node_group_endpoints) AS node_group_endpoints ON node_group_endpoints.node_group_id = subscriptions.node_group_id").
-			Where("subscriptions.user_id = ? AND subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total AND node_group_endpoints.protocol_endpoint_id = ?", in.UserID, "active", now, endpoint.ID).
+			Where("subscriptions.user_id = ? AND subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total", in.UserID, "active", now).
+			Where("EXISTS (SELECT 1 FROM node_group_endpoints e WHERE e.protocol_endpoint_id = ? AND "+credentialstore.SubscriptionGroupMatch("subscriptions", "e.node_group_id")+")", endpoint.ID).
 			Order("end_at desc").First(&sub).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return metering.ErrSubscriptionNotFound
@@ -113,7 +115,7 @@ func (s NodeReports) Record(ctx context.Context, in metering.AuthenticatedNodeRe
 		}
 		var owners []uint
 		if err := tx.Model(&model.Subscription{}).Select("subscriptions.id").Where("subscriptions.user_id = ?", in.UserID).
-			Where("EXISTS (SELECT 1 FROM node_group_endpoints e WHERE e.node_group_id = subscriptions.node_group_id AND e.protocol_endpoint_id = ?) OR EXISTS (SELECT 1 FROM protocol_credentials c WHERE c.subscription_id = subscriptions.id AND c.node_id = ? AND c.protocol_endpoint_id = ?)", endpoint.ID, lockedNode.ID, endpoint.ID).Limit(2).Pluck("subscriptions.id", &owners).Error; err != nil {
+			Where("EXISTS (SELECT 1 FROM node_group_endpoints e WHERE "+credentialstore.SubscriptionGroupMatch("subscriptions", "e.node_group_id")+" AND e.protocol_endpoint_id = ?) OR EXISTS (SELECT 1 FROM protocol_credentials c WHERE c.subscription_id = subscriptions.id AND c.node_id = ? AND c.protocol_endpoint_id = ?)", endpoint.ID, lockedNode.ID, endpoint.ID).Limit(2).Pluck("subscriptions.id", &owners).Error; err != nil {
 			return err
 		}
 		if sub.EntitlementEpoch != 0 || len(owners) != 1 || owners[0] != sub.ID {

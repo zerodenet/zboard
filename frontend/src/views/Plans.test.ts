@@ -17,6 +17,8 @@ vi.mock('../stores/app', () => ({ useAppStore: () => ({ isAdmin: true, publicCon
 vi.mock('../utils/feedback', () => ({ notify: vi.fn(), confirmAction: vi.fn() }))
 const plan = { id: 1, name: 'Starter', slug: 'starter', summary: '', description: '', node_group_id: 1, traffic_bytes: 1024 ** 3, speed_limit_mbps: 0, max_active_subscriptions: 0, is_renewable: true, device_limit: 1, family_limit: 0, reset_policy: 2, traffic_calc_mode: 0, is_active: true, sort_order: 0, revision: 1, sku_count: 1, active_sku_count: 1 }
 const sku = { id: 1, plan_id: 1, code: 'starter-month', name: 'Month', sku_type: 'new', billing_mode: 'periodic', entitlement_mode: 'plan', renewal_effect: 'none', allowed_operations: ['purchase'], billing_unit: 'month', billing_value: 1, currency: 'CNY', price_cents: 1000, is_active: true, sort_order: 0, grant_traffic_bytes: 0 }
+const groupNine = { id: 9, name: 'IXP', code: 'ixp', is_enabled: true }
+const groupTen = { id: 10, name: 'Asia', code: 'asia', is_enabled: true }
 const modal = defineComponent({ props: ['open'], template: '<div v-if="open"><slot /><slot name="footer" :request-close="() => {}" /></div>' })
 const button = defineComponent({ template: '<button><slot /></button>' })
 let wrapper: VueWrapper | undefined
@@ -36,7 +38,7 @@ async function open(query: string) {
   wrapper = shallowMount(Plans, { global: {
     plugins: [router], renderStubDefaultSlot: true,
     components: { UiCheckbox, UiButton: button },
-    stubs: { SKUCycleFields: false, UiCheckbox: false, CheckboxRoot: false, UiButton: false, UiInput: true, UiTextarea: true, UiSelect: true, PageRefreshButton: true, UiNumberInput: false, FormField, ModalDialog: modal, DetailDrawer: modal },
+    stubs: { PlanNodeGroupsLookup: false, SKUCycleFields: false, UiCheckbox: false, CheckboxRoot: false, UiButton: false, UiInput: true, UiTextarea: true, UiSelect: true, PageRefreshButton: true, UiNumberInput: false, FormField, ModalDialog: modal, DetailDrawer: modal },
   } })
   await flushPromises()
   return wrapper
@@ -108,26 +110,41 @@ it('explains automatic group synchronization independently of the optional quota
   expect(editor.text()).toContain('新增接入点需等待配置交付核验后才能使用')
   expect(editor.text()).toContain('此选项只控制流量配额')
   const group = view.getComponent(NodeGroupLookup)
-  group.vm.$emit('update:modelValue', 9)
+  group.vm.$emit('select', groupNine)
   await flushPromises()
   expect(editor.get('#edit-plan-sync-traffic-quota').attributes('aria-checked')).toBe('false')
   await editor.trigger('submit'); await flushPromises()
-  expect(updatePlan).toHaveBeenCalledWith(1, expect.objectContaining({ node_group_id: 9, sync_traffic_quota: false, expected_revision: plan.revision }))
+  expect(updatePlan).toHaveBeenCalledWith(1, expect.objectContaining({ node_group_ids: [1, 9], sync_traffic_quota: false, expected_revision: plan.revision }))
+})
+it('keeps multiple selections and removes groups individually', async () => {
+  const view = await open('&editor=plan')
+  const editor = view.get('#edit-plan-form')
+  const lookup = view.getComponent(NodeGroupLookup)
+  lookup.vm.$emit('select', groupNine)
+  await flushPromises()
+  lookup.vm.$emit('select', groupNine)
+  lookup.vm.$emit('select', groupTen)
+  await flushPromises()
+  expect(lookup.props('excludeIds')).toEqual([1, 9, 10])
+  await editor.get('[aria-label="移除 IXP"]').trigger('click')
+  await editor.trigger('submit')
+  await flushPromises()
+  expect(updatePlan).toHaveBeenCalledWith(1, expect.objectContaining({ node_group_ids: [1, 10] }))
 })
 it('keeps a group-change draft and original revision on retryable 503 until an explicit retry', async () => {
   vi.mocked(updatePlan).mockRejectedValueOnce({ response: { status: 503, data: { message: 'resource contention', error: { version: 1, code: 'unavailable', retryable: true } } } })
   const view = await open('&editor=plan')
   const editor = view.get('#edit-plan-form')
   const group = view.getComponent(NodeGroupLookup)
-  group.vm.$emit('update:modelValue', 9)
+  group.vm.$emit('select', groupNine)
   editor.get('#edit-plan-name').getComponent({ name: 'UiInput' }).vm.$emit('update:modelValue', 'Changed name')
   await editor.get('#edit-plan-sync-traffic-quota').trigger('click')
   await editor.trigger('submit'); await flushPromises()
   expect(updatePlan).toHaveBeenCalledTimes(1)
-  expect(updatePlan).toHaveBeenLastCalledWith(1, expect.objectContaining({ name: 'Changed name', node_group_id: 9, sync_traffic_quota: true, expected_revision: plan.revision }))
+  expect(updatePlan).toHaveBeenLastCalledWith(1, expect.objectContaining({ name: 'Changed name', node_group_ids: [1, 9], sync_traffic_quota: true, expected_revision: plan.revision }))
   const firstPayload = structuredClone(vi.mocked(updatePlan).mock.calls[0][1])
   expect(view.find('#edit-plan-form').exists()).toBe(true)
-  expect(group.props('modelValue')).toBe(9)
+  expect(group.props('excludeIds')).toEqual([1, 9])
   expect(editor.get('#edit-plan-name').attributes('modelvalue')).toBe('Changed name')
   expect(editor.get('#edit-plan-sync-traffic-quota').attributes('aria-checked')).toBe('true')
   expect(editor.get('.editor-version-meta').text()).toContain('版本 1')
@@ -168,11 +185,12 @@ it('uses a common cycle without overwriting the SKU name, code or scenes', async
   await view.get('#sku-form').trigger('submit'); await flushPromises()
   expect(updatePlanSKU).toHaveBeenCalledWith(1, expect.objectContaining({name: 'Month', code: 'starter-month', billing_unit: 'month', billing_value: 3, allowed_operations: ['purchase']}))
 })
-it('renders backend sales summaries without loading each listed product SKU', async () => {
+it('shows only the new-purchase price in the plan table without loading its SKU list', async () => {
   vi.mocked(fetchPlansPage).mockResolvedValue({items:[{...plan,sales_options:[{operation:'purchase',currency:'CNY',min_price_cents:1000,max_price_cents:4300},{operation:'reset',currency:'CNY',min_price_cents:500,max_price_cents:500}]}],total:1} as any)
   const view = await open('')
   const values = view.findAllComponents(TableText).map(item=>item.props('value'))
-  expect(values).toContain('新购 · 重置流量');expect(values).toContain('新购 ¥10.00 起 · 重置流量 ¥5.00')
+  expect(values).toContain('¥10.00 起')
+  expect(values.join(' ')).not.toMatch(/重置流量|¥5\.00/)
   expect(fetchPlanSKUs).toHaveBeenCalledTimes(1) // Only the explicitly opened detail.
 })
 

@@ -15,14 +15,15 @@ import (
 type ProtocolEndpointUsagePeriods struct{ DB *gorm.DB }
 
 func (s ProtocolEndpointUsagePeriods) ResetProtocolEndpointUsage(ctx context.Context, actor, endpointID uint, reason string, now time.Time) (out network.ProtocolEndpointUsageResetRecord, err error) {
-	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		admin, err := providerAdmin(tx, actor)
-		if errors.Is(err, network.ErrProviderPermission) {
-			return network.ErrProtocolEndpointUsagePermission
-		}
-		if err != nil {
-			return err
-		}
+	db := s.DB.WithContext(ctx)
+	admin, err := providerAdmin(db, actor)
+	if errors.Is(err, network.ErrProviderPermission) {
+		return out, network.ErrProtocolEndpointUsagePermission
+	}
+	if err != nil {
+		return out, err
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var endpoint model.ProtocolEndpoint
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&endpoint, endpointID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -30,29 +31,26 @@ func (s ProtocolEndpointUsagePeriods) ResetProtocolEndpointUsage(ctx context.Con
 			}
 			return err
 		}
-		// This consistent read shares the daily aggregate's transaction snapshot.
-		// Projection and pending removal commit atomically, so a reset cannot
-		// record a baseline which silently omits accepted but unprojected usage.
-		var pending model.MeteringUsageProjectionPending
-		check := tx.Where("protocol_endpoint_id = ?", endpointID).Limit(1).Find(&pending)
-		if check.Error != nil {
-			return check.Error
-		}
-		if check.RowsAffected > 0 {
-			return network.ErrProtocolEndpointUsagePending
-		}
 		day := now.UTC().Format("2006-01-02")
 		var totals struct {
-			Total int64
-			Today int64
+			Total   int64
+			Today   int64
+			Pending bool
 		}
+		// Read the pending flag and both aggregates in one snapshot.
 		if err := tx.Model(&model.ProtocolEndpointUsageDaily{}).
-			Select("COALESCE(SUM(used_bytes),0) AS total, COALESCE(SUM(CASE WHEN usage_date = ? THEN used_bytes ELSE 0 END),0) AS today", day).
+			Select(`COALESCE(SUM(used_bytes),0)
+				+ COALESCE((SELECT used_bytes FROM protocol_endpoint_usage_carryover WHERE protocol_endpoint_id = ?),0) AS total,
+				COALESCE(SUM(CASE WHEN usage_date = ? THEN used_bytes ELSE 0 END),0) AS today,
+				EXISTS (SELECT 1 FROM metering_usage_projection_pending WHERE protocol_endpoint_id = ?) AS pending`, endpointID, day, endpointID).
 			Where("protocol_endpoint_id = ?", endpointID).Scan(&totals).Error; err != nil {
 			return err
 		}
+		if totals.Pending {
+			return network.ErrProtocolEndpointUsagePending
+		}
 		var previous model.ProtocolEndpointUsageReset
-		err = tx.Where("protocol_endpoint_id = ?", endpointID).Order("id desc").First(&previous).Error
+		err := tx.Where("protocol_endpoint_id = ?", endpointID).Order("id desc").First(&previous).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}

@@ -3,6 +3,8 @@ package networkstore
 import (
 	"context"
 	"crypto/subtle"
+	"time"
+
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
@@ -10,7 +12,6 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 type ConnectionRevocation struct {
@@ -66,14 +67,18 @@ func (s ConnectionRevocation) WithRevokedPrincipal(ctx context.Context, nodeID u
 			// Credential reconciliation is asynchronous. A revoked projection may
 			// predate a regrant, so current group membership is authoritative. The
 			// group lock serializes a membership commit with the native command.
-			var group model.NodeGroup
-			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&group, sub.NodeGroupID).Error; err != nil {
+			groupIDs, err := CurrentSubscriptionGroupIDs(tx, sub)
+			if err != nil {
+				return err
+			}
+			var groups []model.NodeGroup
+			if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id IN ?", groupIDs).Order("id").Find(&groups).Error; err != nil || len(groups) != len(groupIDs) {
 				return network.ErrConnectionRevocationPending
 			}
 			var granted int64
 			if err := tx.Model(&model.ProtocolEndpoint{}).
 				Joins(CredentialMembershipJoin("node_group_endpoints.protocol_endpoint_id = protocol_endpoints.id")).
-				Where("node_group_endpoints.node_group_id = ? AND protocol_endpoints.id = ? AND protocol_endpoints.node_id = ? AND protocol_endpoints.is_active = ?", sub.NodeGroupID, credential.ProtocolEndpointID, nodeID, true).
+				Where("node_group_endpoints.node_group_id IN ? AND protocol_endpoints.id = ? AND protocol_endpoints.node_id = ? AND protocol_endpoints.is_active = ?", groupIDs, credential.ProtocolEndpointID, nodeID, true).
 				Count(&granted).Error; err != nil {
 				return err
 			}

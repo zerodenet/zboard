@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,7 @@ type subscriptionProjectionSource struct {
 	PlanSlug      string
 	SKUCode       string
 	NodeGroupCode string
+	Groups        []entitlements.SubscriptionProjectionSource
 }
 
 func hasSubscriptionProjectionFilters(values url.Values) bool {
@@ -196,11 +198,47 @@ func setsIntersect(left, right map[string]struct{}) bool {
 	return false
 }
 
+type subscriptionProjectionGroups map[uint][]uint
+
+func (groups subscriptionProjectionGroups) forSubscription(subscription model.Subscription) []uint {
+	if ids, ok := groups[subscription.ID]; ok {
+		return ids
+	}
+	return []uint{subscription.NodeGroupID}
+}
+
+func (source subscriptionProjectionSource) groupIDs(filter subscriptionProjectionFilter) []uint {
+	var ids []uint
+	for _, group := range source.Groups {
+		if matchesSubscriptionFilterValue(filter.NodeGroups, group.NodeGroupCode) {
+			ids = append(ids, group.NodeGroupID)
+		}
+	}
+	return ids
+}
+
 func filterSubscriptionsForProjection(subscriptions []model.Subscription, sources map[uint]subscriptionProjectionSource, filter subscriptionProjectionFilter) []model.Subscription {
 	result := make([]model.Subscription, 0, len(subscriptions))
 	for _, subscription := range subscriptions {
-		if filter.matchesSource(sources[subscription.ID]) {
-			result = append(result, subscription)
+		source := sources[subscription.ID]
+		if len(source.Groups) > 0 {
+			if !matchesSubscriptionFilterValue(filter.Plans, source.PlanSlug) ||
+				!matchesSubscriptionFilterValue(filter.SKUs, source.SKUCode) || len(source.groupIDs(filter)) == 0 {
+				continue
+			}
+		} else if !filter.matchesSource(source) {
+			continue
+		}
+		result = append(result, subscription)
+	}
+	return result
+}
+
+func selectedSubscriptionProjectionGroups(sources map[uint]subscriptionProjectionSource, filter subscriptionProjectionFilter) subscriptionProjectionGroups {
+	result := make(subscriptionProjectionGroups, len(sources))
+	for subscriptionID, source := range sources {
+		if len(source.Groups) > 0 {
+			result[subscriptionID] = source.groupIDs(filter)
 		}
 	}
 	return result
@@ -220,27 +258,38 @@ func (h *handlers) loadSubscriptionProjectionSources(ctx context.Context, subscr
 		return nil, err
 	}
 	for _, row := range rows {
-		result[row.SubscriptionID] = subscriptionProjectionSource{
-			PlanSlug: row.PlanSlug, SKUCode: row.SKUCode, NodeGroupCode: row.NodeGroupCode,
-		}
+		source := result[row.SubscriptionID]
+		source.PlanSlug, source.SKUCode = row.PlanSlug, row.SKUCode
+		source.Groups = append(source.Groups, row)
+		result[row.SubscriptionID] = source
 	}
 	return result, nil
 }
 
-func (h *handlers) buildProjectedSubscriptionManifestNodes(ctx context.Context, subscriptions []model.Subscription, filter subscriptionProjectionFilter, now time.Time) ([]subscriptionManifestNode, error) {
+func (h *handlers) buildProjectedSubscriptionManifestNodes(ctx context.Context, subscriptions []model.Subscription, filter subscriptionProjectionFilter, now time.Time, selectedGroups ...subscriptionProjectionGroups) ([]subscriptionManifestNode, error) {
 	manifestNodes := make([]subscriptionManifestNode, 0)
 	if len(subscriptions) == 0 {
 		return manifestNodes, nil
 	}
+	var groups subscriptionProjectionGroups
+	if len(selectedGroups) > 0 {
+		groups = selectedGroups[0]
+	} else {
+		sources, err := h.loadSubscriptionProjectionSources(ctx, subscriptions)
+		if err != nil {
+			return nil, err
+		}
+		groups = selectedSubscriptionProjectionGroups(sources, filter)
+	}
 	subscriptionIDs := make([]uint, 0, len(subscriptions))
 	nodeGroupIDs := make([]uint, 0, len(subscriptions))
 	subscriptionRank := make(map[uint]int, len(subscriptions))
-	subscriptionGroup := make(map[uint]uint, len(subscriptions))
+	subscriptionGroups := make(map[uint][]uint, len(subscriptions))
 	for index, subscription := range subscriptions {
 		subscriptionIDs = append(subscriptionIDs, subscription.ID)
-		nodeGroupIDs = append(nodeGroupIDs, subscription.NodeGroupID)
+		nodeGroupIDs = append(nodeGroupIDs, groups.forSubscription(subscription)...)
 		subscriptionRank[subscription.ID] = index
-		subscriptionGroup[subscription.ID] = subscription.NodeGroupID
+		subscriptionGroups[subscription.ID] = groups.forSubscription(subscription)
 	}
 
 	projection, err := h.services.SubscriptionProjection.Load(ctx, uniqueUintIDs(subscriptionIDs), uniqueUintIDs(nodeGroupIDs), now)
@@ -308,8 +357,13 @@ func (h *handlers) buildProjectedSubscriptionManifestNodes(ctx context.Context, 
 		if deliveryByID[[2]uint{credential.ID, credential.ProtocolEndpointID}] == "pending" {
 			continue
 		}
-		groupID := subscriptionGroup[credential.SubscriptionID]
-		if _, member := memberships[groupID][credential.ProtocolEndpointID]; !member {
+		member := false
+		for _, groupID := range subscriptionGroups[credential.SubscriptionID] {
+			if _, member = memberships[groupID][credential.ProtocolEndpointID]; member {
+				break
+			}
+		}
+		if !member {
 			continue
 		}
 		if _, seen := seenEndpoints[credential.ProtocolEndpointID]; seen {
@@ -373,7 +427,7 @@ func (h *handlers) buildProjectedSubscriptionManifestNodes(ctx context.Context, 
 		})
 		seenEndpoints[endpoint.ID] = struct{}{}
 	}
-	fronts, err := h.buildAuthorizedNetworkEntries(ctx, subscriptions, filter, now)
+	fronts, err := h.buildAuthorizedNetworkEntries(ctx, subscriptions, filter, now, groups)
 	if err != nil {
 		return nil, err
 	}

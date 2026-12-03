@@ -98,28 +98,36 @@ type subscriptionDeliveryPosition struct {
 	GlobalOrder  int
 }
 
-func (h *handlers) sortSubscriptionManifestNodes(subscriptions []model.Subscription, nodes []subscriptionManifestNode) error {
+func (h *handlers) sortSubscriptionManifestNodes(subscriptions []model.Subscription, nodes []subscriptionManifestNode, selectedGroups ...subscriptionProjectionGroups) error {
 	if len(nodes) < 2 || len(subscriptions) == 0 {
 		return nil
 	}
+	var groups subscriptionProjectionGroups
+	if len(selectedGroups) > 0 {
+		groups = selectedGroups[0]
+	}
 	groupIDs := make([]uint, 0, len(subscriptions))
 	for _, subscription := range subscriptions {
-		groupIDs = append(groupIDs, subscription.NodeGroupID)
+		groupIDs = append(groupIDs, groups.forSubscription(subscription)...)
 	}
 	relations, err := h.services.NetworkInventory.DeliveryRelations(context.Background(), uniqueUintIDs(groupIDs))
 	if err != nil {
 		return err
 	}
-	orderSubscriptionManifestNodes(subscriptions, relations, nodes)
+	orderSubscriptionManifestNodes(subscriptions, relations, nodes, groups)
 	return nil
 }
 
-func orderSubscriptionManifestNodes(subscriptions []model.Subscription, relations []subscriptionDeliveryRelation, nodes []subscriptionManifestNode) {
+func orderSubscriptionManifestNodes(subscriptions []model.Subscription, relations []subscriptionDeliveryRelation, nodes []subscriptionManifestNode, selectedGroups ...subscriptionProjectionGroups) {
+	var groups subscriptionProjectionGroups
+	if len(selectedGroups) > 0 {
+		groups = selectedGroups[0]
+	}
 	subscriptionRank := make(map[uint]int, len(subscriptions))
-	subscriptionGroup := make(map[uint]uint, len(subscriptions))
+	subscriptionGroups := make(map[uint][]uint, len(subscriptions))
 	for index, subscription := range subscriptions {
 		subscriptionRank[subscription.ID] = index
-		subscriptionGroup[subscription.ID] = subscription.NodeGroupID
+		subscriptionGroups[subscription.ID] = groups.forSubscription(subscription)
 	}
 
 	groupRelations := make(map[uint][]subscriptionDeliveryRelation)
@@ -146,6 +154,15 @@ func orderSubscriptionManifestNodes(subscriptions []model.Subscription, relation
 		groupEndpointRank[groupID] = ranks
 	}
 
+	rankInGroups := func(groups []uint, key string) (int, bool) {
+		for _, id := range groups {
+			if rank, ok := groupEndpointRank[id][key]; ok {
+				return rank, true
+			}
+		}
+		return 0, false
+	}
+
 	positionFor := func(node subscriptionManifestNode) subscriptionDeliveryPosition {
 		maxRank := int(^uint(0) >> 1)
 		position := subscriptionDeliveryPosition{GroupRank: len(subscriptions), EndpointRank: maxRank, GlobalOrder: maxRank}
@@ -155,15 +172,14 @@ func orderSubscriptionManifestNodes(subscriptions []model.Subscription, relation
 		if node.SubscriptionID != 0 {
 			if rank, exists := subscriptionRank[node.SubscriptionID]; exists {
 				position.GroupRank = rank
-				groupID := subscriptionGroup[node.SubscriptionID]
-				if endpointRank, exists := groupEndpointRank[groupID][deliveryOrderKey(node.ID, node.NetworkEntryID)]; exists {
+				if endpointRank, exists := rankInGroups(subscriptionGroups[node.SubscriptionID], deliveryOrderKey(node.ID, node.NetworkEntryID)); exists {
 					position.EndpointRank = endpointRank
 				}
 				return position
 			}
 		}
 		for index, subscription := range subscriptions {
-			if endpointRank, exists := groupEndpointRank[subscription.NodeGroupID][deliveryOrderKey(node.ID, node.NetworkEntryID)]; exists {
+			if endpointRank, exists := rankInGroups(groups.forSubscription(subscription), deliveryOrderKey(node.ID, node.NetworkEntryID)); exists {
 				position.GroupRank = index
 				position.EndpointRank = endpointRank
 				return position

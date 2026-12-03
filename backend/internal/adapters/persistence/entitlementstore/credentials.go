@@ -3,6 +3,7 @@ package entitlementstore
 import (
 	"errors"
 	"fmt"
+
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -36,7 +37,11 @@ func EnsureCredentials(tx *gorm.DB, subscription model.Subscription, issuer enti
 		return nil, nil
 	}
 	subscription = current
-	endpoints, err := networkstore.CurrentCredentialEndpoints(tx, subscription.NodeGroupID)
+	groups, err := networkstore.CurrentSubscriptionGroupIDs(tx, subscription)
+	if err != nil {
+		return nil, err
+	}
+	endpoints, err := networkstore.CurrentCredentialEndpoints(tx, groups...)
 	if err != nil {
 		return nil, err
 	}

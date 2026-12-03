@@ -3,10 +3,10 @@ package networkstore
 import (
 	"context"
 	"errors"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"sync"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -112,7 +112,15 @@ func (s Inventory) decorateNodes(ctx context.Context, rows []model.Node, counts 
 		stateByID[r.NodeID] = nodeKernelRecord(r)
 	}
 	countByID := map[uint]int64{}
+	trafficByID := map[uint]model.NodeTrafficUsage{}
 	if counts {
+		var traffic []model.NodeTrafficUsage
+		if err := s.DB.WithContext(ctx).Where("node_id IN ?", ids).Find(&traffic).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range traffic {
+			trafficByID[row.NodeID] = row
+		}
 		type countRow struct {
 			NodeID uint
 			Count  int64
@@ -134,6 +142,10 @@ func (s Inventory) decorateNodes(ctx context.Context, rows []model.Node, counts 
 	}
 	for _, r := range rows {
 		item := network.NodeInventoryItem{Node: nodeAdministrationRecord(r), EnabledProtocolCount: countByID[r.ID]}
+		if traffic, ok := trafficByID[r.ID]; ok && traffic.AssetTag == r.AssetTag {
+			usage := nodeTrafficUsage(traffic)
+			item.TrafficUsage = &usage
+		}
 		if state, ok := stateByID[r.ID]; ok {
 			copy := state
 			item.KernelState = &copy
@@ -200,7 +212,7 @@ func (s Inventory) AuthorizedProtocolEndpoints(ctx context.Context, userID uint,
 	err := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{}).
 		Select("DISTINCT protocol_endpoints.*").
 		Joins(CredentialMembershipJoin("node_group_endpoints.protocol_endpoint_id = protocol_endpoints.id")).
-		Joins("JOIN subscriptions ON subscriptions.node_group_id = node_group_endpoints.node_group_id").
+		Joins("JOIN subscriptions ON "+credentialstore.SubscriptionGroupMatch("subscriptions", "node_group_endpoints.node_group_id")).
 		Joins("JOIN nodes ON nodes.id = protocol_endpoints.node_id").
 		Where("subscriptions.user_id = ? AND subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total", userID, "active", now).
 		Where("protocol_endpoints.is_active = ? AND nodes.is_enabled = ? AND nodes.last_seen_at IS NOT NULL", true, true).
@@ -501,11 +513,11 @@ func (s Inventory) protocolUsage(ctx context.Context, ids []uint, now time.Time)
 	}
 	var credentials []credentialRow
 	type trafficRow struct {
-		ProtocolEndpointID                     uint
-		UsedBytesToday, UsedBytesTotal         int64
-		BaselineTotalBytes, BaselineTodayBytes int64
-		ResetAt                                *time.Time
-		TrafficProjectionPending               bool
+		ProtocolEndpointID             uint
+		UsedBytesToday, UsedBytesTotal int64
+		BaselineTotalBytes             int64
+		ResetAt                        *time.Time
+		TrafficProjectionPending       bool
 	}
 	var traffic []trafficRow
 	day := now.UTC().Format("2006-01-02")
@@ -528,9 +540,10 @@ func (s Inventory) protocolUsage(ctx context.Context, ids []uint, now time.Time)
 		latest := s.DB.WithContext(ctx).Model(&model.ProtocolEndpointUsageReset{}).Select("protocol_endpoint_id, MAX(id) AS id").Where("protocol_endpoint_id IN ?", ids).Group("protocol_endpoint_id")
 		trafficErr = s.DB.WithContext(ctx).Table("(?) AS endpoint", measured).
 			Joins("LEFT JOIN protocol_endpoint_usage_daily AS usage_daily ON usage_daily.protocol_endpoint_id = endpoint.id").
+			Joins("LEFT JOIN protocol_endpoint_usage_carryover AS carryover ON carryover.protocol_endpoint_id = endpoint.id").
 			Joins("LEFT JOIN (?) AS latest ON latest.protocol_endpoint_id = endpoint.id", latest).
 			Joins("LEFT JOIN protocol_endpoint_usage_resets AS reset ON reset.id = latest.id").
-			Select("endpoint.id AS protocol_endpoint_id, COALESCE(SUM(usage_daily.used_bytes),0) AS used_bytes_total, COALESCE(SUM(CASE WHEN usage_daily.usage_date = ? THEN usage_daily.used_bytes ELSE 0 END),0) AS used_bytes_today, MAX(reset.baseline_total_bytes) AS baseline_total_bytes, MAX(reset.baseline_today_bytes) AS baseline_today_bytes, MAX(reset.reset_at) AS reset_at, EXISTS (SELECT 1 FROM metering_usage_projection_pending pending WHERE pending.protocol_endpoint_id = endpoint.id) AS traffic_projection_pending", day).
+			Select("endpoint.id AS protocol_endpoint_id, COALESCE(SUM(usage_daily.used_bytes),0) + COALESCE(MAX(carryover.used_bytes),0) AS used_bytes_total, COALESCE(SUM(CASE WHEN usage_daily.usage_date = ? THEN usage_daily.used_bytes ELSE 0 END),0) AS used_bytes_today, MAX(reset.baseline_total_bytes) AS baseline_total_bytes, MAX(reset.reset_at) AS reset_at, EXISTS (SELECT 1 FROM metering_usage_projection_pending pending WHERE pending.protocol_endpoint_id = endpoint.id) AS traffic_projection_pending", day).
 			Where("endpoint.id IN ?", ids).Group("endpoint.id").Scan(&traffic).Error
 	}()
 	wg.Wait()
@@ -592,13 +605,7 @@ func (s Inventory) protocolUsage(ctx context.Context, ids []uint, now time.Time)
 		if v.UsedBytesTotal < 0 {
 			v.UsedBytesTotal = 0
 		}
-		v.UsedBytesToday = r.UsedBytesToday
-		if r.ResetAt != nil && r.ResetAt.UTC().Format("2006-01-02") == day {
-			v.UsedBytesToday -= r.BaselineTodayBytes
-		}
-		if v.UsedBytesToday < 0 {
-			v.UsedBytesToday = 0
-		}
+		v.UsedBytesToday = max(r.UsedBytesToday, 0)
 		result[r.ProtocolEndpointID] = v
 	}
 	return result, nil
@@ -743,7 +750,7 @@ func (s Inventory) ListNodeGroups(ctx context.Context, input network.NodeGroupIn
 			return page, err
 		}
 		var plans []countRow
-		if err := s.DB.WithContext(ctx).Model(&model.Plan{}).Select("node_group_id, COUNT(*) AS count").Where("node_group_id IN ?", ids).Group("node_group_id").Scan(&plans).Error; err != nil {
+		if err := s.DB.WithContext(ctx).Table("(SELECT node_group_id FROM plans WHERE node_group_id IN ? UNION ALL SELECT node_group_id FROM plan_node_groups WHERE node_group_id IN ?) AS plan_groups", ids, ids).Select("node_group_id, COUNT(*) AS count").Group("node_group_id").Scan(&plans).Error; err != nil {
 			return page, err
 		}
 		byID := map[uint]*model.NodeGroup{}
@@ -776,7 +783,7 @@ func (s Inventory) NodeGroup(ctx context.Context, id uint) (network.NodeGroupRec
 	if err := s.DB.WithContext(ctx).Model(&model.NodeGroupNetworkEntry{}).Where("node_group_id = ?", id).Order("sort_order asc, id asc").Pluck("network_entry_id", &g.NetworkEntryIDs).Error; err != nil {
 		return network.NodeGroupRecord{}, err
 	}
-	if err := s.DB.WithContext(ctx).Model(&model.Plan{}).Where("node_group_id = ?", id).Count(&g.PlanCount).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?"), id, id).Count(&g.PlanCount).Error; err != nil {
 		return network.NodeGroupRecord{}, err
 	}
 	return nodeGroupRecord(g), nil

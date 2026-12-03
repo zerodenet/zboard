@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
@@ -164,7 +165,7 @@ func commitProtocolActive(tx *gorm.DB, action network.BatchResourceAction) error
 	}
 	if !action.Active {
 		var activePlanCount int64
-		if err := tx.Table("node_group_endpoints").Joins("JOIN plans ON plans.node_group_id = node_group_endpoints.node_group_id").Where("node_group_endpoints.protocol_endpoint_id IN ? AND plans.is_active = ?", action.EndpointIDs, true).Count(&activePlanCount).Error; err != nil {
+		if err := tx.Table("node_group_endpoints").Joins("JOIN plans ON "+credentialstore.PlanGroupMatch("plans", "node_group_endpoints.node_group_id")).Where("node_group_endpoints.protocol_endpoint_id IN ? AND plans.is_active = ?", action.EndpointIDs, true).Count(&activePlanCount).Error; err != nil {
 			return err
 		}
 		if activePlanCount > 0 {

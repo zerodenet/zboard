@@ -43,11 +43,12 @@ func assertObservationHTTPReads(t *testing.T, h *handlers) {
 		t.Fatal(err)
 	}
 	type item struct {
-		ID          uint                        `json:"id"`
-		ActiveFlows uint64                      `json:"active_flows"`
-		BytesUp     uint64                      `json:"bytes_up"`
-		BytesDown   uint64                      `json:"bytes_down"`
-		Observation *networkcap.CounterEvidence `json:"observation"`
+		ID           uint                         `json:"id"`
+		ActiveFlows  uint64                       `json:"active_flows"`
+		BytesUp      uint64                       `json:"bytes_up"`
+		BytesDown    uint64                       `json:"bytes_down"`
+		Observation  *networkcap.CounterEvidence  `json:"observation"`
+		TrafficUsage *networkcap.NodeTrafficUsage `json:"traffic_usage"`
 	}
 	read := func(kind string, expected int) item {
 		t.Helper()
@@ -110,6 +111,31 @@ func assertObservationHTTPReads(t *testing.T, h *handlers) {
 		}
 		return out
 	}
+	reset := func(expected int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		path := fmt.Sprintf("/api/v1/nodes/%d/traffic/reset", node.ID)
+		h.ResetNodeTrafficHandler(w, announcementRequest(http.MethodPost, path, token, ""))
+		if w.Code != expected {
+			t.Fatalf("reset HTTP=%d expected=%d body=%s", w.Code, expected, w.Body.String())
+		}
+		if expected == http.StatusOK {
+			var result struct {
+				Data networkcap.NodeTrafficUsage `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Data.UsedBytes != 0 || result.Data.ResetAt == nil {
+				t.Fatalf("reset response=%s err=%v", w.Body.String(), err)
+			}
+		}
+	}
+	assertTraffic := func(kind string, used uint64, reset bool) {
+		t.Helper()
+		usage := read(kind, http.StatusOK).TrafficUsage
+		if usage == nil || usage.UsedBytes != used || (usage.ResetAt != nil) != reset {
+			t.Fatalf("%s traffic=%+v, want used=%d reset=%t", kind, usage, used, reset)
+		}
+	}
+	reset(http.StatusBadRequest)
 	occurred := time.Unix(1700000000, 123456789).UTC()
 	received := occurred.Add(time.Second + 33*time.Nanosecond)
 	event := zeroevent.Envelope{ID: "http-stats", NodeID: uint64(node.ID), AssetTag: node.AssetTag, Type: "stats.sampled", SourceID: "http-source", CoreInstanceID: "runtime", Sequence: 99, OccurredAt: occurred, ReceivedAt: received, Payload: []byte(`{"active_sessions":3,"bytes_up":100,"bytes_down":200}`)}
@@ -152,9 +178,39 @@ func assertObservationHTTPReads(t *testing.T, h *handlers) {
 	if out.ActiveFlows != 9 || out.BytesUp != 100 || out.BytesDown != 200 || out.Observation.Known || out.Observation.Source != "heartbeat" || out.Observation.StatsReference != ref {
 		t.Fatal("heartbeat response borrowed or erased buffered evidence", out)
 	}
+	assertTraffic("page", 300, false)
+	assertTraffic("detail", 300, false)
+	reset(http.StatusOK)
+	assertTraffic("page", 0, true)
+	assertTraffic("detail", 0, true)
+	apply := func(core string, seq uint64, elapsed time.Duration, up, down uint64) {
+		t.Helper()
+		sample := event
+		sample.ID = fmt.Sprintf("sample-%s-%d", core, seq)
+		sample.CoreInstanceID, sample.Sequence = core, seq
+		sample.OccurredAt, sample.ReceivedAt = occurred.Add(elapsed), received.Add(elapsed)
+		sample.Payload = []byte(fmt.Sprintf(`{"active_sessions":3,"bytes_up":%d,"bytes_down":%d}`, up, down))
+		if err := h.projectZeroNodeEvents(t.Context(), []zeroevent.Envelope{sample}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.services.NodeObservations.Drain(t.Context(), 32, 8*1024*1024); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("runtime", 100, time.Second, 130, 215)
+	assertTraffic("page", 45, true)
+	apply("new-runtime", 1, 2*time.Second, 20, 5)
+	assertTraffic("detail", 70, true)
+	apply("runtime", 100, time.Second, 130, 215)
+	assertTraffic("page", 70, true)
+	var audits int64
+	if err := h.db.Model(&model.AuditLog{}).Where("action = ? AND target = ?", "node.traffic_reset", fmt.Sprintf("node:%d", node.ID)).Count(&audits).Error; err != nil || audits != 1 {
+		t.Fatalf("reset audits=%d err=%v", audits, err)
+	}
 	if err := h.db.Model(&actor).Update("is_admin", false).Error; err != nil {
 		t.Fatal(err)
 	}
+	reset(http.StatusForbidden)
 	for _, kind := range []string{"detail", "page", "legacy"} {
 		read(kind, http.StatusForbidden)
 	}

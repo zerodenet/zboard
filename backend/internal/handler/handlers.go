@@ -725,24 +725,25 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type nodeListItem struct {
-	ID                   uint                       `json:"id"`
-	Name                 string                     `json:"name"`
-	Region               string                     `json:"region"`
-	Address              string                     `json:"address"`
-	Status               int16                      `json:"status"`
-	LifecycleStatus      string                     `json:"lifecycle_status"`
-	ArchivedAt           *time.Time                 `json:"archived_at,omitempty"`
-	IsEnabled            bool                       `json:"is_enabled"`
-	ConnectorLastSeenAt  *time.Time                 `json:"connector_last_seen_at,omitempty"`
-	ConnectorOnline      bool                       `json:"connector_online"`
-	SSHConfigured        bool                       `json:"ssh_configured"`
-	SSHJumpNodeID        *uint                      `json:"ssh_jump_node_id,omitempty"`
-	SSHVerifiedAt        *time.Time                 `json:"ssh_verified_at,omitempty"`
-	KernelState          *model.NodeKernelState     `json:"kernel_state,omitempty"`
-	Observation          networkcap.CounterEvidence `json:"observation"`
-	EnabledProtocolCount int64                      `json:"enabled_protocol_count"`
-	CreatedAt            time.Time                  `json:"created_at"`
-	UpdatedAt            time.Time                  `json:"updated_at"`
+	ID                   uint                         `json:"id"`
+	Name                 string                       `json:"name"`
+	Region               string                       `json:"region"`
+	Address              string                       `json:"address"`
+	Status               int16                        `json:"status"`
+	LifecycleStatus      string                       `json:"lifecycle_status"`
+	ArchivedAt           *time.Time                   `json:"archived_at,omitempty"`
+	IsEnabled            bool                         `json:"is_enabled"`
+	ConnectorLastSeenAt  *time.Time                   `json:"connector_last_seen_at,omitempty"`
+	ConnectorOnline      bool                         `json:"connector_online"`
+	SSHConfigured        bool                         `json:"ssh_configured"`
+	SSHJumpNodeID        *uint                        `json:"ssh_jump_node_id,omitempty"`
+	SSHVerifiedAt        *time.Time                   `json:"ssh_verified_at,omitempty"`
+	KernelState          *model.NodeKernelState       `json:"kernel_state,omitempty"`
+	Observation          networkcap.CounterEvidence   `json:"observation"`
+	EnabledProtocolCount int64                        `json:"enabled_protocol_count"`
+	TrafficUsage         *networkcap.NodeTrafficUsage `json:"traffic_usage"`
+	CreatedAt            time.Time                    `json:"created_at"`
+	UpdatedAt            time.Time                    `json:"updated_at"`
 }
 
 type nodeDetailItem struct {
@@ -872,7 +873,9 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]nodeListItem, 0, len(page.Items))
 	for _, item := range page.Items {
-		items = append(items, newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff))
+		row := newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff)
+		row.TrafficUsage = item.TrafficUsage
+		items = append(items, row)
 	}
 	OK(w, pagedData(items, page.Total, offset, limit))
 }
@@ -895,7 +898,9 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 		ServerError(w, err)
 		return
 	}
-	OK(w, newNodeDetailItem(nodeInventoryModel(item), item.EnabledProtocolCount, time.Now().UTC().Add(-nodeOnlineWindow)))
+	detail := newNodeDetailItem(nodeInventoryModel(item), item.EnabledProtocolCount, time.Now().UTC().Add(-nodeOnlineWindow))
+	detail.TrafficUsage = item.TrafficUsage
+	OK(w, detail)
 }
 
 func nodeInventoryModel(item networkcap.NodeInventoryItem) model.Node {

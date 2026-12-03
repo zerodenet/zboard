@@ -609,6 +609,14 @@ type ProtocolEndpointUsageDaily struct {
 
 func (ProtocolEndpointUsageDaily) TableName() string { return "protocol_endpoint_usage_daily" }
 
+// ProtocolEndpointUsageCarryover preserves projected usage after its daily rows expire.
+type ProtocolEndpointUsageCarryover struct {
+	ProtocolEndpointID uint  `gorm:"primaryKey;autoIncrement:false"`
+	UsedBytes          int64 `gorm:"not null;default:0"`
+}
+
+func (ProtocolEndpointUsageCarryover) TableName() string { return "protocol_endpoint_usage_carryover" }
+
 // ProtocolEndpointUsageReset starts a new admin-facing measurement period.
 // Daily usage and TrafficRecord remain intact for accounting and history.
 type ProtocolEndpointUsageReset struct {

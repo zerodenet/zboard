@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
@@ -428,7 +429,7 @@ func validateNetworkEntryGroupAvailability(tx *gorm.DB, group model.NodeGroup) e
 		return &network.NetworkEntryMutationValidation{Message: fmt.Sprintf("节点组“%s”已启用，必须至少保留一个可用协议服务", group.Name)}
 	}
 	var activePlans int64
-	if err := tx.Model(&model.Plan{}).Where("node_group_id = ? AND is_active = ?", group.ID, true).Count(&activePlans).Error; err != nil {
+	if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", group.ID, group.ID, true).Count(&activePlans).Error; err != nil {
 		return err
 	}
 	if activePlans > 0 {
@@ -447,7 +448,7 @@ func persistNetworkEntryReconcileTask(tx *gorm.DB, admin model.User, group model
 		EndpointID uint
 	}
 	var activeSubscriptions int64
-	if err := tx.Model(&model.Subscription{}).Where("node_group_id = ? AND status = ? AND end_at > ? AND flow_used < flow_total", group.ID, "active", now).Count(&activeSubscriptions).Error; err != nil {
+	if err := tx.Model(&model.Subscription{}).Where(credentialstore.SubscriptionGroupMatch("subscriptions", "?")+" AND status = ? AND end_at > ? AND flow_used < flow_total", group.ID, group.ID, "active", now).Count(&activeSubscriptions).Error; err != nil {
 		return 0, err
 	}
 	if activeSubscriptions > 0 && endpointID != 0 {

@@ -356,14 +356,15 @@ it('queues a direct protocol toggle and persists a forward toggle with its revis
 
 it('shows current load without treating retained publication records as protocol status', async () => {
   vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [
-    { id: 3, service_kind: 'listener', name: '直连', node_id: 1, protocol: 'vless', address: 'direct.example', port: 443, is_active: true, kernel_supported: true, publication: { status: 'queued' }, usage: { active_users: 4, active_flows: 26, used_bytes_today: 2048 } },
-    { id: 4, service_kind: 'forward', name: '前置', node_id: 1, protocol: 'vless', address: 'entry.example', port: 1443, is_active: true, forward: { id: 4, deployment_mode: 'managed' }, usage: { active_users: 4, active_flows: 26, used_bytes_today: 2048 } },
+    { id: 3, service_kind: 'listener', name: '直连', node_id: 1, protocol: 'vless', address: 'direct.example', port: 443, is_active: true, kernel_supported: true, publication: { status: 'queued' }, usage: { active_users: 4, active_flows: 26, used_bytes_today: 2048, used_bytes_total: 8192 } },
+    { id: 4, service_kind: 'forward', name: '前置', node_id: 1, protocol: 'vless', address: 'entry.example', port: 1443, is_active: true, forward: { id: 4, deployment_mode: 'managed' }, usage: { active_users: 4, active_flows: 26, used_bytes_today: 2048, used_bytes_total: 8192 } },
   ], total: 2 } as any)
   const wrapper = await render()
   expect(wrapper.findAll('.protocol-load').map(item => [
     item.findAll('strong span').map(value => value.text()),
-    item.find('.protocol-load-traffic').text(),
-  ])).toEqual([[['4', '26'], '2 KB'], [['4', '26'], '2 KB']])
+    item.findAll('.protocol-load-traffic').map(value => value.text()),
+  ])).toEqual([[['4', '26'], ['今日 2 KB', '累计 8 KB']], [['4', '26'], ['今日 2 KB', '落地累计 8 KB']]])
+  expect(wrapper.findAll('button').filter(button => button.text() === '重置流量')).toHaveLength(1)
   expect(wrapper.findAll('.protocol-load')[1].attributes('title')).toContain('父协议汇总')
   expect(wrapper.text()).not.toContain('等待节点发布')
   expect(wrapper.text()).not.toContain('等待首次发布')
@@ -393,6 +394,24 @@ it('allows editing Shadowsocks ports and resets only the selected service measur
   await flushPromises()
   await click(wrapper, '确认重置')
   expect(resetProtocolEndpointUsage).toHaveBeenCalledWith(8, '更换端口')
+  wrapper.unmount()
+})
+
+it('resets a protocol from its row and refreshes the cumulative counter', async () => {
+  const endpoint = { id: 12, service_kind: 'listener', node_id: 1, name: '直接协议', protocol: 'shadowsocks', address: 'edge.example.test', port: 443, is_active: true, kernel_supported: true, usage: { used_bytes_today: 1024, used_bytes_total: 4096 } }
+  vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [endpoint], total: 1 } as any)
+  const wrapper = await render()
+  await click(wrapper, '重置流量')
+  ;(wrapper.vm as any).usageResetReason = '新一轮统计'
+  await flushPromises()
+  vi.mocked(fetchProtocolEndpoint).mockClear()
+  vi.mocked(resetProtocolEndpointUsage).mockResolvedValueOnce({ id: 2, protocol_endpoint_id: 12, actor_user_id: 1, reset_at: '2026-09-30T00:00:00Z', period_used_bytes: 4096, reason: '新一轮统计' })
+  vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [{ ...endpoint, usage: { used_bytes_today: 1024, used_bytes_total: 0 } }], total: 1 } as any)
+  await click(wrapper, '确认重置')
+  expect(resetProtocolEndpointUsage).toHaveBeenCalledWith(12, '新一轮统计')
+  expect(fetchProtocolEndpoint).not.toHaveBeenCalled()
+  expect(wrapper.find('.protocol-load').text()).toContain('累计 0 B')
+  expect(wrapper.find('.protocol-load').text()).toContain('今日 1 KB')
   wrapper.unmount()
 })
 

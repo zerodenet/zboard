@@ -1,9 +1,13 @@
 package meteringstore
 
 import (
-	"gorm.io/gorm"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/zerodenet/zboard/backend/internal/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Delete only indexed, expired chart keys, with a strict row/transaction bound.
@@ -50,8 +54,32 @@ func retireChartHistory(tx *gorm.DB, now time.Time, limit int) error {
 		if _, err := time.Parse(time.DateOnly, key); err != nil {
 			return err
 		}
-		if err := tx.Table("protocol_endpoint_usage_daily").Where("protocol_endpoint_id=? AND usage_date=?", d.ProtocolEndpointID, key).Delete(nil).Error; err != nil {
+		// Move usage and delete its daily row in the same transaction. Take a
+		// current read so any committed deltas since the scan are included.
+		row := tx.Where("protocol_endpoint_id=? AND usage_date=?", d.ProtocolEndpointID, key).Session(&gorm.Session{})
+		var daily model.ProtocolEndpointUsageDaily
+		err := row.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&daily).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
 			return err
+		}
+		deleted := row.Delete(&model.ProtocolEndpointUsageDaily{})
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected != 1 {
+			return errors.New("expired protocol usage claim changed")
+		}
+		if daily.UsedBytes != 0 {
+			carryover := model.ProtocolEndpointUsageCarryover{ProtocolEndpointID: d.ProtocolEndpointID, UsedBytes: daily.UsedBytes}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "protocol_endpoint_id"}},
+				DoUpdates: clause.Assignments(map[string]any{"used_bytes": gorm.Expr("used_bytes + ?", daily.UsedBytes)}),
+			}).Create(&carryover).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil

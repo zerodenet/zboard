@@ -3,6 +3,7 @@ package commerce
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -75,11 +76,18 @@ func ApplyPlanUpdate(current Plan, req PlanUpdateRequest) (Plan, []string, error
 		candidate.SortOrder = *req.SortOrder
 		fields = append(fields, "sort_order")
 	}
-	if req.NodeGroupID != nil {
-		if *req.NodeGroupID == 0 {
-			return Plan{}, nil, validationError("商品信息校验失败。", map[string]string{"node_group_id": "请选择节点组。"})
+	if req.NodeGroupID != nil || req.NodeGroupIDs != nil {
+		var legacyID uint
+		if req.NodeGroupID != nil {
+			legacyID = *req.NodeGroupID
 		}
-		candidate.NodeGroupID = *req.NodeGroupID
+		groupIDs, field, message := planGroupSelection(req.NodeGroupIDs, legacyID)
+		if message != "" {
+			return Plan{}, nil, validationError("商品信息校验失败。", map[string]string{field: message})
+		}
+		if req.NodeGroupIDs != nil || groupIDs[0] != current.NodeGroupID {
+			candidate.NodeGroupID, candidate.NodeGroupIDs = groupIDs[0], groupIDs
+		}
 		fields = append(fields, "node_group_id")
 	}
 	if req.TrafficBytes != nil {
@@ -156,16 +164,52 @@ func SynchronizedPlanQuota(cycleStartUsed, flowUsed, flowTotal, quota int64) (in
 	return cycleStartUsed + quota, nil
 }
 func ValidatePlanGroup(candidate Plan, request PlanUpdateRequest, exists, enabled, hasEndpoint bool) error {
-	if request.NodeGroupID != nil && !exists {
-		return validationError("商品信息校验失败。", map[string]string{"node_group_id": "所选节点组不存在。"})
+	field := "node_group_id"
+	if request.NodeGroupIDs != nil {
+		field = "node_group_ids"
 	}
-	if candidate.IsActive && (request.IsActive != nil || request.NodeGroupID != nil) {
+	groupsChanged := request.NodeGroupID != nil || request.NodeGroupIDs != nil
+	if groupsChanged && !exists {
+		return validationError("商品信息校验失败。", map[string]string{field: "所选节点组不存在。"})
+	}
+	if candidate.IsActive && (request.IsActive != nil || groupsChanged) {
 		if !exists || !enabled {
-			return validationError("商品信息校验失败。", map[string]string{"node_group_id": "已发布商品必须选择已启用的节点组。"})
+			return validationError("商品信息校验失败。", map[string]string{field: "已发布商品必须选择已启用的节点组。"})
 		}
 		if !hasEndpoint {
-			return validationError("商品信息校验失败。", map[string]string{"node_group_id": "已发布商品的节点组至少需要一个已启用协议端点。"})
+			return validationError("商品信息校验失败。", map[string]string{field: "已发布商品的节点组至少需要一个已启用协议端点。"})
 		}
 	}
 	return nil
+}
+
+func planGroupSelection(multiple *[]uint, legacy uint) ([]uint, string, string) {
+	if multiple == nil {
+		if legacy == 0 {
+			return nil, "node_group_id", "请选择节点组。"
+		}
+		return []uint{legacy}, "", ""
+	}
+	if len(*multiple) > 100 {
+		return nil, "node_group_ids", "最多选择 100 个节点组。"
+	}
+	if len(*multiple) == 0 {
+		return nil, "node_group_ids", "请至少选择一个节点组。"
+	}
+	seen := make(map[uint]bool, len(*multiple))
+	ids := make([]uint, 0, len(*multiple))
+	for _, id := range *multiple {
+		if id == 0 {
+			return nil, "node_group_ids", "请选择有效的节点组。"
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if legacy != 0 && legacy != ids[0] {
+		return nil, "node_group_ids", "节点组参数不一致。"
+	}
+	slices.Sort(ids[1:])
+	return ids, "", ""
 }

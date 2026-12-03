@@ -1,4 +1,5 @@
 [
+  {"id": "admin:/admin/proxy-pools", "parent_id": "infrastructure.resources", "surface": "admin", "label": "共享代理", "icon": "nodes", "path": "/admin/proxy-pools", "position": 15, "hidden": false, "owner": "core", "plugin_id": "", "page_id": "", "condition": ""},
   {"id": "admin:/admin/proxy-pools", "parent_id": "infrastructure.resources", "surface": "admin", "label": "共享代理池", "icon": "nodes", "path": "/admin/proxy-pools", "position": 15, "hidden": false, "owner": "core", "plugin_id": "", "page_id": "", "condition": ""},
   {"id": "customers", "parent_id": "", "surface": "admin", "label": "用户与订阅", "icon": "users", "path": "", "position": 10, "hidden": false, "owner": "core", "plugin_id": "", "page_id": "", "condition": ""},
   {"id": "admin:/admin/subscriptions", "parent_id": "customers.service", "surface": "admin", "label": "订阅管理", "icon": "users", "path": "/admin/subscriptions", "position": 10, "hidden": false, "owner": "core", "plugin_id": "", "page_id": "", "condition": ""},

@@ -2,13 +2,14 @@ package entitlementstore
 
 import (
 	"errors"
+	"strconv"
+	"time"
+
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"strconv"
-	"time"
 )
 
 func Fulfill(tx *gorm.DB, order entitlements.GrantRequest, policy entitlements.GrantPolicy, issuer entitlements.CredentialIssuer, now time.Time) (model.Subscription, error) {
@@ -33,18 +34,22 @@ func FulfillWithPrevious(tx *gorm.DB, order entitlements.GrantRequest, policy en
 	// The grant policy is the current locked plan's actual access group. Acquire
 	// its current endpoint identities before expiry/recovery/replacement can lock
 	// old credentials; endpoint placement edits take the same endpoint-first order.
-	targetGroupID := policy.NodeGroupID
+	target := model.Subscription{PlanID: order.PlanID, NodeGroupID: policy.NodeGroupID}
 	if order.TargetSubscriptionID != nil {
 		var identity model.Subscription
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "node_group_id").Where("user_id = ?", order.UserID).First(&identity, *order.TargetSubscriptionID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "plan_id", "node_group_id").Where("user_id = ?", order.UserID).First(&identity, *order.TargetSubscriptionID).Error; err != nil {
 			return model.Subscription{}, nil, err
 		}
 		// Extra quota and early reset do not replace the subscription's scope.
 		if order.OrderType == "traffic_pack" || order.OrderType == "traffic_reset" {
-			targetGroupID = identity.NodeGroupID
+			target = identity
 		}
 	}
-	if _, err := networkstore.LockCurrentCredentialEndpointRoutes(tx, targetGroupID); err != nil {
+	groupIDs, err := networkstore.CurrentSubscriptionGroupIDs(tx, target)
+	if err != nil {
+		return model.Subscription{}, nil, err
+	}
+	if _, err := networkstore.LockCurrentCredentialEndpointRoutes(tx, groupIDs...); err != nil {
 		return model.Subscription{}, nil, err
 	}
 	if err := ExpireInTransaction(tx, order.UserID, now); err != nil {
@@ -53,7 +58,6 @@ func FulfillWithPrevious(tx *gorm.DB, order entitlements.GrantRequest, policy en
 
 	var sub model.Subscription
 	var previous *model.Subscription
-	var err error
 	if order.OrderType == "new" && order.TargetSubscriptionID == nil {
 		// A purchase grants its own subscription; only renewal/legacy orders
 		// may resolve an existing same-SKU subscription implicitly.

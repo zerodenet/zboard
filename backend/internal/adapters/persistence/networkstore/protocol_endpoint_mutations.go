@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -422,7 +422,7 @@ func validateProtocolEndpointDeactivation(tx *gorm.DB, endpointID uint, removed 
 			continue
 		}
 		var activePlans int64
-		if err := tx.Model(&model.Plan{}).Where("node_group_id = ? AND is_active = ?", membership.NodeGroupID, true).Count(&activePlans).Error; err != nil {
+		if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", membership.NodeGroupID, membership.NodeGroupID, true).Count(&activePlans).Error; err != nil {
 			return err
 		}
 		if membership.IsEnabled || activePlans > 0 {

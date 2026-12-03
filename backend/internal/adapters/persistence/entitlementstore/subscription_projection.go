@@ -2,9 +2,9 @@ package entitlementstore
 
 import (
 	"context"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -15,10 +15,12 @@ type SubscriptionProjection struct{ DB *gorm.DB }
 func (s SubscriptionProjection) ProjectionSources(ctx context.Context, ids []uint) ([]entitlements.SubscriptionProjectionSource, error) {
 	var rows []entitlements.SubscriptionProjectionSource
 	err := s.DB.WithContext(ctx).Table("subscriptions").
-		Select("subscriptions.id AS subscription_id, plans.slug AS plan_slug, plan_skus.code AS sku_code, node_groups.code AS node_group_code").
+		Select("subscriptions.id AS subscription_id, plans.slug AS plan_slug, plan_skus.code AS sku_code, access_group.node_group_id, node_groups.code AS node_group_code").
 		Joins("JOIN plans ON plans.id = subscriptions.plan_id").
 		Joins("JOIN plan_skus ON plan_skus.id = subscriptions.plan_sku_id").
-		Joins("JOIN node_groups ON node_groups.id = subscriptions.node_group_id").
+		Joins("JOIN (SELECT id AS subscription_id, node_group_id FROM subscriptions WHERE id IN ? UNION ALL SELECT s.id, extra.node_group_id FROM subscriptions s JOIN plans p ON p.id = s.plan_id AND p.node_group_id = s.node_group_id JOIN plan_node_groups extra ON extra.plan_id = p.id WHERE s.id IN ?) AS access_group ON access_group.subscription_id = subscriptions.id", ids, ids).
+		Joins("JOIN node_groups ON node_groups.id = access_group.node_group_id").
+		Order("CASE WHEN access_group.node_group_id = subscriptions.node_group_id THEN 0 ELSE 1 END, access_group.node_group_id").
 		Where("subscriptions.id IN ?", ids).Scan(&rows).Error
 	return rows, err
 }

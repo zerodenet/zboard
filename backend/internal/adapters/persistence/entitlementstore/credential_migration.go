@@ -90,7 +90,11 @@ func (s CredentialMigration) Prepare(ctx context.Context, actor, subscription ui
 		if sub.Status != "active" || !sub.EndAt.After(time.Now().UTC()) || sub.FlowUsed >= sub.FlowTotal {
 			return entitlements.ErrSubscriptionMutationInvalid
 		}
-		endpoints, e := networkstore.CurrentCredentialEndpoints(tx, sub.NodeGroupID)
+		groups, e := networkstore.CurrentSubscriptionGroupIDs(tx, sub)
+		if e != nil {
+			return e
+		}
+		endpoints, e := networkstore.CurrentCredentialEndpoints(tx, groups...)
 		if e != nil {
 			return e
 		}

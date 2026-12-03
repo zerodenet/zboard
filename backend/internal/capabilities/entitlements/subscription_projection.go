@@ -10,6 +10,7 @@ import (
 // values; only the delivery adapter may decrypt them.
 type SubscriptionProjectionSource struct {
 	SubscriptionID uint
+	NodeGroupID    uint
 	PlanSlug       string
 	SKUCode        string
 	NodeGroupCode  string

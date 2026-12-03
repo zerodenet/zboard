@@ -37,7 +37,7 @@ func verifyExternalForwardClosure(t *testing.T, f trafficReadFixture, a model.No
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	f.h.NetworkEntriesHandler(w, announcementRequest(http.MethodPost, "/api/v1/admin/network-entries", f.admin, fmt.Sprintf(`{"deployment_mode":"external","name":"External","parent_protocol_id":%d,"address":"front.example.test","port":8443,"public_port":8443,"enabled":true}`, b.ID)))
+	f.h.NetworkEntriesHandler(w, announcementRequest(http.MethodPost, "/api/v1/admin/network-entries", f.admin, fmt.Sprintf(`{"deployment_mode":"external","name":"External","listen_address":"stale-managed-draft","parent_protocol_id":%d,"address":"front.example.test","port":8443,"public_port":8443,"enabled":true}`, b.ID)))
 	if w.Code != 200 {
 		t.Fatalf("external save: %d %s", w.Code, w.Body.String())
 	}

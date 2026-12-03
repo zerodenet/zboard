@@ -35,7 +35,7 @@
         </WorkbenchFilterBar>
       </template>
 
-      <TableSkeleton v-if="loading && !plans.length" label="正在加载套餐" :columns="8" />
+      <TableSkeleton v-if="loading && !plans.length" label="正在加载套餐" :columns="7" />
       <DataTable
         v-else-if="plans.length"
         caption="套餐列表"
@@ -49,8 +49,7 @@
             <th>状态</th>
             <th class="numeric-column">流量配额</th>
             <th data-column-priority="2">节点组</th>
-            <th>购买用途</th>
-            <th>销售价格</th>
+            <th>新购价</th>
             <th data-column-priority="2">更新时间</th>
             <th class="table-action-column"><span class="sr-only">操作</span></th>
           </tr>
@@ -69,9 +68,8 @@
               </StatusBadge>
             </td>
             <td class="numeric-column">{{ formatBytes(plan.traffic_bytes) }}</td>
-            <td data-column-priority="2"><TableText :value="plan.node_group?.name || `节点组 #${plan.node_group_id}`" /></td>
-            <td><TableText :value="planSalesUses(plan)" /><small class="field-hint">{{ plan.active_sku_count }} / {{ plan.sku_count }} 个可售规格</small></td>
-            <td><TableText :value="planSalesPrices(plan)" /></td>
+            <td data-column-priority="2"><TableText :value="planGroups(plan).map(group => group.name).join('、')" /></td>
+            <td><TableText :value="planPurchasePrices(plan)" /></td>
             <td data-column-priority="2"><TimeBadge :value="plan.updated_at" /></td>
             <td class="table-action-column">
               <UiButton
@@ -164,7 +162,7 @@
         <dl class="detail-kv">
           <div><dt>套餐状态</dt><dd><StatusBadge :tone="detailPlan.is_active ? 'success' : 'neutral'">{{ detailPlan.is_active ? '已发布' : '草稿' }}</StatusBadge></dd></div>
           <div><dt>套餐 Slug</dt><dd class="mono">{{ detailPlan.slug }}</dd></div>
-          <div><dt>权限组</dt><dd><RouterLink v-if="app.isAdmin" :to="withAdminReturnTo('/admin/node-groups', route.fullPath, { group: String(detailPlan.node_group_id) })">{{ detailPlan.node_group?.name || `#${detailPlan.node_group_id}` }} · 管理线路权限</RouterLink><span v-else>{{ detailPlan.node_group?.name || `#${detailPlan.node_group_id}` }}</span></dd></div>
+          <div><dt>权限组</dt><dd><template v-for="(group, index) in planGroups(detailPlan)" :key="group.id"><span v-if="index">、</span><RouterLink v-if="app.isAdmin" :to="withAdminReturnTo('/admin/node-groups', route.fullPath, { group: String(group.id) })">{{ group.name }}</RouterLink><span v-else>{{ group.name }}</span></template></dd></div>
           <div><dt>SKU 总数 / 可售</dt><dd>{{ detailPlan.sku_count }} / {{ detailPlan.active_sku_count }}</dd></div>
           <div><dt>流量配额</dt><dd>{{ formatBytes(detailPlan.traffic_bytes) }}</dd></div>
           <div><dt>速率限制</dt><dd>{{ detailPlan.speed_limit_mbps }} Mbps{{ detailPlan.speed_limit_mbps === 0 ? '（不限速）' : '' }}</dd></div>
@@ -330,7 +328,7 @@
             <FormField v-slot="{ controlAttrs }" label="流量配额" name="create-plan-traffic" hint="统一以 GiB 输入并换算为字节保存。" :error="createErrors.fields.traffic_bytes" required><ByteSizeInput v-model="form.traffic_bytes" v-bind="controlAttrs" :min-bytes="1024 ** 3" /></FormField>
   <FormField v-slot="{ controlAttrs }" label="设备数" name="create-plan-device-limit" :error="createErrors.fields.device_limit" required><UiNumberInput v-model="form.device_limit" v-bind="controlAttrs" :min="1" inputmode="numeric" /></FormField>
   <FormField v-slot="{ controlAttrs }" label="速率限制" name="create-plan-speed-limit" hint="0 表示不限速。" :error="createErrors.fields.speed_limit_mbps"><UiNumberInput v-model="form.speed_limit_mbps" v-bind="controlAttrs" :min="0" suffix=" Mbps" /></FormField>
-            <FormField v-slot="{ controlAttrs }" label="节点组" name="create-plan-node-group" hint="按名称、代码或说明远程搜索，不预载全部节点组。" :error="createErrors.fields.node_group_id" required><NodeGroupLookup v-model="form.node_group_id" v-bind="controlAttrs" /></FormField>
+            <FormField v-slot="{ controlAttrs }" label="节点组" name="create-plan-node-group" hint="订阅可使用所选组的线路。" :error="createErrors.fields.node_group_ids" required><PlanNodeGroupsLookup v-model="form.node_group_ids" v-bind="controlAttrs" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="流量重置" name="create-plan-reset-policy" hint="永久套餐交付时始终不重置；此策略用于其他定期 SKU。" :error="createErrors.fields.reset_policy"><UiSelect v-model.number="form.reset_policy" v-bind="controlAttrs" :options="resetPolicyOptions" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="消耗计算" name="create-plan-traffic-mode" :error="createErrors.fields.traffic_calc_mode"><UiSelect v-model.number="form.traffic_calc_mode" v-bind="controlAttrs" :options="trafficCalcOptions" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="发布状态" name="create-plan-is_active"><label class="check-field"><UiCheckbox v-model="form.is_active" v-bind="controlAttrs" /><span>创建后立即发布套餐</span></label></FormField>
@@ -377,7 +375,7 @@
             保存节点组变更后，本套餐所有未结束订阅的接入范围自动同步，无需勾选流量配额同步。两组共有且已确认交付的接入点继续保留；新增接入点需等待配置交付核验后才能使用，移出范围的接入点将撤权。
           </PageAlert>
           <div class="form-grid form-grid-3">
-            <FormField v-slot="{ controlAttrs }" label="节点组" name="edit-plan-node-group" hint="按需检索，不预载全部节点组。" :error="planErrors.fields.node_group_id" required><NodeGroupLookup v-model="planDraft.node_group_id" v-bind="controlAttrs" /></FormField>
+            <FormField v-slot="{ controlAttrs }" label="节点组" name="edit-plan-node-group" hint="订阅可使用所选组的线路。" :error="planErrors.fields.node_group_ids" required><PlanNodeGroupsLookup v-model="planDraft.node_group_ids" :groups="detailPlan ? planGroups(detailPlan) : undefined" v-bind="controlAttrs" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="流量配额" name="edit-plan-traffic" :error="planErrors.fields.traffic_bytes" required><ByteSizeInput v-model="planDraft.traffic_bytes" v-bind="controlAttrs" :min-bytes="1" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="历史订阅额度" name="edit-plan-sync-traffic-quota" hint="此选项只控制流量配额，不影响更换节点组时的接入范围同步。同步仍有效的订阅，保留已用流量、有效期、原重置日期和续费锁价。永久额度仅调整原基础批次，已购加购额度保持；无法核对的历史会整笔拒绝。普通单周期额度下调至已用量以下时剩余为零。" :error="planErrors.fields.sync_traffic_quota" full><label class="check-field"><UiCheckbox v-model="planDraft.sync_traffic_quota" v-bind="controlAttrs" /><span>将本次流量配额同步到现有订阅</span></label></FormField>
             <FormField v-slot="{ controlAttrs }" label="速率限制" name="edit-plan-speed" hint="0 表示不限速。" :error="planErrors.fields.speed_limit_mbps"><UiNumberInput v-model="planDraft.speed_limit_mbps" v-bind="controlAttrs" :min="0" suffix=" Mbps" /></FormField>
@@ -463,6 +461,7 @@ import {
   deletePlan,
   deletePlanSKU,
   type PlanDetail,
+  type PlanNodeGroupSummary,
   type PlanSKU,
   type PlanSummary,
 } from '../api/client'
@@ -476,7 +475,7 @@ import EmptyState from '../components/EmptyState.vue'
 import FormField from '../components/FormField.vue'
 import MoneyInput from '../components/MoneyInput.vue'
 import ModalDialog from '../components/ModalDialog.vue'
-import NodeGroupLookup from '../components/NodeGroupLookup.vue'
+import PlanNodeGroupsLookup from '../components/PlanNodeGroupsLookup.vue'
 import PageAlert from '../components/PageAlert.vue'
 import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -568,7 +567,7 @@ const emptyPlanForm = () => ({
   traffic_bytes: 100 * 1024 ** 3,
   speed_limit_mbps: 0,
   device_limit: 3,
-  node_group_id: 0,
+  node_group_ids: [] as number[],
   max_active_subscriptions: 0,
   is_renewable: true,
   family_limit: 0,
@@ -584,7 +583,7 @@ const emptyPlanDraft = () => ({
   slug: '',
   summary: '',
   description: '',
-  node_group_id: 0,
+  node_group_ids: [] as number[],
   traffic_bytes: 0,
   speed_limit_mbps: 0,
   max_active_subscriptions: 0,
@@ -693,7 +692,8 @@ const createPlanFieldMap: Record<string, string> = {
   slug: 'slug',
   summary: 'summary',
   description: 'description',
-  node_group_id: 'node_group_id',
+  node_group_ids: 'node_group_ids',
+  node_group_id: 'node_group_ids',
   traffic_bytes: 'traffic_bytes',
   device_limit: 'device_limit',
   max_active_subscriptions: 'max_active_subscriptions',
@@ -720,7 +720,8 @@ const planFieldMap: Record<string, string> = {
   slug: 'slug',
   summary: 'summary',
   description: 'description',
-  node_group_id: 'node_group_id',
+  node_group_ids: 'node_group_ids',
+  node_group_id: 'node_group_ids',
   traffic_bytes: 'traffic_bytes',
   speed_limit_mbps: 'speed_limit_mbps',
   max_active_subscriptions: 'max_active_subscriptions',
@@ -797,7 +798,7 @@ for (const [source, field] of [
   [() => form.slug, 'slug'],
   [() => form.summary, 'summary'],
   [() => form.description, 'description'],
-  [() => form.node_group_id, 'node_group_id'],
+  [() => form.node_group_ids, 'node_group_ids'],
   [() => form.traffic_bytes, 'traffic_bytes'],
   [() => form.sku.name, 'sku.name'],
   [() => form.sku.code, 'sku.code'],
@@ -820,7 +821,7 @@ for (const [source, field] of [
   watch(source, () => createErrors.clear(field))
 }
 for (const field of Object.keys(planFieldMap)) {
-  watch(() => planDraft[field as keyof typeof planDraft], () => planErrors.clear(field))
+  watch(() => planDraft[field as keyof typeof planDraft], () => planErrors.clear(planFieldMap[field]))
 }
 for (const field of Object.keys(skuFieldMap)) {
   watch(() => skuDraft[field as keyof PlanSKU], () => skuErrors.clear(field))
@@ -1142,12 +1143,11 @@ function toggleSKUOperation(
   syncSKUCommerceFields(sku)
 }
 
-const salesOperationLabels = { purchase: '新购', renew: '续费', change: '切换套餐', addon: '流量包', reset: '重置流量' }
-function planSalesUses(plan: PlanSummary) {
-  return plan.sales_options?.length ? Array.from(new Set(plan.sales_options.map(option => salesOperationLabels[option.operation]))).join(' · ') : '暂无可购买用途'
-}
-function planSalesPrices(plan: PlanSummary) {
-  return plan.sales_options?.length ? plan.sales_options.map(option => `${salesOperationLabels[option.operation]} ${formatCurrency(option.min_price_cents, option.currency)}${option.max_price_cents > option.min_price_cents ? ' 起' : ''}`).join(' · ') : '—'
+function planPurchasePrices(plan: PlanSummary) {
+  const prices = (plan.sales_options ?? [])
+    .filter(option => option.operation === 'purchase')
+    .map(option => formatCurrency(option.min_price_cents, option.currency) + (option.max_price_cents > option.min_price_cents ? ' 起' : ''))
+  return prices.join(' · ') || '—'
 }
 
 function billingLabel(sku: PlanSKU) {
@@ -1329,7 +1329,7 @@ async function create() {
       slug: !isSlug(form.slug, 80) && '套餐 Slug 只能包含小写字母、数字和单个连字符。',
       summary: !isUtf8LengthInRange(form.summary, 0, 255) && '摘要不能超过 255 个 UTF-8 字节。',
       description: !isUtf8LengthInRange(form.description, 0, 20_000) && '详细说明不能超过 20,000 个 UTF-8 字节。',
-      node_group_id: !isIntegerInRange(form.node_group_id, 1, Number.MAX_SAFE_INTEGER) && '请选择节点组。',
+      node_group_ids: !form.node_group_ids.length && '请选择节点组。',
       traffic_bytes: !isIntegerInRange(form.traffic_bytes, 1, Number.MAX_SAFE_INTEGER) && '流量配额必须大于 0。',
       speed_limit_mbps: !isIntegerInRange(form.speed_limit_mbps, 0, Number.MAX_SAFE_INTEGER) && '速率限制必须为不小于 0 的整数。',
       device_limit: !isIntegerInRange(form.device_limit, 1, Number.MAX_SAFE_INTEGER) && '设备数必须为大于 0 的整数。',
@@ -1353,7 +1353,7 @@ async function create() {
       summary: form.summary,
       description: form.description,
       is_active: form.is_active,
-      node_group_id: form.node_group_id,
+      node_group_ids: [...form.node_group_ids],
       traffic_bytes: form.traffic_bytes,
       speed_limit_mbps: form.speed_limit_mbps,
       device_limit: form.device_limit,
@@ -1403,6 +1403,13 @@ async function closePlanEditor() {
   await setRoute({ editor: null })
 }
 
+function planGroups(plan: PlanSummary): PlanNodeGroupSummary[] {
+  const summaries = plan.node_groups || (plan.node_group ? [plan.node_group] : [])
+  return (plan.node_group_ids || [plan.node_group_id]).map(id =>
+    summaries.find(group => group.id === id) || { id, name: `节点组 #${id}`, code: '', is_enabled: false },
+  )
+}
+
 function assignPlanDraft(detail: PlanDetail) {
   planDraftBaseline.value = JSON.stringify(pickPlanDraft(detail)) || ''
   Object.assign(planDraft, {
@@ -1413,7 +1420,7 @@ function assignPlanDraft(detail: PlanDetail) {
     slug: detail.slug,
     summary: detail.summary,
     description: detail.description,
-    node_group_id: detail.node_group_id,
+    node_group_ids: planGroups(detail).map(group => group.id),
     traffic_bytes: detail.traffic_bytes,
     speed_limit_mbps: detail.speed_limit_mbps,
     max_active_subscriptions: detail.max_active_subscriptions,
@@ -1445,7 +1452,7 @@ function planValidation() {
     slug: !isSlug(planDraft.slug, 80) && '套餐 Slug 只能包含小写字母、数字和单个连字符。',
     summary: !isUtf8LengthInRange(planDraft.summary, 0, 255) && '摘要不能超过 255 个 UTF-8 字节。',
     description: !isUtf8LengthInRange(planDraft.description, 0, 20_000) && '详细说明不能超过 20,000 个 UTF-8 字节。',
-    node_group_id: !isIntegerInRange(planDraft.node_group_id, 1, Number.MAX_SAFE_INTEGER) && '请选择节点组。',
+    node_group_ids: !planDraft.node_group_ids.length && '请选择节点组。',
     traffic_bytes: !isIntegerInRange(planDraft.traffic_bytes, 1, Number.MAX_SAFE_INTEGER) && '流量配额必须大于 0。',
     speed_limit_mbps: !isIntegerInRange(planDraft.speed_limit_mbps, 0, Number.MAX_SAFE_INTEGER) && '速率限制必须为不小于 0 的整数。',
     max_active_subscriptions: !isIntegerInRange(planDraft.max_active_subscriptions, 0, Number.MAX_SAFE_INTEGER) && '最大有效订阅数不能小于 0。',
@@ -1477,7 +1484,7 @@ async function savePlan() {
       slug: planDraft.slug,
       summary: planDraft.summary,
       description: planDraft.description,
-      node_group_id: planDraft.node_group_id,
+      node_group_ids: [...planDraft.node_group_ids],
       traffic_bytes: planDraft.traffic_bytes,
       sync_traffic_quota: syncTrafficQuota,
       sync_reset_policy: syncResetPolicy,

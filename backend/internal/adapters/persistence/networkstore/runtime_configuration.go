@@ -70,7 +70,7 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		var subscriptionCounts []subscriptionCountRow
 		if err := tx.Table(CredentialMembershipSQL+" AS node_group_endpoints").
 			Select("node_group_endpoints.protocol_endpoint_id, COUNT(DISTINCT subscriptions.id) AS count").
-			Joins("JOIN subscriptions ON subscriptions.node_group_id = node_group_endpoints.node_group_id").
+			Joins("JOIN subscriptions ON "+credentialstore.SubscriptionGroupMatch("subscriptions", "node_group_endpoints.node_group_id")).
 			Where("node_group_endpoints.protocol_endpoint_id IN ?", endpointIDs).
 			Where("subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total", "active", now).
 			Group("node_group_endpoints.protocol_endpoint_id").Scan(&subscriptionCounts).Error; err != nil {
@@ -98,7 +98,7 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		if err := credentialstore.Bindings(tx, now).
 			Select("protocol_credentials.material_version, protocol_credentials.id, protocol_credentials.subscription_id, protocol_credentials.protocol_endpoint_id, protocol_credentials.principal_key, protocol_credentials.secret, protocol_credentials.listen_port, protocol_credentials.public_port, subscriptions.kernel_policy_revision AS policy_revision, subscriptions.speed_limit_mbps, subscriptions.device_limit").
 			Joins("JOIN subscriptions ON subscriptions.id = protocol_credentials.subscription_id").
-			Joins(CredentialMembershipJoin("node_group_endpoints.node_group_id = subscriptions.node_group_id AND node_group_endpoints.protocol_endpoint_id = protocol_credentials.protocol_endpoint_id")).
+			Where(credentialstore.SubscriptionCredentialMatch("subscriptions", "protocol_credentials.protocol_endpoint_id")).
 			Where("protocol_credentials.protocol_endpoint_id IN ?", endpointIDs).
 			Where("protocol_credentials.status = ? AND protocol_credentials.revoked_at IS NULL AND protocol_credentials.expires_at > ?", "active", now).
 			Where("subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total", "active", now).

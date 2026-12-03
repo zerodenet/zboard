@@ -17,21 +17,23 @@ type PlanSalesOption struct {
 }
 
 type PlanSummary struct {
-	SalesOptions   []PlanSalesOption `json:"sales_options,omitempty"`
-	TrafficBytes   int64             `json:"traffic_bytes"`
-	ID             uint              `json:"id"`
-	Name           string            `json:"name"`
-	Slug           string            `json:"slug"`
-	Summary        string            `json:"summary"`
-	NodeGroupID    uint              `json:"node_group_id"`
-	NodeGroup      *PlanGroupSummary `json:"node_group,omitempty"`
-	IsActive       bool              `json:"is_active"`
-	SortOrder      int               `json:"sort_order"`
-	Revision       uint64            `json:"revision"`
-	SKUCount       int64             `json:"sku_count"`
-	ActiveSKUCount int64             `json:"active_sku_count"`
-	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	SalesOptions   []PlanSalesOption  `json:"sales_options,omitempty"`
+	TrafficBytes   int64              `json:"traffic_bytes"`
+	ID             uint               `json:"id"`
+	Name           string             `json:"name"`
+	Slug           string             `json:"slug"`
+	Summary        string             `json:"summary"`
+	NodeGroupID    uint               `json:"node_group_id"`
+	NodeGroupIDs   []uint             `json:"node_group_ids"`
+	NodeGroups     []PlanGroupSummary `json:"node_groups,omitempty"`
+	NodeGroup      *PlanGroupSummary  `json:"node_group,omitempty"`
+	IsActive       bool               `json:"is_active"`
+	SortOrder      int                `json:"sort_order"`
+	Revision       uint64             `json:"revision"`
+	SKUCount       int64              `json:"sku_count"`
+	ActiveSKUCount int64              `json:"active_sku_count"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
 }
 
 type PlanDetail struct {
@@ -77,7 +79,7 @@ func SummarizePlan(plan Plan, group *PlanGroupSummary, counts PlanSKUCounts) Pla
 		TrafficBytes: plan.TrafficBytes,
 		SalesOptions: counts.SalesOptions,
 		ID:           plan.ID, Name: plan.Name, Slug: plan.Slug, Summary: plan.Summary,
-		NodeGroupID: plan.NodeGroupID, NodeGroup: planGroupSummary(group),
+		NodeGroupID: plan.NodeGroupID, NodeGroup: planGroupSummary(group), NodeGroupIDs: plan.AccessGroupIDs(), NodeGroups: plan.NodeGroups,
 		IsActive: plan.IsActive, SortOrder: plan.SortOrder, Revision: plan.Revision,
 		SKUCount: counts.SKUCount, ActiveSKUCount: counts.ActiveSKUCount,
 		CreatedAt: plan.CreatedAt, UpdatedAt: plan.UpdatedAt,

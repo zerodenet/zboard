@@ -3181,6 +3181,26 @@ paths:
                       data: { $ref: "#/components/schemas/NodeLoadSnapshot" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/traffic/reset:
+    post:
+      tags: [nodes, admin]
+      summary: Reset cumulative Zero traffic for a node
+      description: Uses the most recently applied runtime sample as the baseline. Subscription accounting and protocol usage periods are preserved.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Reset node traffic counter
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - properties:
+                      data: { $ref: "#/components/schemas/NodeTrafficUsage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/ssh/test:
     post:
       tags:
@@ -5493,7 +5513,7 @@ paths:
     post:
       tags: [nodes, admin]
       summary: Start a new protocol endpoint traffic measurement period
-      description: Administrator only. Stores the current daily projection as a baseline and audits the reason; does not clear immutable traffic records or alter subscription entitlements.
+      description: Administrator only. Records a cumulative traffic baseline and audits the reason. Daily usage, historical charges and subscription entitlements are preserved.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
       requestBody:
@@ -6899,7 +6919,7 @@ components:
               expected_revision: { type: integer, minimum: 1 }
               member: { type: boolean }
         address: { type: string, description: Client-visible address of A }
-        listen_address: { type: string, description: "Local IPv4 or IPv6 listen address for managed forwarding. Defaults to 0.0.0.0 on create; omitted on update preserves the stored address. :: does not promise portable dual-stack acceptance." }
+        listen_address: { type: string, description: "Local IPv4 or IPv6 address for managed forwarding only. Defaults to 0.0.0.0 on create or when switching from external. Omission during a managed update preserves the stored address. :: does not promise portable dual-stack acceptance." }
         port: { type: integer, minimum: 1, maximum: 65535 }
         public_port: { type: integer, minimum: 1, maximum: 65535, description: Defaults to port }
         enabled: { type: boolean }
@@ -7588,6 +7608,11 @@ components:
         ssh_jump_node_id: { type: integer, format: int64, minimum: 1 }
         ssh_verified_at: { type: string, format: date-time, nullable: true }
         kernel_state: { type: object, nullable: true }
+        traffic_usage:
+          description: Cumulative Zero upstream and downstream bytes. Null until the first applied sample.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/NodeTrafficUsage"
         enabled_protocol_count:
           type: integer
           format: int64
@@ -7595,6 +7620,13 @@ components:
           description: Enabled protocol services hosted by this node, including active protocol listeners and enabled network fronting entries.
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    NodeTrafficUsage:
+      type: object
+      required: [used_bytes, sampled_at]
+      properties:
+        used_bytes: { type: integer, format: int64, minimum: 0 }
+        sampled_at: { type: string, format: date-time }
+        reset_at: { type: string, format: date-time }
     NodeDetail:
       allOf:
         - $ref: "#/components/schemas/NodeSummary"
@@ -7701,6 +7733,12 @@ components:
         summary: { type: string }
         node_group_id: { type: integer, format: int64 }
         node_group: { $ref: "#/components/schemas/PlanNodeGroupSummary" }
+        node_group_ids:
+          type: array
+          items: { type: integer, format: int64, minimum: 1 }
+        node_groups:
+          type: array
+          items: { $ref: "#/components/schemas/PlanNodeGroupSummary" }
         is_active: { type: boolean }
         sort_order: { type: integer }
         revision: { type: integer, format: int64, minimum: 1 }
@@ -9886,15 +9924,23 @@ components:
       required:
         - name
         - slug
-        - node_group_id
         - skus
+      anyOf:
+        - required: [node_group_ids]
+        - required: [node_group_id]
       properties:
         name:
           type: string
         slug: { type: string }
         summary: { type: string }
         description: { type: string }
-        node_group_id: { type: integer, format: int64, description: Required reusable node group. Plans never bind protocol endpoints directly. }
+        node_group_id: { type: integer, format: int64, description: Legacy single-group selector. Prefer node_group_ids. }
+        node_group_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Groups whose combined routes the plan grants. The first group is also exposed as node_group_id for compatibility.
+          items: { type: integer, format: int64, minimum: 1 }
         is_active: { type: boolean }
         traffic_bytes: { type: integer, format: int64, minimum: 1 }
         speed_limit_mbps: { type: integer, minimum: 0 }
@@ -9952,7 +9998,13 @@ components:
         sort_order: { type: integer }
         is_active:
           type: boolean
-        node_group_id: { type: integer, format: int64, description: "Replaces current plan access scope for existing eligible subscriptions as well as future purchases. This automatic access update is independent of optional quota synchronization. Shared confirmed endpoints are retained; new endpoints await verified delivery. More than 1000 affected subscriptions reject the whole change." }
+        node_group_id: { type: integer, format: int64, description: Legacy single-group selector. Prefer node_group_ids. }
+        node_group_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Replaces the access groups for eligible existing subscriptions and future purchases. Omit to preserve the selection. Shared routes retain delivery and new routes await verification.
+          items: { type: integer, format: int64, minimum: 1 }
         traffic_bytes: { type: integer, format: int64, minimum: 1 }
         sync_traffic_quota: { type: boolean, default: false, description: "Explicitly synchronize base quota to eligible unended subscriptions in atomic 128-row pages. Requires traffic_bytes. Preserves used traffic, end date, reset date, purchased prices and orders. Proven mixed perpetual histories resize only the original base lot and retain purchased add-ons and their consumption; unknown or inconsistent evidence rejects the whole update. Timed mixed histories remain unsupported." }
         speed_limit_mbps: { type: integer, minimum: 0 }

@@ -1,7 +1,7 @@
 <template>
   <section class="standard-page">
-    <PageHeader title="共享代理" />
-    <UiTabs v-model="section" :items="sections" label="共享代理功能" />
+    <PageHeader title="转发管理" />
+    <UiTabs v-model="section" :items="sections" label="转发管理分区" />
     <UiSection v-if="section === 'pools'" variant="outlined"><NodeProxyPools /></UiSection>
     <SharedPortForwards v-else-if="section === 'ports'" />
     <NetworkEntries v-else embedded />

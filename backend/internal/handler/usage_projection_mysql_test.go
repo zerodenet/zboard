@@ -84,6 +84,29 @@ func TestMySQLUsageProjectionCompetingWorkersAndCheckpointRecovery(t *testing.T)
 	if count, err := worker.Drain(ctx, 4); err != nil || count != 0 {
 		t.Fatal(count, err)
 	}
+
+	now := time.Now().UTC()
+	expired := now.Add(-meteringstore.LedgerDayHorizon - 48*time.Hour)
+	old := model.ProtocolEndpointUsageDaily{ProtocolEndpointID: credential.ProtocolEndpointID, UsageDate: expired.Format(time.DateOnly), UsedBytes: 11, LastRecordAt: expired, UpdatedAt: expired}
+	if err := h.db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	retention := meteringstore.LedgerRetention{DB: h.db, Now: func() time.Time { return now }}
+	if _, err := retention.Drain(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	admin := model.User{Email: "usage-admin@example.test", Status: "active", IsAdmin: true}
+	if err := h.db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	reset, err := (networkstore.ProtocolEndpointUsagePeriods{DB: h.db}).ResetProtocolEndpointUsage(ctx, admin.ID, credential.ProtocolEndpointID, "new measurement", now)
+	if err != nil || reset.PeriodUsedBytes != 251 {
+		t.Fatalf("carryover reset: %+v %v", reset, err)
+	}
+	usage, err = (networkstore.Inventory{DB: h.db}).ProtocolUsage(ctx, []uint{credential.ProtocolEndpointID}, now)
+	if err != nil || usage[credential.ProtocolEndpointID].UsedBytesTotal != 0 {
+		t.Fatalf("inventory after reset: %+v %v", usage, err)
+	}
 }
 
 func TestMySQLUsageProjectionSchemaPreservesInterruptedIntentsAndRefusesLostQueue(t *testing.T) {

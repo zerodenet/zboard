@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS node_traffic_usage (
+  node_id BIGINT UNSIGNED NOT NULL,
+  asset_tag VARCHAR(64) NOT NULL,
+  core_hash VARCHAR(64) NOT NULL,
+  last_up BIGINT UNSIGNED NOT NULL,
+  last_down BIGINT UNSIGNED NOT NULL,
+  used_bytes BIGINT UNSIGNED NOT NULL,
+  sampled_at DATETIME(3) NOT NULL,
+  reset_at DATETIME(3) NULL,
+  PRIMARY KEY (node_id)
+) ENGINE=InnoDB;

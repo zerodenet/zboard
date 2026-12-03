@@ -43,8 +43,9 @@ func NormalizePlanCreation(request PlanCreateRequest) (NewPlan, error) {
 	if len(request.SKUs) == 0 {
 		fields["skus"] = "请至少配置一个销售规格。"
 	}
-	if request.NodeGroupID == 0 {
-		fields["node_group_id"] = "请选择节点组。"
+	groupIDs, groupField, groupError := planGroupSelection(request.NodeGroupIDs, request.NodeGroupID)
+	if groupError != "" {
+		fields[groupField] = groupError
 	}
 	if len(fields) > 0 {
 		return NewPlan{}, validationError("商品信息校验失败。", fields)
@@ -85,5 +86,5 @@ func NormalizePlanCreation(request PlanCreateRequest) (NewPlan, error) {
 	if request.IsActive && purchasable == 0 {
 		return NewPlan{}, validationError("商品信息校验失败。", map[string]string{"skus": "已发布商品至少需要一个允许新购的可售 SKU。"})
 	}
-	return NewPlan{Plan: Plan{Name: request.Name, Slug: request.Slug, Summary: strings.TrimSpace(request.Summary), Description: strings.TrimSpace(request.Description), IsActive: request.IsActive, SortOrder: request.SortOrder, Revision: 1, NodeGroupID: request.NodeGroupID, TrafficBytes: policy.TrafficBytes, SpeedLimitMbps: policy.SpeedLimitMbps, MaxActiveSubscriptions: policy.MaxActiveSubscriptions, IsRenewable: policy.IsRenewable, DeviceLimit: policy.DeviceLimit, FamilyLimit: policy.FamilyLimit, ResetPolicy: policy.ResetPolicy, TrafficCalcMode: policy.TrafficCalcMode}, SKUs: skus}, nil
+	return NewPlan{Plan: Plan{Name: request.Name, Slug: request.Slug, Summary: strings.TrimSpace(request.Summary), Description: strings.TrimSpace(request.Description), IsActive: request.IsActive, SortOrder: request.SortOrder, Revision: 1, NodeGroupID: groupIDs[0], NodeGroupIDs: groupIDs, TrafficBytes: policy.TrafficBytes, SpeedLimitMbps: policy.SpeedLimitMbps, MaxActiveSubscriptions: policy.MaxActiveSubscriptions, IsRenewable: policy.IsRenewable, DeviceLimit: policy.DeviceLimit, FamilyLimit: policy.FamilyLimit, ResetPolicy: policy.ResetPolicy, TrafficCalcMode: policy.TrafficCalcMode}, SKUs: skus}, nil
 }

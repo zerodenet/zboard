@@ -40,11 +40,18 @@ func (h *handlers) ProjectPluginSubscription(ctx context.Context, summary entitl
 	if err := h.ensureCredentialsForSubscriptions([]model.Subscription{subscription}); err != nil {
 		return pluginv1.ProjectedSubscription{}, err
 	}
-	nodes, err := h.buildProjectedSubscriptionManifestNodes(ctx, []model.Subscription{subscription}, subscriptionProjectionFilter{}, now)
+	subscriptions := []model.Subscription{subscription}
+	sources, err := h.loadSubscriptionProjectionSources(ctx, subscriptions)
 	if err != nil {
 		return pluginv1.ProjectedSubscription{}, err
 	}
-	if err := h.sortSubscriptionManifestNodes([]model.Subscription{subscription}, nodes); err != nil {
+	filter := subscriptionProjectionFilter{}
+	groups := selectedSubscriptionProjectionGroups(sources, filter)
+	nodes, err := h.buildProjectedSubscriptionManifestNodes(ctx, subscriptions, filter, now, groups)
+	if err != nil {
+		return pluginv1.ProjectedSubscription{}, err
+	}
+	if err := h.sortSubscriptionManifestNodes(subscriptions, nodes, groups); err != nil {
 		return pluginv1.ProjectedSubscription{}, err
 	}
 	remaining := subscription.FlowTotal - subscription.FlowUsed

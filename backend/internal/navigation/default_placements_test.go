@@ -45,6 +45,7 @@ func TestDefaultPlacementUpgradePreservesOperatorAndPluginMenus(t *testing.T) {
 		"commerce":                   {"label": "商品与订单"},
 		"admin:/admin/subscriptions": {"parent_id": "customers.service", "position": 10},
 		"admin:/admin/protocols":     {"label": "我的协议", "hidden": true},
+		"admin:/admin/proxy-pools":   {"label": "共享代理"},
 		"settings":                   {"label": "设置", "position": 99},
 	} {
 		if err := db.Model(&model.MenuNode{}).Where("id = ?", id).Updates(fields).Error; err != nil {
@@ -71,6 +72,9 @@ func TestDefaultPlacementUpgradePreservesOperatorAndPluginMenus(t *testing.T) {
 	}
 	if byID["admin:/admin/protocols"].Label != "我的协议" || !byID["admin:/admin/protocols"].Hidden || byID["settings"].Position != 99 || byID["settings"].Label != "设置" {
 		t.Fatal("operator edits overwritten")
+	}
+	if item := byID["admin:/admin/proxy-pools"]; item.Label != "转发管理" || item.Path != "/admin/proxy-pools" {
+		t.Fatalf("forwarding menu did not upgrade in place: %+v", item)
 	}
 	if byID["plugin:retained"].ParentID != "customers.service" {
 		t.Fatal("plugin placement changed")

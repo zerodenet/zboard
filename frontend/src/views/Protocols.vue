@@ -67,7 +67,7 @@
             <th class="selection-column"><span v-if="orderingOpen">顺序</span><UiCheckbox v-else :model-value="allPageEndpointsSelected" :indeterminate="pageEndpointSelectionIndeterminate" :disabled="selectionAllMatching" aria-label="选择当前页全部协议服务" @update:model-value="toggleCurrentEndpointPage" /></th>
             <SortableHeader field="name" label="服务" :sort-field="effectiveSortField" :direction="effectiveSortDirection" pinned="start" @sort="setSort" />
             <SortableHeader field="node_id" label="部署方式 / 服务器" :sort-field="effectiveSortField" :direction="effectiveSortDirection" @sort="setSort" />
-            <th>地址 / 内部端口</th><th>启用</th><th>用户 / 连接 / 今日流量</th><th data-column-priority="3">节点组</th>
+            <th>地址 / 内部端口</th><th>启用</th><th>用户 / 连接 / 流量</th><th data-column-priority="3">节点组</th>
             <SortableHeader field="multiplier" label="倍率" :sort-field="effectiveSortField" :direction="effectiveSortDirection" numeric :priority="3" @sort="setSort" />
             <th data-column-priority="3">最近使用</th><th class="table-action-column"><span class="sr-only">操作</span></th>
           </tr></thead>
@@ -80,11 +80,20 @@
               <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部转发 · 父服务器' : 'Zero 托管转发') : 'Zero 协议监听' }} · {{ endpoint.node_online ? '服务器在线' : endpoint.node_last_seen_at ? '服务器离线' : '未收到心跳' }}</span></div></td>
               <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部维护转发' : `内部端口 ${endpoint.port}` }}</span></div></td>
               <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small></div></div></td>
-              <td><div class="protocol-load" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新，已结算流量不受影响' : endpoint.forward ? '父协议汇总，包含其他共享入口；无法按前置入口单独拆分' : '当前协议服务的活跃负载和今日流量'"><strong><span><UiIcon name="users" />{{ formatNumber(endpoint.usage?.active_users) }}</span><span><UiIcon name="link" />{{ formatNumber(endpoint.usage?.active_flows) }}</span></strong><span class="protocol-load-traffic"><UiIcon name="activity" />{{ endpoint.usage?.traffic_projection_pending ? '统计更新中' : formatCompactBytes(endpoint.usage?.used_bytes_today) }}</span></div></td>
+              <td>
+                <div class="protocol-load" :title="endpoint.forward ? '父协议汇总，包含所有共享入口' : undefined">
+                  <strong><span><UiIcon name="users" />{{ formatNumber(endpoint.usage?.active_users) }}</span><span><UiIcon name="link" />{{ formatNumber(endpoint.usage?.active_flows) }}</span></strong>
+                  <span v-if="endpoint.usage?.traffic_projection_pending" class="protocol-load-traffic">统计更新中</span>
+                  <template v-else>
+                    <span class="protocol-load-traffic">今日 {{ formatCompactBytes(endpoint.usage?.used_bytes_today) }}</span>
+                    <span class="protocol-load-traffic">{{ endpoint.forward ? '落地累计' : '累计' }} {{ formatCompactBytes(endpoint.usage?.used_bytes_total) }}</span>
+                  </template>
+                </div>
+              </td>
               <td data-column-priority="3"><TableText :value="endpoint.forward ? endpoint.forward.node_group_names?.join('、') || '未分配' : endpoint.node_group_memberships?.map(group=>group.name).join('、') || '未分配'" /></td>
               <td class="numeric-column" data-column-priority="3"><span v-if="endpoint.service_kind === 'forward'" class="protocol-multiplier-readonly">{{ formatMultiplierNumber(endpoint.multiplier_milli) }}</span><ProtocolMultiplierCell v-else :endpoint-id="endpoint.id" :multiplier-milli="endpoint.multiplier_milli" :name="endpoint.name" :disabled="orderingOpen" @saved="savedProtocolMultiplier" /></td>
               <td data-column-priority="3"><TimeBadge :value="endpoint.usage?.last_used_at" /></td>
-              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`"><UiButton size="sm" variant="ghost" @click="forwardServices?.edit(endpoint.forward)">编辑</UiButton><UiButton size="sm" variant="danger" @click="forwardServices?.remove(endpoint.forward)">删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
+              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`"><UiButton size="sm" variant="ghost" @click="forwardServices?.edit(endpoint.forward)">编辑</UiButton><UiButton size="sm" variant="danger" @click="forwardServices?.remove(endpoint.forward)">删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
             </tr>
             </template>
           </tbody>
@@ -123,19 +132,19 @@
           <div><span>活跃连接</span><strong>{{ formatNumber(selectedEndpointDetail.usage?.active_flows) }}</strong></div>
           <div><span>活跃凭证</span><strong>{{ formatNumber(selectedEndpointDetail.usage?.active_credentials) }}</strong></div>
           <div><span>今日流量</span><strong>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '统计更新中' : formatBytes(selectedEndpointDetail.usage?.used_bytes_today) }}</strong></div>
-          <div><span>本期累计流量</span><strong>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '统计更新中' : formatBytes(selectedEndpointDetail.usage?.used_bytes_total) }}</strong></div>
+          <div><span>累计流量</span><strong>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '统计更新中' : formatBytes(selectedEndpointDetail.usage?.used_bytes_total) }}</strong></div>
           <div><span>统计起点</span><TimeBadge :value="selectedEndpointDetail.usage?.reset_at" /></div>
           <div><span>最近使用</span><TimeBadge :value="selectedEndpointDetail.usage?.last_used_at" /></div>
           <div><span>最后更新</span><TimeBadge :value="selectedEndpointDetail.updated_at" /></div>
         </section>
         <section class="panel deployment-history">
-          <header class="panel-header"><div><h2>流量统计周期</h2><p>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '流量统计正在更新，已结算流量不受影响；更新完成后可重置统计。' : '重置后从零统计新周期；原始流量记录、订阅配额和计费保持不变。' }}</p></div><UiButton variant="secondary" size="sm" type="button" :disabled="selectedEndpointDetail.usage?.traffic_projection_pending" @click="openUsageReset">重置统计</UiButton></header>
+          <header class="panel-header"><div><h2>流量统计周期</h2><p>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '流量统计正在更新，已结算流量不受影响；更新完成后可重置统计。' : '重置只重新计算累计流量。' }}</p></div><UiButton variant="secondary" size="sm" type="button" :disabled="selectedEndpointDetail.usage?.traffic_projection_pending" @click="openUsageReset(selectedEndpointDetail)">重置统计</UiButton></header>
           <PageAlert v-if="usageResetsError" tone="danger" title="统计周期加载失败">{{ usageResetsError }}</PageAlert>
           <DataTable v-if="usageResets.length" caption="协议服务流量统计周期" :row-count="usageResets.length" :min-width="580">
             <thead><tr><th>重置时间</th><th>上期用量</th><th>原因</th></tr></thead>
             <tbody><tr v-for="item in usageResets" :key="item.id"><td><TimeBadge :value="item.reset_at" /></td><td>{{ formatBytes(item.period_used_bytes) }}</td><td>{{ item.reason }}</td></tr></tbody>
           </DataTable>
-          <p v-else-if="!usageResetsLoading && !usageResetsError" class="text-muted">尚未重置过统计，当前累计为创建以来的用量。</p>
+          <p v-else-if="!usageResetsLoading && !usageResetsError" class="text-muted">暂无重置记录。</p>
         </section>
         <section class="panel deployment-history">
           <header class="panel-header"><div><h2>发布任务记录</h2><p>仅供排查发布任务；记录可能被清理，不代表协议当前状态。</p></div><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看任务队列</RouterLink></UiButton></header>
@@ -168,10 +177,9 @@
       </main>
     </DetailDrawer>
 
-    <ModalDialog :open="usageResetOpen" title="重置协议服务流量统计" description="开始新的统计周期，并记录本期用量和操作原因。" :busy="usageResetSaving" @close="usageResetOpen = false">
+    <ModalDialog :open="Boolean(usageResetTarget)" title="重置协议流量" :description="usageResetTarget ? `「${usageResetTarget.name}」的累计流量将从零开始统计。` : ''" :busy="usageResetSaving" :return-focus-selector="usageResetTarget?.returnFocusSelector" initial-focus-selector="#usage-reset-reason" @close="usageResetTarget = null">
       <div class="stack">
-        <PageAlert tone="warning" title="仅重置展示统计">不会删除原始流量记录，也不会重置用户订阅流量或影响计费。</PageAlert>
-        <FormField v-slot="{ controlAttrs }" label="重置原因" name="usage-reset-reason" required><UiInput v-model.trim="usageResetReason" v-bind="controlAttrs" maxlength="255" placeholder="例如：更换部署服务器，开始新统计周期" /></FormField>
+        <FormField v-slot="{ controlAttrs }" label="重置原因" name="usage-reset-reason" required><UiInput v-model.trim="usageResetReason" v-bind="controlAttrs" maxlength="255" placeholder="例如更换服务器" /></FormField>
         <PageAlert v-if="usageResetError" tone="danger" title="无法重置统计">{{ usageResetError }}</PageAlert>
       </div>
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="usageResetSaving" @click="requestClose">取消</UiButton><UiButton type="button" :disabled="!usageResetReason.trim()" :loading="usageResetSaving" @click="saveUsageReset">确认重置</UiButton></template>
@@ -481,7 +489,8 @@ const selectedEndpointDetail = ref<any | null>(null)
 const selectedEndpointSummary = ref<ProtocolEndpointListItem | null>(null)
 const usageResets = ref<ProtocolEndpointUsageReset[]>([])
 const usageResetsLoading = ref(false), usageResetsError = ref('')
-const usageResetOpen = ref(false), usageResetSaving = ref(false), usageResetReason = ref(''), usageResetError = ref('')
+const usageResetTarget = ref<{ id: number; name: string; returnFocusSelector?: string } | null>(null)
+const usageResetSaving = ref(false), usageResetReason = ref(''), usageResetError = ref('')
 const deploymentOffset = ref((Math.max(1, Number(route.query.deployment_page) || 1) - 1) * 25)
 const deploymentLimit = ref(allowedPageSizes.includes(Number(route.query.deployment_limit)) ? Number(route.query.deployment_limit) : 25)
 const realityProbeOpen = ref(false)
@@ -930,25 +939,29 @@ async function loadUsageResets(endpointID: number) {
     usageResetsLoading.value = false
   }
 }
-function openUsageReset() {
+function openUsageReset(endpoint: Pick<ProtocolEndpointListItem, 'id' | 'name' | 'usage'>, fromRow = false) {
+  if (endpoint.usage?.traffic_projection_pending) return
   usageResetReason.value = ''
   usageResetError.value = ''
-  usageResetOpen.value = true
+  usageResetTarget.value = {
+    id: endpoint.id,
+    name: endpoint.name,
+    returnFocusSelector: fromRow ? `[data-row-action-trigger='protocol-${endpoint.id}']` : undefined,
+  }
 }
 async function saveUsageReset() {
-  const endpointID = selectedEndpointDetail.value?.id
-  if (!endpointID || !usageResetReason.value.trim()) return
-  if (selectedEndpointDetail.value?.usage?.traffic_projection_pending) {
-    usageResetError.value = '流量统计正在更新，请稍后重试。'
-    return
-  }
+  const endpointID = usageResetTarget.value?.id
+  if (!endpointID || usageResetSaving.value || !usageResetReason.value.trim()) return
   usageResetSaving.value = true
   usageResetError.value = ''
   try {
     await resetProtocolEndpointUsage(endpointID, usageResetReason.value)
-    usageResetOpen.value = false
-    message.value = '已开启新的流量统计周期，原始用量与订阅计费不受影响。'
-    await Promise.all([loadDetail(endpointID), refresh()])
+    usageResetTarget.value = null
+    message.value = '流量已重置。'
+    await Promise.all([
+      refresh(),
+      selectedEndpointDetail.value?.id === endpointID ? loadDetail(endpointID) : Promise.resolve(),
+    ])
   } catch (cause: any) {
     usageResetError.value = cause?.response?.data?.message || '重置统计失败，请稍后重试。'
   } finally {

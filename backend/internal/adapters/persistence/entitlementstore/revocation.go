@@ -1,10 +1,10 @@
 package entitlementstore
 
 import (
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"sort"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -72,7 +72,11 @@ func RevokeOutsideGroup(tx *gorm.DB, sub model.Subscription, now time.Time) erro
 		}
 	}
 
-	ids, err := networkstore.CurrentCredentialEndpointIDs(tx, sub.NodeGroupID)
+	groups, err := networkstore.CurrentSubscriptionGroupIDs(tx, sub)
+	if err != nil {
+		return err
+	}
+	ids, err := networkstore.CurrentCredentialEndpointIDs(tx, groups...)
 	if err != nil {
 		return err
 	}

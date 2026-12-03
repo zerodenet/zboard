@@ -4,7 +4,7 @@
       v-model="selection"
       v-bind="attrs"
       :input-id="typeof attrs.id === 'string' ? attrs.id : undefined"
-      :suggestions="suggestions"
+      :suggestions="availableSuggestions"
       option-label="name"
       :disabled="disabled"
       :loading="listLoading || selectionLoading"
@@ -33,17 +33,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useAttrs, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useAttrs, watch } from 'vue'
 import { fetchNodeGroupsPage, type NodeGroupSummary } from '../api/client'
 import UiAutocomplete from './UiAutocomplete.vue'
 import UiButton from './UiButton.vue'
 
 defineOptions({ inheritAttrs: false })
 const attrs = useAttrs()
-const props = withDefaults(defineProps<{ modelValue: number; preserveSelectionOnCancel?: boolean; disabled?: boolean; placeholder?: string; enabledOnly?: boolean }>(), { disabled: false, enabledOnly: true, placeholder: '选择节点组，或输入名称、代码搜索' })
+const props = withDefaults(defineProps<{ modelValue: number; preserveSelectionOnCancel?: boolean; disabled?: boolean; placeholder?: string; enabledOnly?: boolean; excludeIds?: number[] }>(), { disabled: false, enabledOnly: true, placeholder: '选择节点组，或输入名称、代码搜索' })
 const emit = defineEmits<{ 'update:modelValue': [value: number]; select: [value: NodeGroupSummary | null] }>()
 const selection = ref<NodeGroupSummary | string | null>(null)
 const suggestions = ref<NodeGroupSummary[]>([])
+const availableSuggestions = computed(() => suggestions.value.filter(group => !props.excludeIds?.includes(group.id)))
 const listLoading = ref(false)
 const selectionLoading = ref(false)
 const loadError = ref('')
@@ -104,7 +105,11 @@ function openList() {
   void loadList()
 }
 function search(event: { query: string }) { query.value = event.query.trim(); void loadList() }
-function selectItem(event: { value: NodeGroupSummary }) { emit('update:modelValue', event.value.id); emit('select', event.value) }
+function selectItem(event: { value: NodeGroupSummary }) {
+  if (!props.excludeIds) emit('update:modelValue', event.value.id)
+  emit('select', event.value)
+  if (props.excludeIds) void nextTick(() => { selection.value = null })
+}
 function clear(reason?: 'explicit' | 'unselected') {
   if (props.preserveSelectionOnCancel && reason === 'unselected') {
     query.value = ''; selection.value = null

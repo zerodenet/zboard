@@ -3,8 +3,8 @@ package commercestore
 import (
 	"context"
 	"fmt"
+	"slices"
 
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -24,16 +24,17 @@ func (s PlanUpdate) Update(ctx context.Context, actor, id uint, request commerce
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("archived_at IS NULL").First(&current, id).Error; err != nil {
 			return resourceError(err)
 		}
-		candidate, fields, err := commerce.ApplyPlanUpdate(planView(current), request)
+		extras, err := planExtraGroups(tx, []uint{id})
 		if err != nil {
 			return err
 		}
-		if request.NodeGroupID != nil || (candidate.IsActive && request.IsActive != nil) {
-			exists, enabled, hasEndpoint, err := networkstore.CommerceGroupAvailability(tx, candidate.NodeGroupID)
-			if err != nil {
-				return err
-			}
-			if err := commerce.ValidatePlanGroup(candidate, request, exists, enabled, hasEndpoint); err != nil {
+		before := withPlanGroups(planView(current), nil, extras[id])
+		candidate, fields, err := commerce.ApplyPlanUpdate(before, request)
+		if err != nil {
+			return err
+		}
+		if request.NodeGroupID != nil || request.NodeGroupIDs != nil || (candidate.IsActive && request.IsActive != nil) {
+			if err := validatePlanAccessGroups(tx, candidate, request); err != nil {
 				return err
 			}
 		}
@@ -46,6 +47,11 @@ func (s PlanUpdate) Update(ctx context.Context, actor, id uint, request commerce
 				return err
 			}
 		}
+		groupsChanged := !slices.Equal(before.AccessGroupIDs(), candidate.AccessGroupIDs())
+		syncScope, err := preparePlanSubscriptionSync(tx, before, candidate, groupsChanged, request.SyncTrafficQuota, request.SyncResetPolicy)
+		if err != nil {
+			return err
+		}
 		updated := planRow(candidate)
 		fields = append(fields, "revision")
 		result := tx.Model(&updated).Where("revision = ?", current.Revision).Select(fields).Updates(&updated)
@@ -55,14 +61,15 @@ func (s PlanUpdate) Update(ctx context.Context, actor, id uint, request commerce
 		if result.RowsAffected != 1 {
 			return &commerce.PlanRevisionError{Current: current.Revision}
 		}
-		syncScope, err := preparePlanSubscriptionSync(tx, current, candidate, request.SyncTrafficQuota, request.SyncResetPolicy)
-		if err != nil {
-			return err
+		if groupsChanged {
+			if err := replacePlanExtraGroups(tx, id, candidate.AccessGroupIDs()); err != nil {
+				return err
+			}
 		}
 		groupSynced := 0
-		if candidate.NodeGroupID != current.NodeGroupID {
+		if groupsChanged {
 			var err error
-			groupSynced, err = synchronizePlanGroup(tx, candidate, actor, syncScope)
+			groupSynced, err = synchronizePlanGroup(tx, before, candidate, actor, syncScope)
 			if err != nil {
 				return err
 			}
@@ -89,6 +96,7 @@ func (s PlanUpdate) Update(ctx context.Context, actor, id uint, request commerce
 			return err
 		}
 		out = planView(updated)
+		out.NodeGroupIDs = candidate.AccessGroupIDs()
 		return nil
 	})
 	if err != nil {

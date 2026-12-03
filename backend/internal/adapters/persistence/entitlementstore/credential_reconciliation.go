@@ -3,10 +3,11 @@ package entitlementstore
 import (
 	"context"
 	"errors"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"sort"
 	"time"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/networkstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -50,21 +51,20 @@ func (s GroupCredentialReconciliation) ReconcileGroup(ctx context.Context, group
 	}
 	var subscriptions []model.Subscription
 	if err := RunCredentialTransaction(ctx, s.DB, func(tx *gorm.DB) error {
-		activeSubscriptionIDs := tx.Model(&model.Subscription{}).
-			Select("id").
-			Where("node_group_id = ? AND status = ? AND end_at > ? AND flow_used < flow_total", groupID, "active", now)
-		currentEndpointIDs := tx.Table(networkstore.CredentialMembershipSQL+" AS node_group_endpoints").
-			Select("protocol_endpoint_id").
-			Where("node_group_id = ?", groupID)
+		active := tx.Model(&model.Subscription{}).
+			Where(credentialstore.SubscriptionGroupMatch("subscriptions", "?"), groupID, groupID).
+			Where("status = ? AND end_at > ? AND flow_used < flow_total", "active", now)
+		activeSubscriptionIDs := active.Session(&gorm.Session{}).Select("id")
+		stillGranted := "EXISTS (SELECT 1 FROM subscriptions grant_sub WHERE grant_sub.id = protocol_credentials.subscription_id AND " +
+			credentialstore.SubscriptionCredentialMatch("grant_sub", "protocol_credentials.protocol_endpoint_id") + ")"
 		if err := tx.Model(&model.ProtocolCredential{}).
 			Where("subscription_id IN (?)", activeSubscriptionIDs).
-			Where("protocol_endpoint_id NOT IN (?)", currentEndpointIDs).
-			Where("status IN ? AND revoked_at IS NULL", []string{"active", "prepared"}).
+			Where("NOT "+stillGranted).
+			Where("material_version = 0 AND status IN ? AND revoked_at IS NULL", []string{"active", "prepared"}).
 			Updates(map[string]interface{}{"status": "revoked", "revoked_at": now}).Error; err != nil {
 			return err
 		}
-		return tx.Where("node_group_id = ? AND status = ? AND end_at > ? AND flow_used < flow_total", groupID, "active", now).
-			Order("id asc").Find(&subscriptions).Error
+		return active.Order("id asc").Find(&subscriptions).Error
 	}); err != nil {
 		return err
 	}
@@ -126,9 +126,13 @@ func subscriptionCredentialsCurrent(db *gorm.DB, subscription model.Subscription
 	}
 
 	var endpoints []model.ProtocolEndpoint
-	if err := db.Model(&model.ProtocolEndpoint{}).
+	groups, err := credentialstore.SubscriptionGroupIDs(db, subscription)
+	if err != nil {
+		return false, err
+	}
+	if err := db.Model(&model.ProtocolEndpoint{}).Distinct("protocol_endpoints.*").
 		Joins(networkstore.CredentialMembershipJoin("node_group_endpoints.protocol_endpoint_id = protocol_endpoints.id")).
-		Where("node_group_endpoints.node_group_id = ? AND protocol_endpoints.is_active = ?", subscription.NodeGroupID, true).
+		Where("node_group_endpoints.node_group_id IN ? AND protocol_endpoints.is_active = ?", groups, true).
 		Order("protocol_endpoints.sort_order asc, protocol_endpoints.id asc").
 		Find(&endpoints).Error; err != nil {
 		return false, err

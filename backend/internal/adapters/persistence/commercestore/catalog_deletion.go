@@ -32,6 +32,9 @@ func (s CatalogDeletion) DeletePlan(ctx context.Context, actor, id uint) error {
 		if err := deleteCatalogSKUs(tx, ids); err != nil {
 			return err
 		}
+		if err := replacePlanExtraGroups(tx, plan.ID, nil); err != nil {
+			return err
+		}
 		if err := tx.Delete(&plan).Error; err != nil {
 			return err
 		}

@@ -27,7 +27,7 @@ func finalizeManagedNodeDeletion(tx *gorm.DB, id uint) error {
 	if err := deleteProtocolRecords(tx, endpoints, time.Now().UTC()); err != nil {
 		return err
 	}
-	for _, row := range []any{&model.ManagedCertificate{}, &model.ManagedDNSRecord{}, &model.NodeKernelState{}, &model.NodeConfigPublish{}} {
+	for _, row := range []any{&model.ManagedCertificate{}, &model.ManagedDNSRecord{}, &model.NodeKernelState{}, &model.NodeConfigPublish{}, &model.NodeTrafficUsage{}} {
 		if err := tx.Where("node_id = ?", id).Delete(row).Error; err != nil {
 			return err
 		}

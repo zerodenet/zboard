@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 )
@@ -106,7 +107,7 @@ func validateNodeGroupMembershipAvailability(tx *gorm.DB, group model.NodeGroup)
 		})
 	}
 	var activePlanCount int64
-	if err := tx.Model(&model.Plan{}).Where("node_group_id = ? AND is_active = ?", group.ID, true).Count(&activePlanCount).Error; err != nil {
+	if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", group.ID, group.ID, true).Count(&activePlanCount).Error; err != nil {
 		return err
 	}
 	if activePlanCount > 0 {
