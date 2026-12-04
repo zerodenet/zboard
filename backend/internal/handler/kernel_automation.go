@@ -92,6 +92,8 @@ type kernelProbe struct {
 	ConfigSHA256    string
 	ServiceStatus   string
 	ControlStatus   string
+	DeviceLoad      bool
+	DeviceLoadKnown bool
 }
 
 type preparedHandlerKernelReconciliation struct {
@@ -871,6 +873,10 @@ func (h *handlers) compileNodeRuntimeConfigWithOptionsContext(ctx context.Contex
 }
 
 func (h *handlers) compileNodeRuntimeConfigWithCredentialTargets(ctx context.Context, node model.Node, apiKey, zeroVersion string, suppressMieruFallback bool) ([]byte, string, network.ConfigurationDeliveryTargets, error) {
+	return h.compileNodeRuntimeConfigForCapabilities(ctx, node, apiKey, suppressMieruFallback, false)
+}
+
+func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, node model.Node, apiKey string, suppressMieruFallback, deviceLoad bool) ([]byte, string, network.ConfigurationDeliveryTargets, error) {
 	now := time.Now().UTC()
 	snapshot, err := h.services.RuntimeConfigurationSource().Load(ctx, node.ID, now, h.runtimeCredentialProtocols())
 	if err != nil {
@@ -879,6 +885,7 @@ func (h *handlers) compileNodeRuntimeConfigWithCredentialTargets(ctx context.Con
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
+		DeviceLoad: deviceLoad,
 	})
 }
 
@@ -965,7 +972,15 @@ if [ "$service_status" = "active" ] && status_json="$("$zero_path" status --json
     if [ "${applied:-}" = "$file_sha" ] && [ "${instance:-}" = "$core" ] && [ "${recorded_revision:-}" = "$revision" ]; then file_sha=$desired; fi
   fi
 else printf 'ZBOARD_CONTROL=unavailable\n'; fi
-printf 'ZBOARD_CONFIG_SHA=%s\n' "$file_sha"`
+printf 'ZBOARD_CONFIG_SHA=%s\n' "$file_sha"
+load_binary=""
+if [ "$service_status" = "active" ]; then
+  load_pid=$(systemctl show zero --property=MainPID --value 2>/dev/null || true)
+  case "$load_pid" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$zero_path" -ef "/proc/$load_pid/exe" ]; then load_binary="/proc/$load_pid/exe"; fi ;;
+  esac
+fi` + zeroadapter.DeviceLoadProbe
 	output, _, err := h.execSSHCommandWithPrivilegeContext(ctx, node, command, true)
 	if err != nil {
 		return kernelProbe{}, fmt.Errorf("probe Zero over SSH: %w: %s", err, truncateKernelError(output))
@@ -1019,7 +1034,8 @@ func parseKernelProbe(output string) (kernelProbe, error) {
 		Libc:      values["ZBOARD_LIBC"],
 		Installed: values["ZBOARD_INSTALLED"] == "1", Version: strings.TrimPrefix(values["ZBOARD_VERSION"], "v"),
 		BinarySHA256: strings.ToLower(values["ZBOARD_BINARY_SHA"]), ConfigSHA256: strings.ToLower(values["ZBOARD_CONFIG_SHA"]),
-		ServiceStatus: values["ZBOARD_SERVICE"], ControlStatus: values["ZBOARD_CONTROL"],
+		ServiceStatus: values["ZBOARD_SERVICE"], ControlStatus: values["ZBOARD_CONTROL"], DeviceLoad: values["ZBOARD_DEVICE_LOAD"] == "1",
+		DeviceLoadKnown: values["ZBOARD_DEVICE_LOAD"] == "1" || values["ZBOARD_DEVICE_LOAD"] == "0",
 	}
 	if probe.Installed && (!sha256Pattern.MatchString(probe.BinarySHA256) || probe.Version == "") {
 		return kernelProbe{}, errors.New("installed Zero did not return a valid version or binary SHA-256")

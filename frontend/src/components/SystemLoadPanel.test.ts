@@ -1,8 +1,9 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import SystemLoadPanel from './SystemLoadPanel.vue'
-const api = vi.hoisted(() => ({ fetch: vi.fn() }))
+const api = vi.hoisted(() => ({ fetch: vi.fn(), node: vi.fn() }))
 vi.mock('../api/systemMetrics', async importOriginal => ({ ...await importOriginal<typeof import('../api/systemMetrics')>(), fetchSystemMetrics: api.fetch }))
+vi.mock('../api/nodeDeviceLoad', () => ({ fetchNodeDeviceLoad: api.node }))
 let wrapper: ReturnType<typeof mount> | undefined
 afterEach(() => { wrapper?.unmount(); vi.clearAllMocks() })
 const current = { at: '2026-11-03T10:00:00Z', cpu_percent: 0, cpu_count: 4, load_1: .68, memory: { used: 2e9, total: 8e9 }, disk: { used: 95e9, total: 100e9 }, process_cpu_cores: .26, process_rss: 65 * 1024 ** 2, heap_bytes: 4e7, goroutines: 42, rx_bytes_per_second: 100, tx_bytes_per_second: 0, issues: [] }
@@ -52,4 +53,33 @@ it('shows persistence failure while keeping live resources and cached curves ava
  expect(wrapper.text()).toContain('65.0 MiB')
  expect(wrapper.findAll('[data-series]')).toHaveLength(5)
  expect(wrapper.text()).toContain('历史保存至')
+})
+
+it('keeps the SSH content for kernels without load reporting and switches when confirmed', async () => {
+ const base = { now: '2026-11-03T10:00:00Z', range_minutes: 360, sample_seconds: 30, points: [], current: null }
+ api.node.mockResolvedValue({ ...base, supported: false })
+ wrapper = mount(SystemLoadPanel, { props: { nodeId: 7 }, slots: { default: '刷新资源' } })
+ await flushPromises()
+ expect(wrapper.text()).toBe('刷新资源')
+ expect(api.fetch).not.toHaveBeenCalled()
+ api.node.mockResolvedValueOnce({ ...base, supported: true })
+ await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+ await flushPromises()
+ expect(wrapper.text()).toContain('等待上报')
+ expect(wrapper.text()).not.toContain('刷新资源')
+})
+
+it('renders stale node telemetry and displays only the selected interface rates', async () => {
+ const sample = { sampled_at_unix_ms: Date.parse(current.at), cpu_percent: 5, memory: { used_bytes: 256, total_bytes: 1024 }, filesystem: null,
+  network: [{ name: 'eth0', rx_bytes_per_second: 500, tx_bytes_per_second: 0 }, { name: 'tun0', rx_bytes_per_second: 400, tx_bytes_per_second: 0 }] }
+ api.node.mockResolvedValue({ supported: true, stale: true, now: '2026-11-03T10:05:00Z', range_minutes: 360, current: sample, points: [sample] })
+ wrapper = mount(SystemLoadPanel, { props: { nodeId: 7 } })
+ await flushPromises()
+ expect(wrapper.text()).toContain('数据过期')
+ expect(wrapper.text()).not.toContain('900 B/s')
+ const picker = wrapper.getComponent({ name: 'UiSelect' })
+ picker.vm.$emit('update:modelValue', 'eth0')
+ await flushPromises()
+ expect(wrapper.text()).toContain('500 B/s')
+ expect(wrapper.text()).not.toContain('400 B/s')
 })

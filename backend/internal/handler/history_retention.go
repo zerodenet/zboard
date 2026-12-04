@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/platformstore"
+	"github.com/zerodenet/zboard/backend/internal/application"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/observability"
 	"log"
@@ -41,18 +42,22 @@ func (h *handlers) ReconcileHistoryRetentionDefaults() error {
 	return h.services.HistoryRetention.ReconcileDefaults(context.Background())
 }
 
+func (h *handlers) historyRetentionJobs() []application.PeriodicJob {
+	return append(h.services.HistoryRetentionJobs(), h.deviceLoadJobs()...)
+}
+
 func (h *handlers) StartHistoryRetentionWorker() {
-	for _, job := range h.services.HistoryRetentionJobs() {
+	for _, job := range h.historyRetentionJobs() {
 		h.startPeriodicJob(job)
 	}
 }
 func (h *handlers) CloseHistoryRetentionWorker() {
-	for _, job := range h.services.HistoryRetentionJobs() {
+	for _, job := range h.historyRetentionJobs() {
 		h.closeScheduledJob(job.ID)
 	}
 }
 func (h *handlers) detachHistoryRetentionWorkers() {
-	for _, job := range h.services.HistoryRetentionJobs() {
+	for _, job := range h.historyRetentionJobs() {
 		h.detachScheduledJob(job.ID)
 	}
 }

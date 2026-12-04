@@ -288,7 +288,11 @@ func (h *handlers) reconcileBatchNode(ctx context.Context, action network.BatchR
 	if action.KernelArtifactID != "" {
 		preparer = offlineKernelPreparer{h: h, id: action.KernelArtifactID}
 	}
-	_, err := h.services.KernelReconciliation(preparer).Reconcile(ctx, network.KernelReconciliationRequest{NodeID: action.NodeID, ActorID: action.ActorID, Version: action.KernelVersion, AllowDowngrade: action.AllowDowngrade})
+	result, err := h.services.KernelReconciliation(preparer).Reconcile(ctx, network.KernelReconciliationRequest{NodeID: action.NodeID, ActorID: action.ActorID, Version: action.KernelVersion, AllowDowngrade: action.AllowDowngrade})
+	if err == nil && result.Changed && result.Action != "configure" {
+		// Re-check the newly installed binary, including explicit downgrades.
+		h.invalidateNodeDeviceLoadCapability(ctx, action.NodeID)
+	}
 	return err
 }
 

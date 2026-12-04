@@ -683,7 +683,7 @@ func TestNodeRuntimeCompilationDoesNotReconcileCredentials(t *testing.T) {
 	rendersExternally := false
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || (fn.Name.Name != "compileNodeRuntimeConfigWithOptionsContext" && fn.Name.Name != "compileNodeRuntimeConfigWithCredentialTargets") {
+		if !ok || (fn.Name.Name != "compileNodeRuntimeConfigWithOptionsContext" && fn.Name.Name != "compileNodeRuntimeConfigWithCredentialTargets" && fn.Name.Name != "compileNodeRuntimeConfigForCapabilities") {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {

@@ -27,10 +27,14 @@ type Entry struct {
 }
 
 var explicitWriteOwners = map[string]string{
-	"portForwards.Create":                     "network",
-	"portForwards.Change":                     "network",
-	"portForwards.Update":                     "network",
-	"h.services.PortForwards().RecordTraffic": "metering",
+	"observabilitystore.SetNodeDeviceLoadCapability":        "resources",
+	"observabilitystore.RecordNodeDeviceLoad":               "resources",
+	"observabilitystore.InvalidateNodeDeviceLoadCapability": "resources",
+	"observabilitystore.PruneNodeDeviceLoad":                "resources",
+	"portForwards.Create":                                   "network",
+	"portForwards.Change":                                   "network",
+	"portForwards.Update":                                   "network",
+	"h.services.PortForwards().RecordTraffic":               "metering",
 
 	"h.services.ObservationIntents.Retry":                                        "resources",
 	"h.services.SubscriptionTermination.Terminate":                               "commerce",
@@ -138,6 +142,8 @@ var explicitModelOwners = map[string]string{
 	"NodeObservationMailbox":             "resources",
 	"NodeObservationIntent":              "resources",
 	"NodeObservationPart":                "resources",
+	"NodeDeviceLoadCapability":           "resources",
+	"NodeDeviceLoadMinute":               "resources",
 	"NodeTrafficUsage":                   "resources",
 	"NodeObservationState":               "resources",
 	"NodeGroup":                          "resources",

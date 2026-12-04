@@ -185,6 +185,7 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/ssh/terminal", h.NodeSSHTerminalHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/kernel", h.NodeKernelStateHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/load", h.NodeLoadHandler),
+		newRoute(http.MethodGet, "/api/v1/nodes/:id/device-load", h.NodeDeviceLoadHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/traffic/reset", h.ResetNodeTrafficHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/system-actions", h.NodeSystemActionsHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/system-actions", h.NodeSystemActionsHandler),

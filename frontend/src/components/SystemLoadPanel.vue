@@ -1,5 +1,5 @@
 <template>
-  <section class="system-load-region" aria-label="服务器负载">
+  <section v-if="!nodeId || nodeData?.supported" class="system-load-region" :class="{ 'system-load-region--node': nodeId }" aria-label="服务器负载">
     <div class="system-load">
     <UiSection title="负载趋势" icon="activity" variant="outlined" class="load-trend">
       <template #actions><UiSegmentedControl v-model="range" density="compact" label="负载时间范围" :options="ranges" /></template>
@@ -21,7 +21,7 @@
             <template v-if="markerPoint"><i v-for="series in markerSeries" :key="series.key" class="active-point" :style="{ left: `${markerPosition * 100}%`, top: `${(1 - fraction(markerPoint[series.key]!, series.axis)) * 100}%`, background: series.color }" /></template>
           </div>
           <div class="network-axis" aria-hidden="true"><span v-for="tick in ticks" :key="tick">{{ rate(tick * networkMax) }}</span></div>
-          <div v-if="!hasPlottable" class="chart-empty">{{ resource.loading.value ? '正在读取…' : resource.data.value?.history?.state === 'loading' ? '正在恢复历史…' : points.length ? '指标未取得' : '等待采样' }}</div>
+          <div v-if="!hasPlottable" class="chart-empty">{{ resource.loading.value ? '正在读取…' : resource.data.value?.history?.state === 'loading' ? '正在恢复历史…' : points.length ? '指标未取得' : nodeId ? '等待上报' : '等待采样' }}</div>
           <div v-if="active" class="chart-inspection" :style="{ left: `${tooltipLeft}px` }" role="status">
             <time>{{ inspectTime(active.at) }}</time>
             <dl><div v-for="series in loadSeries" :key="series.key"><dt>{{ series.label }}</dt><dd>{{ series.axis === 'network' ? rate(active[series.key]) : percentage(active[series.key]) }}</dd></div></dl>
@@ -29,7 +29,7 @@
         </div>
         <div class="time-axis" aria-hidden="true"><span v-for="(time, index) in timeTicks" :key="index" :style="{ left: `${index * 100 / (timeTicks.length - 1)}%` }">{{ clock(time) }}</span></div>
         <span v-if="partialHistory" class="history-start">采集自 {{ inspectTime(points[0]!.at) }}</span>
-        <span class="sr-only">百分比使用左轴，实例网络速率使用右轴。采样于 {{ current?.at || '未取得' }}。</span>
+        <span class="sr-only">百分比使用左轴，网络速率使用右轴。采样于 {{ current?.at || '未取得' }}。</span>
       </div>
     </UiSection>
     <UiSection title="负载" icon="chart" variant="outlined" class="load-current">
@@ -38,22 +38,31 @@
           <div class="gauge-heading"><span><UiIcon :name="item.icon" />{{ item.label }}</span><strong>{{ item.text }}</strong></div>
           <div class="meter" :role="item.value == null ? 'img' : 'meter'" :aria-label="item.value == null ? `${item.label}未取得` : item.label" :aria-valuenow="item.value ?? undefined" :aria-valuetext="item.value == null ? undefined : percentage(item.value)" :aria-valuemin="item.value == null ? undefined : 0" :aria-valuemax="item.value == null ? undefined : 100"><i :style="{ width: `${item.value == null ? 0 : Math.min(100, item.value)}%` }" /></div>
         </div>
-        <div class="network-current"><span><UiIcon name="network" />实例网络</span><strong>↓{{ rate(current?.rx_bytes_per_second) }} <span>↑{{ rate(current?.tx_bytes_per_second) }}</span></strong></div>
+        <template v-if="nodeId">
+          <UiSelect v-if="interfaces.length" v-model="networkInterface" :options="interfaces" aria-label="网卡" placeholder="选择网卡" />
+          <div class="network-current"><span><UiIcon name="network" />网卡速率</span><strong>{{ networkInterface ? `↓${rate(current?.rx_bytes_per_second)} ↑${rate(current?.tx_bytes_per_second)}` : '暂无数据' }}</strong></div>
+          <small v-if="nodeData?.stale" class="collection-warning">数据过期 · <TimeBadge :value="current?.at" mode="relative" /></small>
+          <small v-else-if="current?.at">采样于 <TimeBadge :value="current.at" mode="relative" /></small>
+        </template>
+        <div v-else class="network-current"><span><UiIcon name="network" />实例网络</span><strong>↓{{ rate(current?.rx_bytes_per_second) }} <span>↑{{ rate(current?.tx_bytes_per_second) }}</span></strong></div>
         <p v-if="diskPercent != null && diskPercent >= 90" class="capacity-warning" role="status"><span class="sr-only">磁盘空间不足，</span>剩余 {{ formatBytes(current?.disk?.available ?? ((current?.disk?.total || 0) - (current?.disk?.used || 0))) }}</p>
-        <div class="instance-summary" aria-label="ZBoard 进程占用"><span>ZBoard</span><span><UiIcon name="cpu" /><span class="sr-only">CPU </span>{{ cores(current?.process_cpu_cores) }}</span><span><UiIcon name="memory" /><span class="sr-only">内存 </span>{{ formatBytes(current?.process_rss) }}</span></div>
-        <details class="process-details"><summary>进程详情<span v-if="current?.issues.length" class="collection-warning">部分指标不可用</span></summary><dl><div v-if="resource.data.value?.history?.persistent"><dt>历史保存至</dt><dd><TimeBadge :value="resource.data.value.history.last_saved_at" /></dd></div><div><dt>负载 / 核数</dt><dd>{{ current?.load_1?.toFixed(2) ?? '-' }} / {{ current?.cpu_count ?? '-' }}</dd></div><div><dt>Go 堆内存</dt><dd>{{ formatBytes(current?.heap_bytes) }}</dd></div><div><dt>Goroutine</dt><dd>{{ current?.goroutines ?? '-' }}</dd></div></dl><p v-for="issue in current?.issues || []" :key="issue" class="collection-warning">{{ issue }}</p></details>
+        <div v-if="!nodeId" class="instance-summary" aria-label="ZBoard 进程占用"><span>ZBoard</span><span><UiIcon name="cpu" /><span class="sr-only">CPU </span>{{ cores(current?.process_cpu_cores) }}</span><span><UiIcon name="memory" /><span class="sr-only">内存 </span>{{ formatBytes(current?.process_rss) }}</span></div>
+        <details v-if="!nodeId" class="process-details"><summary>进程详情<span v-if="current?.issues.length" class="collection-warning">部分指标不可用</span></summary><dl><div v-if="resource.data.value?.history?.persistent"><dt>历史保存至</dt><dd><TimeBadge :value="resource.data.value.history.last_saved_at" /></dd></div><div><dt>负载 / 核数</dt><dd>{{ current?.load_1?.toFixed(2) ?? '-' }} / {{ current?.cpu_count ?? '-' }}</dd></div><div><dt>Go 堆内存</dt><dd>{{ formatBytes(current?.heap_bytes) }}</dd></div><div><dt>Goroutine</dt><dd>{{ current?.goroutines ?? '-' }}</dd></div></dl><p v-for="issue in current?.issues || []" :key="issue" class="collection-warning">{{ issue }}</p></details>
       </div>
     </UiSection>
     </div>
   </section>
+  <slot v-else />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { fetchSystemMetrics, formatBytes, type SystemMetrics } from '../api/systemMetrics'
+import { fetchSystemMetrics, formatBytes, type SystemMetrics, type SystemPoint, type ResourceUsage } from '../api/systemMetrics'
 import { getDisplayTimeZone } from '../utils/timeZone'
 import { loadSeries, networkCeiling, trendPaths, trendPosition, tooltipPosition, type LoadField } from '../utils/systemLoadChart'
 import { useRemoteResource } from '../composables/useRemoteResource'
+import { fetchNodeDeviceLoad, type DeviceCapacity, type DeviceLoadSample, type NodeDeviceLoad } from '../api/nodeDeviceLoad'
+import UiSelect from './UiSelect.vue'
 import UiSection from './UiSection.vue'
 import PageAlert from './PageAlert.vue'
 import TimeBadge from './TimeBadge.vue'
@@ -64,10 +73,51 @@ import RemoteReadStatus from './RemoteReadStatus.vue'
 const range = ref('360'), selectedAt = ref<string | null>(null), stage = ref<HTMLElement | null>(null), stageWidth = ref(400)
 const ranges = [{ value: '60', label: '1h' }, { value: '360', label: '6h' }, { value: '720', label: '12h' }, { value: '1440', label: '24h' }]
 const ticks = [1, .75, .5, .25, 0], filledSeries: LoadField[] = ['memory_percent', 'disk_percent']
-const resource = useRemoteResource<SystemMetrics | null>({ initial: () => null, fetch: ({ signal }) => fetchSystemMetrics(Number(range.value), signal), errorMessage: '服务器指标未更新', timeoutMs: 8000 })
-const current = computed(() => resource.data.value?.current)
-const points = computed(() => resource.data.value?.points || [])
-const end = computed(() => new Date(current.value?.at || Date.now()).getTime())
+const props = defineProps<{ nodeId?: number }>()
+const networkInterface = ref('')
+const resource = useRemoteResource<(SystemMetrics & { node?: NodeDeviceLoad }) | null>({
+  initial: () => null,
+  fetch: async ({ signal }) => {
+    const minutes = Number(range.value)
+    if (!props.nodeId) return fetchSystemMetrics(minutes, signal)
+    const node = await fetchNodeDeviceLoad(props.nodeId, minutes, signal)
+    return { node, current: null, points: [], range_minutes: node.range_minutes, sample_seconds: node.sample_seconds, resolution_seconds: 60, scope: 'node' }
+  },
+  errorMessage: '服务器指标未更新',
+  timeoutMs: 8000,
+})
+const nodeData = computed(() => resource.data.value?.node)
+const interfaces = computed(() => {
+  const names = new Map<string, string>()
+  for (const sample of [...(nodeData.value?.points ?? []), nodeData.value?.current]) {
+    for (const iface of sample?.network ?? []) names.set(iface.name, iface.display_name || iface.name)
+  }
+  return [...names].sort(([left], [right]) => left.localeCompare(right)).map(([value, label]) => ({ value, label }))
+})
+watch(interfaces, choices => {
+  if (!choices.some(choice => choice.value === networkInterface.value)) networkInterface.value = choices.length === 1 ? choices[0]!.value : ''
+})
+function deviceUsage(capacity: DeviceCapacity | null): ResourceUsage | null {
+  return capacity && { used: capacity.used_bytes, total: capacity.total_bytes, available: capacity.available_bytes }
+}
+function devicePoint(sample: DeviceLoadSample): SystemPoint {
+  const iface = sample.network?.find(item => item.name === networkInterface.value)
+  return {
+    at: new Date(sample.sampled_at_unix_ms).toISOString(), cpu_percent: sample.cpu_percent,
+    memory_percent: percent(deviceUsage(sample.memory)), disk_percent: percent(deviceUsage(sample.filesystem)),
+    rx_bytes_per_second: iface?.rx_bytes_per_second ?? null, tx_bytes_per_second: iface?.tx_bytes_per_second ?? null,
+  }
+}
+const current = computed(() => {
+  const sample = nodeData.value?.current
+  if (!sample) return resource.data.value?.current
+  return {
+    ...devicePoint(sample), memory: deviceUsage(sample.memory), disk: deviceUsage(sample.filesystem),
+    cpu_count: 0, load_1: null, process_cpu_cores: null, process_rss: null, heap_bytes: 0, goroutines: 0, issues: [],
+  }
+})
+const points = computed(() => nodeData.value?.points.map(devicePoint) ?? resource.data.value?.points ?? [])
+const end = computed(() => new Date(nodeData.value?.now || current.value?.at || Date.now()).getTime())
 const start = computed(() => end.value - Number(resource.data.value?.range_minutes || range.value) * 60000)
 const resolution = computed(() => resource.data.value?.resolution_seconds || 60)
 const networkMax = computed(() => networkCeiling(points.value))
@@ -126,14 +176,17 @@ async function refresh() { if (!resource.loading.value) await resource.load() }
 watch(range, () => { selectedAt.value = null; resource.invalidate(); void resource.load() })
 watch(points, () => { if (selectedAt.value && !points.value.some(p => p.at === selectedAt.value)) selectedAt.value = null })
 let timer: ReturnType<typeof setInterval> | undefined, observer: ResizeObserver | undefined
-onMounted(() => {
-  if (stage.value) {
-    stageWidth.value = stage.value.getBoundingClientRect().width
+watch(stage, element => {
+  observer?.disconnect()
+  if (element) {
+    stageWidth.value = element.getBoundingClientRect().width
     observer = new ResizeObserver(entries => { stageWidth.value = entries[0]?.contentRect.width || stageWidth.value })
-    observer.observe(stage.value)
+    observer.observe(element)
   }
+}, { flush: 'post' })
+onMounted(() => {
   void refresh()
-  timer = setInterval(() => { if (!document.hidden && resource.canAutoRefresh.value) void refresh() }, 15000)
+  timer = setInterval(() => { if (!document.hidden && resource.canAutoRefresh.value) void refresh() }, props.nodeId ? 30000 : 15000)
 })
 onBeforeUnmount(() => { clearInterval(timer); observer?.disconnect(); resource.invalidate() })
 defineExpose({ refresh })
@@ -141,6 +194,7 @@ defineExpose({ refresh })
 
 <style scoped>
 .system-load-region { container: system-load / inline-size; min-width: 0; }
+.system-load-region--node { padding: 16px 20px; }
 .system-load {
   display: grid;
   grid-template-columns: minmax(0, 1.9fr) minmax(270px, 1fr);

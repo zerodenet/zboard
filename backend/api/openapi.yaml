@@ -3181,6 +3181,27 @@ paths:
                       data: { $ref: "#/components/schemas/NodeLoadSnapshot" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/device-load:
+    get:
+      operationId: getNodeDeviceLoad
+      tags: [nodes, admin]
+      summary: Read node load reported by Zero
+      description: Admin only. Nodes without confirmed reporting support return supported false.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: range, in: query, schema: { type: integer, enum: [60, 360, 720, 1440], default: 360 } }
+      responses:
+        "200":
+          description: Latest load snapshot and available minute samples
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - properties:
+                      data: { $ref: "#/components/schemas/NodeDeviceLoad" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/traffic/reset:
     post:
       tags: [nodes, admin]
@@ -7695,6 +7716,49 @@ components:
         root_available_bytes: { type: integer, format: int64, minimum: 0 }
         uptime_seconds: { type: integer, format: int64, minimum: 0 }
         latency_ms: { type: integer, format: int64, minimum: 0 }
+    NodeDeviceLoad:
+      type: object
+      required: [supported, now, range_minutes, sample_seconds, stale, current, points]
+      properties:
+        supported: { type: boolean }
+        now: { type: string, format: date-time }
+        range_minutes: { type: integer, enum: [60, 360, 720, 1440] }
+        sample_seconds: { type: integer, minimum: 1 }
+        stale: { type: boolean }
+        current:
+          anyOf:
+            - $ref: "#/components/schemas/NodeDeviceLoadSample"
+            - { type: object, nullable: true, enum: [null] }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/NodeDeviceLoadSample" }
+    NodeDeviceLoadSample:
+      type: object
+      required: [sampled_at_unix_ms, cpu_percent, memory, filesystem, network]
+      properties:
+        sampled_at_unix_ms: { type: integer, format: int64, minimum: 1 }
+        cpu_percent: { type: number, nullable: true, minimum: 0, maximum: 100 }
+        memory: { $ref: "#/components/schemas/NodeDeviceLoadCapacity" }
+        filesystem: { $ref: "#/components/schemas/NodeDeviceLoadCapacity" }
+        network:
+          type: array
+          nullable: true
+          items:
+            type: object
+            required: [name, rx_bytes_per_second, tx_bytes_per_second]
+            properties:
+              name: { type: string }
+              display_name: { type: string }
+              rx_bytes_per_second: { type: number, nullable: true, minimum: 0 }
+              tx_bytes_per_second: { type: number, nullable: true, minimum: 0 }
+    NodeDeviceLoadCapacity:
+      type: object
+      nullable: true
+      required: [used_bytes, total_bytes, available_bytes]
+      properties:
+        used_bytes: { type: integer, format: int64, minimum: 0 }
+        total_bytes: { type: integer, format: int64, minimum: 1 }
+        available_bytes: { type: integer, format: int64, minimum: 0 }
     NodePage:
       allOf:
         - $ref: "#/components/schemas/PageEnvelope"

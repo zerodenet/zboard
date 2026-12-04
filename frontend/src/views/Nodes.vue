@@ -97,6 +97,7 @@
             <dd v-if="selectedNode.traffic_usage?.reset_at" class="node-traffic-reset-time">重置于 <TimeBadge :value="selectedNode.traffic_usage.reset_at" /></dd>
           </dl>
           <StatusOverviewItem icon="activity" label="Zero 内核" :description="kernelDescription" :tone="kernelTone" :status="kernelStatusLabel" />
+          <SystemLoadPanel :key="selectedNode.id" :node-id="selectedNode.id">
           <article class="node-load-summary">
             <header><div><strong>主机资源</strong></div><UiButton variant="secondary" size="sm" type="button" title="页面不会自动采样" :loading="nodeLoadLoading" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton></header>
             <RemoteReadStatus label="主机资源" :phase="loadResource.phase.value" :error="nodeLoadError" :last-success-at="loadResource.lastSuccessAt.value" @retry="loadNodeLoad(selectedNodeID)" />
@@ -107,6 +108,7 @@
               <div><span>主机运行时间</span><strong>{{ formatUptime(nodeLoad.uptime_seconds) }}</strong><small>采样 <TimeBadge :value="nodeLoad.sampled_at" mode="relative" /> · SSH {{ nodeLoad.latency_ms }} ms</small></div>
             </div>
           </article>
+          </SystemLoadPanel>
           <details class="node-technical-details node-connection-details"><summary>连接与验证</summary>
           <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
@@ -318,6 +320,7 @@
 </template>
 
 <script setup lang="ts">
+import SystemLoadPanel from '../components/SystemLoadPanel.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import { compareKernelVersions } from '../utils/kernelVersion'
 import NodeKernelUpload from '../components/NodeKernelUpload.vue'

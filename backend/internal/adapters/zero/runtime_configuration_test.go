@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +239,34 @@ func TestRuntimeConfigurationRendererOwnsMieruMigrationFallback(t *testing.T) {
 	user := inbounds[0]["protocol"].(map[string]interface{})["users"].([]interface{})[0].(map[string]interface{})
 	if user["username"] != "endpoint-secret" || user["password"] != "endpoint-secret" || user["principal_key"] != "migration:endpoint:42" {
 		t.Fatalf("fallback=%#v", user)
+	}
+}
+
+func TestDeviceLoadEventRequiresNativeCapability(t *testing.T) {
+	renderer := RuntimeConfigurationRenderer{Cipher: runtimeConfigurationCipher{}}
+	for _, contract := range []string{"zero.event.v1", "legacy.push"} {
+		for _, supported := range []bool{false, true} {
+			data, _, err := renderer.Render(RuntimeConfigurationRenderRequest{
+				NodeID: 1, APIKey: "connector", Now: time.Now().UTC(),
+				Snapshot:          network.RuntimeConfigurationSnapshot{SiteURL: "https://panel.example.test"},
+				ConnectorContract: contract, DeviceLoad: supported,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				API struct {
+					Sinks []struct {
+						Events []string `json:"events"`
+					} `json:"event_sinks"`
+				} `json:"api"`
+			}
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(cfg.API.Sinks[0].Events, DeviceLoadEvent); got != (supported && contract == "zero.event.v1") {
+				t.Fatalf("contract %q, device load %t rendered event %t", contract, supported, got)
+			}
+		}
 	}
 }

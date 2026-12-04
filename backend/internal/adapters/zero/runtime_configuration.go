@@ -22,6 +22,7 @@ type RuntimeConfigurationRenderRequest struct {
 	// Explicit wire contract; never inferred from a product version. Empty uses zero.event.v1.
 	ConnectorContract     string
 	SuppressMieruFallback bool
+	DeviceLoad            bool
 	Now                   time.Time
 	Snapshot              network.RuntimeConfigurationSnapshot
 }
@@ -145,7 +146,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 	}
 	config["inbounds"] = inbounds
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" {
-		config["api"] = ConnectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http")
+		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
 		config["push"] = map[string]interface{}{
@@ -671,9 +672,17 @@ func (r RuntimeConfigurationRenderer) decryptNetworkPath(ciphertext, decryptMess
 }
 
 func ConnectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure bool) map[string]interface{} {
+	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false)
+}
+
+func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad bool) map[string]interface{} {
+	events := []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"}
+	if deviceLoad {
+		events = append(events, DeviceLoadEvent)
+	}
 	eventSink := map[string]interface{}{
 		"tag": "zboard", "type": "webhook", "url": strings.TrimRight(panelURL, "/") + "/api/zero/events",
-		"events":    []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"},
+		"events":    events,
 		"source_id": fmt.Sprintf("node-%d", nodeID), "headers": map[string]string{"authorization": "Bearer " + apiKey},
 	}
 	if allowInsecure {

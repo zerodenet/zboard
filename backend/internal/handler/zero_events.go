@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/meteringstore"
-	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
-	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"io"
 	"net/http"
 	"strconv"
@@ -19,6 +16,10 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/meteringstore"
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
+	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
+	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
 )
 
@@ -110,6 +111,19 @@ func (h *handlers) zeroEventHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	event, node := state.event, state.node
+	if event.EventType == zeroadapter.DeviceLoadEvent {
+		sample, err := parseDeviceLoadSample(event)
+		if err != nil {
+			BadRequest(w, err.Error())
+			return
+		}
+		if err := h.recordDeviceLoad(r.Context(), node, sample, state.receivedAt); err != nil {
+			ServerError(w, err)
+			return
+		}
+		OK(w, map[string]interface{}{"accepted": true, "event_id": event.EventID})
+		return
+	}
 
 	// High-frequency buffered events are fully validated before durable append.
 	// After validation, any Append error is a storage/service failure and must
