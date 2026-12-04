@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/observabilitystore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
@@ -55,16 +54,15 @@ type deviceLoadResponse struct {
 }
 
 func (h *handlers) deviceLoadForPublication(ctx context.Context, node model.Node, probe kernelProbe) bool {
-	db := h.db.WithContext(ctx)
+	store := h.services.NodeDeviceLoad
 	if probe.DeviceLoadKnown {
-		if err := observabilitystore.SetNodeDeviceLoadCapability(db, node, probe.BinarySHA256, probe.DeviceLoad, time.Now().UTC()); err != nil && ctx.Err() == nil {
+		if err := store.SetCapability(ctx, node, probe.BinarySHA256, probe.DeviceLoad, time.Now().UTC()); err != nil && ctx.Err() == nil {
 			log.Printf("record node load capability for node %d: %v", node.ID, err)
 		}
 		return probe.DeviceLoad
 	}
-	var checked model.NodeDeviceLoadCapability
-	err := db.Where("node_id = ? AND asset_tag = ? AND binary_sha256 = ?", node.ID, node.AssetTag, probe.BinarySHA256).Take(&checked).Error
-	return err == nil && checked.Supported
+	checked, err := store.Capability(ctx, node.ID, node.AssetTag)
+	return err == nil && checked.BinarySHA256 == probe.BinarySHA256 && checked.Supported
 }
 
 func parseDeviceLoadSample(event zeroEventEnvelope) (deviceLoadSample, error) {
@@ -106,7 +104,7 @@ func (h *handlers) recordDeviceLoad(ctx context.Context, node network.EventNode,
 		return err
 	}
 	row := model.NodeDeviceLoadMinute{NodeID: node.ID, AssetTag: node.AssetTag, Minute: sample.At / deviceLoadMinuteMS, SampledAtMS: sample.At, Payload: payload}
-	return observabilitystore.RecordNodeDeviceLoad(h.db.WithContext(ctx), row)
+	return h.services.NodeDeviceLoad.Record(ctx, row)
 }
 
 func (h *handlers) NodeDeviceLoadHandler(w http.ResponseWriter, r *http.Request) {
@@ -150,20 +148,15 @@ func (h *handlers) NodeDeviceLoadHandler(w http.ResponseWriter, r *http.Request)
 
 func (h *handlers) readDeviceLoad(ctx context.Context, node model.Node, minutes int, now time.Time) (deviceLoadResponse, error) {
 	result := deviceLoadResponse{Now: now, RangeMinutes: minutes, SampleSeconds: deviceLoadSampleSeconds, Points: []deviceLoadSample{}}
-	db := h.db.WithContext(ctx)
-	var status model.NodeDeviceLoadCapability
-	err := db.Where("node_id = ? AND asset_tag = ?", node.ID, node.AssetTag).Take(&status).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !status.Supported) {
-		return result, nil
-	}
-	if err != nil {
+	store := h.services.NodeDeviceLoad
+	status, err := store.Capability(ctx, node.ID, node.AssetTag)
+	if err != nil || !status.Supported {
 		return result, err
 	}
 	result.Supported = true
-	var rows []model.NodeDeviceLoadMinute
-	if err := db.Where("node_id = ? AND asset_tag = ? AND minute >= ? AND minute <= ?", node.ID, node.AssetTag,
-		now.Add(-time.Duration(minutes)*time.Minute).UnixMilli()/deviceLoadMinuteMS, now.UnixMilli()/deviceLoadMinuteMS).
-		Order("minute").Limit(minutes + 1).Find(&rows).Error; err != nil {
+	from := now.Add(-time.Duration(minutes)*time.Minute).UnixMilli() / deviceLoadMinuteMS
+	rows, err := store.Minutes(ctx, node, from, now.UnixMilli()/deviceLoadMinuteMS, minutes+1)
+	if err != nil {
 		return result, err
 	}
 	for _, row := range rows {
@@ -179,17 +172,15 @@ func (h *handlers) readDeviceLoad(ctx context.Context, node model.Node, minutes 
 	if count := len(result.Points); count > 0 {
 		result.Current = &result.Points[count-1]
 	} else {
-		var row model.NodeDeviceLoadMinute
-		err := db.Where("node_id = ? AND asset_tag = ? AND minute >= ? AND minute < ?", node.ID, node.AssetTag,
-			now.Add(-deviceLoadRetention).UnixMilli()/deviceLoadMinuteMS, now.Add(-time.Duration(minutes)*time.Minute).UnixMilli()/deviceLoadMinuteMS).
-			Order("minute DESC").Take(&row).Error
-		if err == nil {
+		row, err := store.LatestBefore(ctx, node, now.Add(-deviceLoadRetention).UnixMilli()/deviceLoadMinuteMS, from)
+		if err != nil {
+			return result, err
+		}
+		if row != nil {
 			result.Current = new(deviceLoadSample)
 			if err := json.Unmarshal(row.Payload, result.Current); err != nil {
 				return result, err
 			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return result, err
 		}
 	}
 	result.Stale = result.Current != nil && now.Sub(time.UnixMilli(result.Current.At)) > 3*deviceLoadSampleSeconds*time.Second

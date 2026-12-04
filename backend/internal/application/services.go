@@ -48,6 +48,7 @@ type Services struct {
 	DiagnosticMaterialRetention      metering.DiagnosticMaterialRetention
 	NodeObservationMaterialRetention network.ObservationMaterialRetention
 	NodeObservations                 network.ObservationProjections
+	NodeDeviceLoad                   observabilitystore.NodeDeviceLoad
 	ObservationIntents               network.ObservationIntentOperations
 	UsageProjections                 metering.UsageProjections
 	FairUseObservationSeries         metering.ObservationSeriesService
@@ -146,6 +147,7 @@ func New(db *gorm.DB, secret string) *Services {
 	s.MessageTemplates = messaging.Templates{Repository: messagingstore.Templates{DB: db}}
 	s.PrincipalCollection = metering.PrincipalCollection{Repository: meteringstore.PrincipalCollection{DB: db}}
 	s.NodeObservations = network.ObservationProjections{Repository: observationstore.Worker{DB: db}}
+	s.NodeDeviceLoad = observabilitystore.NodeDeviceLoad{DB: db, EnqueuePublication: networkstore.EnqueuePublication}
 	s.NodeObservationMaterialRetention = network.ObservationMaterialRetention{Repository: observationstore.MaterialRetention{DB: db}}
 	s.DiagnosticMaterialRetention = metering.DiagnosticMaterialRetention{Repository: meteringstore.DiagnosticMaterialRetention{DB: db}}
 	s.ObservationIntents = network.ObservationIntentOperations{Repository: networkstore.ObservationIntentOperations{DB: db}}

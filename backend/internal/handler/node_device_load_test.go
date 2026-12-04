@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/observabilitystore"
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -45,7 +44,7 @@ func checkNodeDeviceLoadHistory(t *testing.T, h *handlers) {
 	if value := read(now); value.Supported || value.Current != nil {
 		t.Fatalf("unknown kernel must use the legacy view: %+v", value)
 	}
-	if err := observabilitystore.SetNodeDeviceLoadCapability(h.db, node, "sha", true, now); err != nil {
+	if err := h.services.NodeDeviceLoad.SetCapability(ctx, node, "sha", true, now); err != nil {
 		t.Fatal(err)
 	}
 	if value := read(now); !value.Supported || value.Current != nil {
@@ -80,7 +79,7 @@ func checkNodeDeviceLoadHistory(t *testing.T, h *handlers) {
 	if old := read(now.Add(2 * time.Hour)); !old.Stale || old.Current == nil || len(old.Points) != 0 {
 		t.Fatalf("expected stale latest snapshot outside selected window: %+v", old)
 	}
-	if err := observabilitystore.SetNodeDeviceLoadCapability(h.db, node, "old-sha", false, now); err != nil {
+	if err := h.services.NodeDeviceLoad.SetCapability(ctx, node, "old-sha", false, now); err != nil {
 		t.Fatal(err)
 	}
 	if old := read(now); old.Supported || old.Current != nil || len(old.Points) != 0 {
