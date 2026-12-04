@@ -2193,6 +2193,7 @@ func nodeAdministrationModel(r networkcap.NodeAdministrationRecord) model.Node {
 }
 func nodeRuntimeModel(r networkcap.NodeRuntimeRecord) model.Node {
 	node := nodeInventoryModel(networkcap.NodeInventoryItem{Node: r.Node, KernelState: r.KernelState})
+	node.AssetTag = r.AssetTag
 	node.NodeCredential = r.NodeCredentialCiphertext
 	node.SSHPwd = r.SSHPwdCiphertext
 	node.SSHPrivateKeyPassphrase = r.SSHPrivateKeyPassphraseCiphertext

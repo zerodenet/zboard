@@ -11,9 +11,9 @@ import (
 func (h *handlers) deviceLoadJobs() []application.PeriodicJob {
 	return []application.PeriodicJob{
 		{ID: "node_device_load_discovery", Name: "检查节点负载上报", Interval: 30 * time.Second, Timeout: 20 * time.Second,
-			Immediate: true, External: true, CompactHistory: true, Run: h.discoverNodeDeviceLoad},
+			Immediate: true, ReconcileAfterLoss: true, CompactHistory: true, Run: h.discoverNodeDeviceLoad},
 		{ID: "node_device_load_retention", Name: "节点负载数据保留", Interval: time.Minute, Timeout: 15 * time.Second,
-			CompactHistory: true, RetryFailures: true, Run: h.pruneNodeDeviceLoad},
+			ReconcileAfterLoss: true, CompactHistory: true, RetryFailures: true, Run: h.pruneNodeDeviceLoad},
 	}
 }
 

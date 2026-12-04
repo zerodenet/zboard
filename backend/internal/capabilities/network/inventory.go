@@ -45,6 +45,7 @@ type NodeInventoryPage struct {
 }
 
 type NodeRuntimeRecord struct {
+	AssetTag                                                                      string `json:"-"`
 	Node                                                                          NodeAdministrationRecord
 	KernelState                                                                   *NodeKernelRecord
 	NodeCredentialCiphertext, SSHPwdCiphertext, SSHPrivateKeyPassphraseCiphertext string

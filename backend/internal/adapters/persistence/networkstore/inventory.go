@@ -248,7 +248,8 @@ func (s Inventory) SubscriptionDeliveryRelations(ctx context.Context, groupIDs [
 
 func runtimeNodeRecord(row model.Node) network.NodeRuntimeRecord {
 	snapshot := nodeAdministrationSnapshot(row)
-	return network.NodeRuntimeRecord{Node: snapshot.Node, NodeCredentialCiphertext: snapshot.NodeCredentialCiphertext, SSHPwdCiphertext: snapshot.SSHPwdCiphertext, SSHPrivateKeyPassphraseCiphertext: snapshot.SSHPassphraseCiphertext, SSHPrivilegePasswordCiphertext: snapshot.SSHPrivilegeCiphertext, TrafficSecretCiphertext: snapshot.TrafficSecretCiphertext}
+	return network.NodeRuntimeRecord{
+		AssetTag: row.AssetTag, Node: snapshot.Node, NodeCredentialCiphertext: snapshot.NodeCredentialCiphertext, SSHPwdCiphertext: snapshot.SSHPwdCiphertext, SSHPrivateKeyPassphraseCiphertext: snapshot.SSHPassphraseCiphertext, SSHPrivilegePasswordCiphertext: snapshot.SSHPrivilegeCiphertext, TrafficSecretCiphertext: snapshot.TrafficSecretCiphertext}
 }
 
 func (s Inventory) endpointQuery(ctx context.Context, input network.ProtocolEndpointInventoryQuery) *gorm.DB {

@@ -23,6 +23,30 @@ func TestMySQLNodeDeviceLoadEventHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkNodeDeviceLoadHistory(t, h)
+	if err := h.db.Exec("ALTER TABLE node_device_load_capabilities MODIFY asset_tag VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL").Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := h.db.Model(&model.Node{}).Where("id = ?", 1).Updates(map[string]interface{}{
+		"ssh_verified_at": now, "node_credential_prefix": "test-prefix", "connector_last_seen_at": now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	node, found, err := h.services.NodeDeviceLoad.NextProbe(t.Context(), now.Add(-time.Minute), now.Add(time.Minute))
+	if err != nil || !found || node.ID != 1 || node.AssetTag == "" {
+		t.Fatalf("probe must tolerate differing asset collations: node=%d found=%t err=%v", node.ID, found, err)
+	}
+}
+
+func TestNodeDeviceLoadJobsRegisterWithCoreScheduler(t *testing.T) {
+	h, _ := newPublishFixture(t)
+	for _, job := range h.deviceLoadJobs() {
+		job.Immediate = false
+		if err := h.services.RegisterPeriodicJob(job); err != nil {
+			t.Fatalf("register %s: %v", job.ID, err)
+		}
+		t.Cleanup(func() { h.services.RemoveJob(job.ID) })
+	}
 }
 
 func checkNodeDeviceLoadHistory(t *testing.T, h *handlers) {
@@ -32,6 +56,13 @@ func checkNodeDeviceLoadHistory(t *testing.T, h *handlers) {
 	node, err := h.loadNodeContext(ctx, 1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var persisted model.Node
+	if err := h.db.Select("asset_tag").First(&persisted, node.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if node.AssetTag == "" || node.AssetTag != persisted.AssetTag {
+		t.Fatalf("runtime node did not retain its stored asset identity: %q != %q", node.AssetTag, persisted.AssetTag)
 	}
 	read := func(at time.Time) deviceLoadResponse {
 		t.Helper()
