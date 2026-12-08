@@ -18,9 +18,9 @@ const (
 	// sharedNodeSSHIdleTimeout closes an idle reused SSH connection so a long
 	// operation never holds an SSH socket open while waiting on non-SSH work.
 	sharedNodeSSHIdleTimeout = 30 * time.Second
-	// sharedNodeSSHMaxLifetime caps how long a single reused SSH transport may
-	// stay alive before being rotated on the next step.
-	sharedNodeSSHMaxLifetime = 90 * time.Second
+	// sharedNodeSSHMaxLifetime softly caps how long an idle/reused SSH transport
+	// may be reused before rotating between steps; it never interrupts an in-flight command.
+	sharedNodeSSHMaxLifetime = 3 * time.Minute
 )
 
 type sharedNodeSSHContextKey struct{}
@@ -115,7 +115,7 @@ func (s *sharedNodeSSH) borrow(ctx context.Context, node model.Node, dial func(c
 		s.mu.Unlock()
 		return nil, errors.New("shared SSH session is closed")
 	}
-	expired := s.session != nil && !s.createdAt.IsZero() && now.Sub(s.createdAt) >= s.effectiveMaxLifetime()
+	expired := s.session != nil && s.activeBorrows == 0 && !s.createdAt.IsZero() && now.Sub(s.createdAt) >= s.effectiveMaxLifetime()
 	if s.session != nil && s.endpointKey == key && !expired {
 		s.stopIdleTimerLocked()
 		s.activeBorrows++
