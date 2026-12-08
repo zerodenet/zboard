@@ -106,17 +106,17 @@ func TestNetworkEntryPathIsolationEncryptionAndRealZeroValidation(t *testing.T) 
 	}
 	path := `,"path_config":{"outbounds":[{"tag":"first","protocol":{"type":"socks5","server":"192.0.2.1","port":1080,"password":"path-secret","username":"test"}},{"tag":"last","protocol":{"type":"shadowsocks","cipher":"aes-128-gcm","password":"path-secret","server":"192.0.2.2","port":1080}}],"outbound_groups":[{"tag":"chain","type":"relay","proxies":["first","last"]},{"tag":"auto","type":"url_test","outbounds":["first","last"]},{"tag":"select","type":"selector","outbounds":["chain","auto"],"default":"chain","selected":"auto"}],"target":"select"}`
 	entry := saveEntryForTest(t, f, a, b, path)
-	var stored model.NetworkEntry
+	var stored model.ProtocolEndpoint
 	if err := f.h.db.First(&stored, entry.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if stored.PathConfig == "" || strings.Contains(stored.PathConfig, "path-secret") {
+	if stored.ForwardPathConfig == "" || strings.Contains(stored.ForwardPathConfig, "path-secret") {
 		t.Fatal("proxy credential not encrypted")
 	}
 	var list []networkEntryView
 	f.get(t, "/api/v1/admin/network-entries", true, f.h.NetworkEntriesHandler, &list)
 	raw, _ := json.Marshal(list)
-	if strings.Contains(string(raw), "path-secret") || strings.Contains(string(raw), stored.PathConfig) {
+	if strings.Contains(string(raw), "path-secret") || strings.Contains(string(raw), stored.ForwardPathConfig) {
 		t.Fatal("path credentials returned from list")
 	}
 	payload, _, err := f.h.compileNodeRuntimeConfig(a, "fixture", "0.1.0")
@@ -256,7 +256,8 @@ func TestNetworkEntryRejectsRetainedTCPPathWhenSwitchingToUDP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{Name: "existing TCP", Network: "tcp", NodeID: a.ID, EndpointID: b.ID, Address: a.Address, Port: 12345, PublicPort: 12345, PathConfig: encrypted, Enabled: true, Revision: 1}
+	parentID := b.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "existing TCP", ForwardNetwork: "tcp", NodeID: a.ID, ParentProtocolID: &parentID, Address: a.Address, Port: 12345, PublicPort: 12345, ForwardPathConfig: encrypted, IsActive: true, Revision: 1}
 	if err := f.h.db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +267,7 @@ func TestNetworkEntryRejectsRetainedTCPPathWhenSwitchingToUDP(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "最后一跳") {
 		t.Fatalf("retained incompatible path accepted: %d %s", w.Code, w.Body.String())
 	}
-	if err := f.h.db.First(&entry, entry.ID).Error; err != nil || entry.Network != "tcp" || entry.Revision != 1 {
+	if err := f.h.db.First(&entry, entry.ID).Error; err != nil || entry.ForwardNetwork != "tcp" || entry.Revision != 1 {
 		t.Fatal("rejected edit overwrote working entry")
 	}
 }

@@ -67,8 +67,12 @@ func reconcileCredentialDeliverySchema(db *gorm.DB) error {
 		{"protocol_deployments", "credential_targets", "LONGTEXT NOT NULL", "TEXT NOT NULL DEFAULT ''"},
 		{"protocol_credentials", "delivery_required", "boolean NOT NULL DEFAULT false", "INTEGER NOT NULL DEFAULT 0"},
 		{"network_entries", "delivery_required", "boolean NOT NULL DEFAULT false", "INTEGER NOT NULL DEFAULT 0"},
+		{"protocol_endpoints", "delivery_required", "boolean NOT NULL DEFAULT false", "INTEGER NOT NULL DEFAULT 0"},
 	} {
-		if db.Migrator().HasColumn(field.table, field.column) {
+		if field.table == "protocol_endpoints" && db.Migrator().HasTable("network_entries") {
+			continue
+		}
+		if !db.Migrator().HasTable(field.table) || db.Migrator().HasColumn(field.table, field.column) {
 			continue
 		}
 		definition := field.mysql
@@ -280,10 +284,16 @@ func recoverUnconfirmedDeliveryIntents(db *gorm.DB) error {
  LEFT JOIN credential_delivery_confirmations AS confirmation ON confirmation.credential_id = credential.id AND confirmation.node_id = credential.node_id AND confirmation.protocol_endpoint_id = credential.protocol_endpoint_id
  LEFT JOIN node_credential_delivery_states AS state ON state.node_id = credential.node_id AND ` + hashMatch + `
  WHERE credential.delivery_required = true AND credential.status = 'active' AND (confirmation.credential_id IS NULL OR state.node_id IS NULL)`
-	entries := `SELECT DISTINCT entry.node_id FROM network_entries AS entry
+	entries := `SELECT DISTINCT entry.node_id FROM protocol_endpoints AS entry
+ LEFT JOIN network_entry_delivery_confirmations AS confirmation ON confirmation.entry_id = COALESCE(entry.legacy_entry_id, entry.id) AND confirmation.node_id = entry.node_id
+ LEFT JOIN node_credential_delivery_states AS state ON state.node_id = entry.node_id AND ` + hashMatch + `
+ WHERE entry.service_kind = 'forward' AND entry.deleted_at IS NULL AND entry.delivery_required = true AND entry.is_active = true AND entry.node_id > 0 AND (confirmation.entry_id IS NULL OR state.node_id IS NULL)`
+	if db.Migrator().HasTable("network_entries") {
+		entries = `SELECT DISTINCT entry.node_id FROM network_entries AS entry
  LEFT JOIN network_entry_delivery_confirmations AS confirmation ON confirmation.entry_id = entry.id AND confirmation.node_id = entry.node_id
  LEFT JOIN node_credential_delivery_states AS state ON state.node_id = entry.node_id AND ` + hashMatch + `
  WHERE entry.delivery_required = true AND entry.enabled = true AND entry.node_id > 0 AND (confirmation.entry_id IS NULL OR state.node_id IS NULL)`
+	}
 	if err := db.Raw("SELECT DISTINCT pending.node_id FROM (" + credentials + " UNION " + entries + ") AS pending JOIN nodes ON nodes.id = pending.node_id ORDER BY pending.node_id").Scan(&nodes).Error; err != nil {
 		return err
 	}

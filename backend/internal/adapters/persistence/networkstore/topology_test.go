@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func seedRemovalTopology(t *testing.T, db *gorm.DB) []model.NetworkEntry {
+func seedRemovalTopology(t *testing.T, db *gorm.DB) []model.ProtocolEndpoint {
 	t.Helper()
 	prepareProviderDirectory(t, db)
 	for _, row := range []any{
@@ -24,14 +24,19 @@ func seedRemovalTopology(t *testing.T, db *gorm.DB) []model.NetworkEntry {
 			t.Fatal(err)
 		}
 	}
-	entries := []model.NetworkEntry{{Name: "first", NodeID: 2, EndpointID: 31, Port: 1001, Enabled: true}, {Name: "second", NodeID: 2, EndpointID: 31, Port: 1002, Enabled: true}, {Name: "owned", NodeID: 1, EndpointID: 32, Port: 1003, Enabled: true}}
+	p31, p32 := uint(31), uint(32)
+	entries := []model.ProtocolEndpoint{
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "first", NodeID: 2, ParentProtocolID: &p31, Port: 1001, IsActive: true},
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "second", NodeID: 2, ParentProtocolID: &p31, Port: 1002, IsActive: true},
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "owned", NodeID: 1, ParentProtocolID: &p32, Port: 1003, IsActive: true},
+	}
 	for i := range entries {
 		if err := db.Create(&entries[i]).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, entry := range entries[:2] {
-		if err := db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: 1, NetworkEntryID: entry.ID}).Error; err != nil {
+		if err := db.Create(&model.NodeGroupEndpoint{NodeGroupID: 1, ProtocolEndpointID: entry.ID}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -111,7 +116,7 @@ func TestTopologyEntryRemovalIsAuthorizedAndAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int64
-	if err := db.Model(&model.NetworkEntry{}).Count(&count).Error; err != nil || count != 2 {
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ?", "forward").Count(&count).Error; err != nil || count != 2 {
 		t.Fatal("wrong selection scope", count, err)
 	}
 }

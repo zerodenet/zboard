@@ -184,7 +184,7 @@ func (s PortForwards) RecordTraffic(ctx context.Context, samples []network.PortF
 
 func recordNetworkEntrySample(tx *gorm.DB, sample network.PortForwardSample) error {
 	var count int64
-	if err := tx.Model(&model.NetworkEntry{}).Where("id = ? AND node_id = ?", sample.ForwardID, sample.NodeID).Count(&count).Error; err != nil || count == 0 {
+	if err := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND node_id = ? AND (legacy_entry_id = ? OR id = ?)", "forward", sample.NodeID, sample.ForwardID, sample.ForwardID).Count(&count).Error; err != nil || count == 0 {
 		return err
 	}
 	digest := sha256.Sum256([]byte(fmt.Sprintf("entry/%d/%d/%q/%q", sample.NodeID, sample.ForwardID, sample.CoreID, sample.FlowID)))

@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func protocolEndpointRemovalFixture(t *testing.T, db *gorm.DB) (network.ProtocolEndpointRemoval, model.ProtocolEndpoint, model.NetworkEntry, model.NodeGroup) {
+func protocolEndpointRemovalFixture(t *testing.T, db *gorm.DB) (network.ProtocolEndpointRemoval, model.ProtocolEndpoint, model.ProtocolEndpoint, model.NodeGroup) {
 	t.Helper()
 	for _, row := range []any{
 		&model.User{ID: 2, Email: "member@example.test", Password: "unused", Status: "active"},
@@ -28,7 +28,8 @@ func protocolEndpointRemovalFixture(t *testing.T, db *gorm.DB) (network.Protocol
 	if err := db.Create(&endpoint).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{Name: "front", NodeID: 11, EndpointID: endpoint.ID, Address: "front.example", Port: 8443, PublicPort: 8443, Enabled: true}
+	parentID := endpoint.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "front", NodeID: 11, ParentProtocolID: &parentID, Address: "front.example", Port: 8443, PublicPort: 8443, IsActive: true}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func protocolEndpointRemovalFixture(t *testing.T, db *gorm.DB) (network.Protocol
 		&model.PlanSKU{ID: 58, PlanID: 59, Code: "fixture", Name: "fixture"},
 		&model.Subscription{ID: 60, UserID: 2, PlanID: 59, PlanSKUID: 58, NodeGroupID: group.ID, Status: "expired", StartAt: time.Now().UTC().Add(-24 * time.Hour), EndAt: time.Now().UTC().Add(-time.Hour), Config: "{}"},
 		&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: endpoint.ID},
-		&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID},
+		&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID},
 		&model.ManagedCertificate{ID: 40, NodeID: 10, Name: "certificate", Domains: `[]`, ContactEmail: "admin@example.test", Status: "active"},
 		&model.CertificateProtocolEndpoint{ManagedCertificateID: 40, ProtocolEndpointID: endpoint.ID},
 		&model.ProtocolCredential{ID: 50, UserID: 2, SubscriptionID: 60, NodeID: 10, ProtocolEndpointID: endpoint.ID, Secret: "encrypted-secret", Status: "active", ListenPort: 443, PublicPort: 443, ExpiresAt: time.Now().UTC().Add(time.Hour)},
@@ -69,9 +70,9 @@ func TestProtocolEndpointRemovalCommitsTopologyCredentialsAuditAndPublications(t
 	}
 	for table, query := range map[string]*gorm.DB{
 		"endpoint":         db.Model(&model.ProtocolEndpoint{}).Where("id = ?", endpoint.ID),
-		"entry":            db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID),
+		"entry":            db.Model(&model.ProtocolEndpoint{}).Where("id = ?", entry.ID),
 		"group endpoint":   db.Model(&model.NodeGroupEndpoint{}).Where("protocol_endpoint_id = ?", endpoint.ID),
-		"group entry":      db.Model(&model.NodeGroupNetworkEntry{}).Where("network_entry_id = ?", entry.ID),
+		"group entry":      db.Model(&model.NodeGroupEndpoint{}).Where("protocol_endpoint_id = ?", entry.ID),
 		"certificate link": db.Model(&model.CertificateProtocolEndpoint{}).Where("protocol_endpoint_id = ?", endpoint.ID),
 	} {
 		var count int64
@@ -149,7 +150,7 @@ func TestProtocolEndpointRemovalRejectsRevocationCompetingNodeDeletionAndFailedA
 			if err := db.Model(&model.ProtocolEndpoint{}).Where("id = ?", endpoint.ID).Count(&endpointCount).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID).Count(&entryCount).Error; err != nil {
+			if err := db.Model(&model.ProtocolEndpoint{}).Where("id = ?", entry.ID).Count(&entryCount).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Model(&model.NodeConfigPublish{}).Count(&publicationCount).Error; err != nil {
@@ -343,17 +344,18 @@ func TestDeletionGroupsAcceptOnlySurvivingDeliveryPaths(t *testing.T) {
 			t.Cleanup(func() { db.Rollback() })
 			service, endpoint, _, group := protocolEndpointRemovalFixture(t, db)
 			alternate := endpoint
-			alternate.ID = 21
+			alternate.ID = 0
 			alternate.RuntimeKey = "00000000-0000-4000-8000-000000000021"
 			if err := db.Create(&alternate).Error; err != nil {
 				t.Fatal(err)
 			}
 			if kind == "forward" {
-				entry := model.NetworkEntry{NodeID: 11, EndpointID: alternate.ID, Name: "alternate", Address: "front.test", Port: 8444, PublicPort: 8444, Enabled: true}
+				altParentID := alternate.ID
+				entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: 11, ParentProtocolID: &altParentID, Name: "alternate", Address: "front.test", Port: 8444, PublicPort: 8444, IsActive: true}
 				if err := db.Create(&entry).Error; err != nil {
 					t.Fatal(err)
 				}
-				if err := db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+				if err := db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 					t.Fatal(err)
 				}
 			} else {

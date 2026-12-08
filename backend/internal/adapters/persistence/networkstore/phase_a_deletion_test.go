@@ -12,7 +12,7 @@ import (
 func TestPhaseANodeGroupDeletionUnlinksPlansSubscriptionsAndNeverBlocks(t *testing.T) {
 	db, _ := administrationFixture(t)
 	prepareProviderDirectory(t, db)
-	if err := db.AutoMigrate(&model.Plan{}, &model.PlanNodeGroup{}, &model.Subscription{}, &model.NodeGroup{}, &model.NodeGroupEndpoint{}, &model.NodeGroupNetworkEntry{}, &model.NetworkEntry{}); err != nil {
+	if err := db.AutoMigrate(&model.Plan{}, &model.PlanNodeGroup{}, &model.Subscription{}, &model.NodeGroup{}, &model.NodeGroupEndpoint{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -83,14 +83,15 @@ func TestPhaseAProxyPoolDeletionUnlinksDisabledAndBlocksEnabledEntries(t *testin
 		t.Fatal(err)
 	}
 	poolID := uint(50)
-	disabledEntry := model.NetworkEntry{ID: 60, NodeID: 1, Name: "DisabledEntry", EndpointID: 1, Port: 10060, PublicPort: 10060, ProxyPoolID: &poolID, Enabled: false}
-	enabledEntry := model.NetworkEntry{ID: 61, NodeID: 1, Name: "EnabledEntry", EndpointID: 1, Port: 10061, PublicPort: 10061, ProxyPoolID: &poolID, Enabled: true}
+	parentID := uint(1)
+	disabledEntry := model.ProtocolEndpoint{ID: 60, NodeID: 1, ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp_udp", Name: "DisabledEntry", RuntimeKey: "fwd-60", Protocol: "vless", Address: "1.1.1.1", ParentProtocolID: &parentID, Port: 10060, PublicPort: 10060, EgressProxyPoolID: &poolID, IsActive: false}
+	enabledEntry := model.ProtocolEndpoint{ID: 61, NodeID: 1, ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp_udp", Name: "EnabledEntry", RuntimeKey: "fwd-61", Protocol: "vless", Address: "1.1.1.1", ParentProtocolID: &parentID, Port: 10061, PublicPort: 10061, EgressProxyPoolID: &poolID, IsActive: true}
 	for _, row := range []any{&disabledEntry, &enabledEntry} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Model(&model.NetworkEntry{}).Where("id = 60").Update("enabled", false).Error; err != nil {
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("id = 60").Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,16 +119,16 @@ func TestPhaseAProxyPoolDeletionUnlinksDisabledAndBlocksEnabledEntries(t *testin
 		}
 	}
 
-	// Disable the remaining entry -> deletion now succeeds and clears proxy_pool_id on both disabled entries.
-	if err := db.Model(&model.NetworkEntry{}).Where("id = 61").Update("enabled", false).Error; err != nil {
+	// Disable the remaining entry -> deletion now succeeds and clears egress_proxy_pool_id on both disabled entries.
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("id = 61").Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CommitProxyPoolMutation(t.Context(), 1, &snapshot, network.ProxyPoolMutationChange{Delete: true}); err != nil {
 		t.Fatalf("expected pool deletion to succeed after disabling entries: %v", err)
 	}
 	var linked int64
-	if err := db.Model(&model.NetworkEntry{}).Where("proxy_pool_id = 50").Count(&linked).Error; err != nil || linked != 0 {
-		t.Fatalf("disabled entries should have proxy_pool_id cleared, remaining=%d err=%v", linked, err)
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("egress_proxy_pool_id = 50").Count(&linked).Error; err != nil || linked != 0 {
+		t.Fatalf("disabled entries should have egress_proxy_pool_id cleared, remaining=%d err=%v", linked, err)
 	}
 }
 

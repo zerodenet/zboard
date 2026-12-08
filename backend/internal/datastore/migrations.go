@@ -579,6 +579,12 @@ func runMigrations(db *gorm.DB) error {
 			}
 			continue
 		}
+		if version == unifiedProtocolServicesVersion {
+			if err := reconcileUnifiedProtocolServicesSchema(db); err != nil {
+				return err
+			}
+			continue
+		}
 		if version == networkHardDeleteVersion {
 			if err := reconcileNetworkHardDeleteSchema(db); err != nil {
 				return err

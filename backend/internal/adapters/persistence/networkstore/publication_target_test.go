@@ -28,9 +28,11 @@ func TestPublicationTargetResolutionOwnsWorkerPreconditions(t *testing.T) {
 	if err := db.Create(&endpoint).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{
-		Name: "fronting-entry", NodeID: fronting.ID, EndpointID: endpoint.ID,
-		Address: "127.0.0.1", Port: 8443, PublicPort: 8443, Enabled: true,
+	parentID := endpoint.ID
+	entry := model.ProtocolEndpoint{
+		ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward",
+		Name: "fronting-entry", NodeID: fronting.ID, ParentProtocolID: &parentID,
+		Address: "127.0.0.1", Port: 8443, PublicPort: 8443, IsActive: true,
 	}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)

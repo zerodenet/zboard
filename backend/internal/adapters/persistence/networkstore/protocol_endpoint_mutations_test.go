@@ -259,7 +259,8 @@ func TestProtocolEndpointMutationsRejectMissingNodeAndTopologyConflicts(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&model.NetworkEntry{ID: 81, NodeID: nodeB.ID, EndpointID: created.ProtocolEndpoint.ID, Name: "front", Address: "front.example.test", Port: 10081, PublicPort: 10081, Network: "tcp_udp", Enabled: true, Revision: 1}).Error; err != nil {
+		parentID := created.ProtocolEndpoint.ID
+		if err := db.Create(&model.ProtocolEndpoint{ID: 81, ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: nodeB.ID, ParentProtocolID: &parentID, Name: "front", Address: "front.example.test", Port: 10081, PublicPort: 10081, ForwardNetwork: "tcp_udp", IsActive: true, Revision: 1}).Error; err != nil {
 			t.Fatal(err)
 		}
 		snapshot, err := service.Load(context.Background(), 1, created.ProtocolEndpoint.ID)
@@ -280,7 +281,8 @@ func TestProtocolEndpointMutationsRejectMissingNodeAndTopologyConflicts(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&model.NetworkEntry{ID: 82, NodeID: nodeA.ID, EndpointID: landing.ProtocolEndpoint.ID, Name: "occupied", Address: "front.example.test", Port: 10443, PublicPort: 10443, Network: "tcp_udp", Enabled: true, Revision: 1}).Error; err != nil {
+		landingID := landing.ProtocolEndpoint.ID
+		if err := db.Create(&model.ProtocolEndpoint{ID: 82, ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: nodeA.ID, ParentProtocolID: &landingID, Name: "occupied", Address: "front.example.test", Port: 10443, PublicPort: 10443, ForwardNetwork: "tcp_udp", IsActive: true, Revision: 1}).Error; err != nil {
 			t.Fatal(err)
 		}
 		request := protocolEndpointMutationRequest(nodeA.ID)

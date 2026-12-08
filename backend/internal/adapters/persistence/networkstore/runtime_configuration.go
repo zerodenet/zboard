@@ -31,7 +31,7 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		}
 
 		var endpoints []model.ProtocolEndpoint
-		if err := tx.Where("node_id = ? AND is_active = ?", nodeID, true).
+		if err := tx.Where("node_id = ? AND is_active = ? AND service_kind <> ?", nodeID, true, "forward").
 			Order("id asc").Find(&endpoints).Error; err != nil {
 			return err
 		}
@@ -143,8 +143,9 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			})
 		}
 
-		var entries []model.NetworkEntry
-		if err := tx.Where("node_id = ? AND enabled = ? AND deployment_mode = ?", nodeID, true, "managed").Order("id asc").Find(&entries).Error; err != nil {
+		var entries []model.ProtocolEndpoint
+		if err := tx.Where("node_id = ? AND is_active = ? AND service_kind = ? AND deployment_mode = ?", nodeID, true, "forward", "managed").
+			Order("COALESCE(legacy_entry_id, id) asc").Find(&entries).Error; err != nil {
 			return err
 		}
 		landingIDs := make([]uint, 0, len(entries))
@@ -164,8 +165,10 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			addPoolID(endpoint.EgressProxyPoolID)
 		}
 		for _, entry := range entries {
-			landingIDs = append(landingIDs, entry.EndpointID)
-			addPoolID(entry.ProxyPoolID)
+			if entry.ParentProtocolID != nil && *entry.ParentProtocolID != 0 {
+				landingIDs = append(landingIDs, *entry.ParentProtocolID)
+			}
+			addPoolID(entry.EgressProxyPoolID)
 		}
 		var pools []model.NodeProxyPool
 		if len(poolIDs) > 0 {
@@ -225,11 +228,15 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		}
 		result.NetworkEntries = make([]network.RuntimeConfigurationNetworkEntry, 0, len(entries))
 		for _, entry := range entries {
-			item := network.RuntimeConfigurationNetworkEntry{
-				Address: entry.Address, PublicPort: entry.PublicPort, ID: entry.ID, NodeID: entry.NodeID, EndpointID: entry.EndpointID, Network: entry.Network, ListenAddress: entry.ListenAddress,
-				Port: entry.Port, ProxyPoolID: entry.ProxyPoolID, ProxyPoolSelector: entry.ProxyPoolSelector, PathConfig: entry.PathConfig,
+			var endpointID uint
+			if entry.ParentProtocolID != nil {
+				endpointID = *entry.ParentProtocolID
 			}
-			if landing, exists := landingByID[entry.EndpointID]; exists {
+			item := network.RuntimeConfigurationNetworkEntry{
+				Address: entry.Address, PublicPort: entry.PublicPort, ID: entry.ForwardPublicID(), NodeID: entry.NodeID, EndpointID: endpointID, Network: entry.ForwardNetwork, ListenAddress: entry.ListenAddress,
+				Port: entry.Port, ProxyPoolID: entry.EgressProxyPoolID, ProxyPoolSelector: entry.EgressPoolSelector, PathConfig: entry.ForwardPathConfig,
+			}
+			if landing, exists := landingByID[endpointID]; exists {
 				item.Landing.EndpointExists = true
 				item.Landing.Protocol = landing.Protocol
 				item.Landing.Address = landing.Address
@@ -242,8 +249,8 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 					item.Landing.NodeLifecycleStatus = landingNode.LifecycleStatus
 				}
 			}
-			if entry.ProxyPoolID != nil {
-				if pool, exists := poolByID[*entry.ProxyPoolID]; exists {
+			if entry.EgressProxyPoolID != nil {
+				if pool, exists := poolByID[*entry.EgressProxyPoolID]; exists {
 					item.ProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Config: pool.Config}
 				}
 			}

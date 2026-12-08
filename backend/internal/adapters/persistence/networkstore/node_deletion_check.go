@@ -51,7 +51,7 @@ func buildNodeDeletionCheck(tx *gorm.DB, node model.Node, lock bool) (network.De
 		Effects:  []string{},
 	}
 	var endpoints []uint
-	if err := tx.Unscoped().Model(&model.ProtocolEndpoint{}).Where("node_id = ?", node.ID).Pluck("id", &endpoints).Error; err != nil {
+	if err := tx.Unscoped().Model(&model.ProtocolEndpoint{}).Where("node_id = ? AND service_kind <> ?", node.ID, "forward").Pluck("id", &endpoints).Error; err != nil {
 		return check, err
 	}
 	blockers, expiredLeases, err := nodeRemovalBlockersWithOptions(tx, node.ID, endpoints, false, lock)
@@ -154,7 +154,7 @@ func buildNodeDeletionCheck(tx *gorm.DB, node model.Node, lock bool) (network.De
 	}
 
 	var entryCount, portForwardCount, dnsCount, certCount int64
-	if err := tx.Model(&model.NetworkEntry{}).Where("node_id = ? OR endpoint_id IN ?", node.ID, nonEmptyUintSlice(endpoints)).Count(&entryCount).Error; err != nil {
+	if err := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND (node_id = ? OR parent_protocol_id IN ?)", "forward", node.ID, nonEmptyUintSlice(endpoints)).Count(&entryCount).Error; err != nil {
 		return check, err
 	}
 	if err := tx.Model(&model.PortForward{}).Where("node_id = ?", node.ID).Count(&portForwardCount).Error; err != nil {

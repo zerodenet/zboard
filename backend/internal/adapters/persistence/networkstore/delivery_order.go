@@ -57,9 +57,13 @@ func (s DeliveryOrder) Update(ctx context.Context, actor uint, request network.D
 			item := byKey[key]
 			var update *gorm.DB
 			if item.ServiceKind == "forward" {
-				update = tx.Model(&model.NetworkEntry{}).Where("id = ?", item.ID).UpdateColumn("delivery_sort_order", index)
+				update = tx.Model(&model.ProtocolEndpoint{}).
+					Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?)", "forward", item.ID, item.ID).
+					UpdateColumn("sort_order", index)
 			} else {
-				update = tx.Model(&model.ProtocolEndpoint{}).Where("id = ?", item.ID).UpdateColumn("sort_order", index)
+				update = tx.Model(&model.ProtocolEndpoint{}).
+					Where("service_kind <> ? AND id = ?", "forward", item.ID).
+					UpdateColumn("sort_order", index)
 			}
 			if update.Error != nil {
 				return update.Error
@@ -83,30 +87,45 @@ func deliveryName(name, fallback string) string {
 	return fallback
 }
 func loadDeliveryOrder(db *gorm.DB, lock bool) (network.DeliverySnapshot, error) {
-	var endpoints []model.ProtocolEndpoint
-	var entries []model.NetworkEntry
+	var all []model.ProtocolEndpoint
 	if lock {
 		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	if err := db.Session(&gorm.Session{}).Select("id", "node_id", "name", "protocol", "is_active", "sort_order").Order("id").Find(&endpoints).Error; err != nil {
+	if err := db.Session(&gorm.Session{}).
+		Select("id", "node_id", "service_kind", "parent_protocol_id", "legacy_entry_id", "name", "protocol", "is_active", "sort_order").
+		Order("id").Find(&all).Error; err != nil {
 		return network.DeliverySnapshot{}, err
 	}
-	if err := db.Session(&gorm.Session{}).Select("id", "node_id", "endpoint_id", "name", "enabled", "delivery_sort_order").Order("id").Find(&entries).Error; err != nil {
-		return network.DeliverySnapshot{}, err
-	}
-	items := make([]network.DeliveryItem, 0, len(endpoints)+len(entries))
+	items := make([]network.DeliveryItem, 0, len(all))
 	byID := map[uint]model.ProtocolEndpoint{}
-	for _, endpoint := range endpoints {
-		byID[endpoint.ID] = endpoint
-		items = append(items, network.DeliveryItem{DeliveryEndpoint: network.DeliveryEndpoint{ID: endpoint.ID, NodeID: endpoint.NodeID, Name: endpoint.Name, Protocol: endpoint.Protocol, IsActive: endpoint.IsActive, SortOrder: endpoint.SortOrder}, Key: network.DeliveryKey(endpoint.ID, 0), ServiceKind: "listener"})
-	}
-	for _, entry := range entries {
-		endpoint := byID[entry.EndpointID]
-		order := endpoint.SortOrder
-		if entry.DeliverySortOrder != nil {
-			order = *entry.DeliverySortOrder
+	for _, row := range all {
+		if row.ServiceKind != "forward" {
+			byID[row.ID] = row
+			items = append(items, network.DeliveryItem{
+				DeliveryEndpoint: network.DeliveryEndpoint{ID: row.ID, NodeID: row.NodeID, Name: row.Name, Protocol: row.Protocol, IsActive: row.IsActive, SortOrder: row.SortOrder},
+				Key:              network.DeliveryKey(row.ID, 0),
+				ServiceKind:      "listener",
+			})
 		}
-		items = append(items, network.DeliveryItem{DeliveryEndpoint: network.DeliveryEndpoint{ID: entry.ID, NodeID: entry.NodeID, Name: deliveryName(entry.Name, endpoint.Name), Protocol: endpoint.Protocol, IsActive: entry.Enabled && endpoint.IsActive, SortOrder: order}, Key: network.DeliveryKey(entry.EndpointID, entry.ID), ServiceKind: "forward"})
+	}
+	for _, row := range all {
+		if row.ServiceKind != "forward" {
+			continue
+		}
+		var parentID uint
+		if row.ParentProtocolID != nil {
+			parentID = *row.ParentProtocolID
+		}
+		landing := byID[parentID]
+		publicID := row.ForwardPublicID()
+		items = append(items, network.DeliveryItem{
+			DeliveryEndpoint: network.DeliveryEndpoint{
+				ID: publicID, NodeID: row.NodeID, Name: deliveryName(row.Name, landing.Name),
+				Protocol: landing.Protocol, IsActive: row.IsActive && landing.IsActive, SortOrder: row.SortOrder,
+			},
+			Key:         network.DeliveryKey(parentID, publicID),
+			ServiceKind: "forward",
+		})
 	}
 	return network.ProjectDeliveryOrder(items), nil
 }

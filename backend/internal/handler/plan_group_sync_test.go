@@ -120,7 +120,8 @@ func TestMySQLPlanGroupPendingPaymentReadsMembershipCommittedAfterPlanWait(t *te
 				if err := blocker.Create(&front).Error; err != nil {
 					t.Fatal(err)
 				}
-				entry := model.NetworkEntry{NodeID: front.ID, EndpointID: target.ID, Name: fmt.Sprintf("route-%d", i), Network: "tcp", Address: "route.example.test", Port: 7443 + i, PublicPort: 7443 + i, Enabled: true}
+				parentID := target.ID
+				entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: front.ID, ParentProtocolID: &parentID, Name: fmt.Sprintf("route-%d", i), ForwardNetwork: "tcp", Address: "route.example.test", Port: 7443 + i, PublicPort: 7443 + i, IsActive: true}
 				if err := blocker.Create(&entry).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -131,11 +132,12 @@ func TestMySQLPlanGroupPendingPaymentReadsMembershipCommittedAfterPlanWait(t *te
 				if err := blocker.Create(&front).Error; err != nil {
 					t.Fatal(err)
 				}
-				entry := model.NetworkEntry{NodeID: front.ID, EndpointID: endpoint.ID, Name: "post-snapshot-entry", Network: "tcp", Address: "forward.example.test", Port: 8443, PublicPort: 8443, Enabled: true}
+				parentID := endpoint.ID
+				entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: front.ID, ParentProtocolID: &parentID, Name: "post-snapshot-entry", ForwardNetwork: "tcp", Address: "forward.example.test", Port: 8443, PublicPort: 8443, IsActive: true}
 				if err := blocker.Create(&entry).Error; err != nil {
 					t.Fatal(err)
 				}
-				if err := blocker.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+				if err := blocker.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 					t.Fatal(err)
 				}
 				publicationNodes = append(publicationNodes, front.ID)

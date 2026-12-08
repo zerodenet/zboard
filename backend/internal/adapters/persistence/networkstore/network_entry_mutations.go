@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
@@ -23,6 +24,16 @@ const networkEntryReconcileTaskType = "node_group_reconcile"
 
 type NetworkEntryMutations struct{ DB *gorm.DB }
 
+func findForwardEndpoint(tx *gorm.DB, publicID uint, lock bool) (model.ProtocolEndpoint, error) {
+	var row model.ProtocolEndpoint
+	q := tx.Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?)", "forward", publicID, publicID)
+	if lock {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := q.First(&row).Error
+	return row, err
+}
+
 func (s NetworkEntryMutations) LoadNetworkEntryMutation(ctx context.Context, actor, id uint) (out network.NetworkEntryMutationSnapshot, err error) {
 	if s.DB == nil {
 		return out, network.ErrNetworkEntryMutationUnavailable
@@ -31,14 +42,14 @@ func (s NetworkEntryMutations) LoadNetworkEntryMutation(ctx context.Context, act
 		if err := networkEntryAdministrator(tx, actor); err != nil {
 			return err
 		}
-		var row model.NetworkEntry
-		if err := tx.First(&row, id).Error; err != nil {
+		row, err := findForwardEndpoint(tx, id, false)
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return network.ErrNetworkEntryNotFound
 			}
 			return err
 		}
-		out = networkEntryMutationSnapshot(row)
+		out = forwardEndpointMutationSnapshot(row)
 		return nil
 	})
 	return
@@ -100,9 +111,11 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 		return err
 	}
 
-	var previous model.NetworkEntry
+	var previous model.ProtocolEndpoint
 	if before != nil {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&previous, before.Entry.ID).Error; err != nil {
+		var err error
+		previous, err = findForwardEndpoint(tx, before.Entry.ID, true)
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return network.ErrNetworkEntryNotFound
 			}
@@ -114,7 +127,7 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 	}
 
 	var endpoint model.ProtocolEndpoint
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&endpoint, change.Entry.EndpointID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND service_kind <> ?", change.Entry.EndpointID, "forward").First(&endpoint).Error; err != nil {
 		return &network.NetworkEntryMutationValidation{Message: "请选择存在的落地协议"}
 	}
 	var nodes []model.Node
@@ -162,7 +175,9 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 		return &network.NetworkEntryMutationValidation{Message: "请先重新发布 B 并将旧凭据迁移到统一协议端口"}
 	}
 	var duplicateName int64
-	if err := tx.Model(&model.NetworkEntry{}).Where("endpoint_id = ? AND name = ? AND id <> ?", change.Entry.EndpointID, change.Entry.Name, change.Entry.ID).Count(&duplicateName).Error; err != nil {
+	if err := tx.Model(&model.ProtocolEndpoint{}).
+		Where("service_kind = ? AND parent_protocol_id = ? AND name = ? AND id <> ?", "forward", change.Entry.EndpointID, change.Entry.Name, previous.ID).
+		Count(&duplicateName).Error; err != nil {
 		return err
 	}
 	if duplicateName > 0 {
@@ -172,47 +187,106 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 		if change.Entry.DeploymentMode == "external" {
 			return nil
 		}
-		return networkEntryMutationPortAvailable(tx, change.Entry.NodeID, change.Entry.Port, change.Entry.ID)
+		return networkEntryMutationPortAvailable(tx, change.Entry.NodeID, change.Entry.Port, previous.ID)
 	}(); err != nil {
 		return err
 	}
 
-	row := networkEntryMutationModel(change.Entry, change.PathCiphertext)
-	row.DeliveryRequired = row.DeploymentMode != "external"
+	parentID := change.Entry.EndpointID
+	egressProto := ""
+	if change.Entry.ProxyPoolID != nil && *change.Entry.ProxyPoolID > 0 {
+		egressProto = "proxy_pool"
+	}
+	row := model.ProtocolEndpoint{
+		ID:                 previous.ID,
+		NodeID:             change.Entry.NodeID,
+		ServiceKind:        "forward",
+		DeploymentMode:     change.Entry.DeploymentMode,
+		ForwardNetwork:     change.Entry.Network,
+		ForwardPathConfig:  change.PathCiphertext,
+		DeliveryRequired:   change.Entry.DeploymentMode != "external",
+		Name:               change.Entry.Name,
+		Protocol:           endpoint.Protocol,
+		Address:            change.Entry.Address,
+		ListenAddress:      change.Entry.ListenAddress,
+		Port:               change.Entry.Port,
+		PublicPort:         change.Entry.PublicPort,
+		ParentProtocolID:   &parentID,
+		MultiplierMilli:    endpoint.MultiplierMilli,
+		ServerConfig:       "{}",
+		EgressProtocol:     egressProto,
+		EgressProxyPoolID:  change.Entry.ProxyPoolID,
+		EgressPoolSelector: change.Entry.ProxyPoolSelector,
+		ClientConfig:       "{}",
+		OptionalConfig:     "{}",
+		Tags:               "[]",
+		IsActive:           change.Entry.Enabled,
+		SortOrder:          endpoint.SortOrder,
+	}
 	if before == nil {
 		row.Revision = 1
-		create := tx
+		row.RuntimeKey = "forward-" + uuid.NewString()[:28]
+		active := row.IsActive
+		insert := struct {
+			*model.ProtocolEndpoint `gorm:"embedded"`
+			Active                  *bool `gorm:"column:is_active"`
+		}{ProtocolEndpoint: &row, Active: &active}
+		create := tx.Table("protocol_endpoints")
 		if row.DeploymentMode == "external" {
 			create = create.Omit("node_id")
 		}
-		if err := create.Create(&row).Error; err != nil {
+		if err := create.Create(&insert).Error; err != nil {
 			return err
 		}
-		if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
+		row.IsActive = active
+		legacyID := row.ID
+		row.LegacyEntryID = &legacyID
+		if err := tx.Model(&model.ProtocolEndpoint{}).Where("id = ?", row.ID).UpdateColumn("legacy_entry_id", legacyID).Error; err != nil {
+			return err
+		}
+		if err := enqueueForwardEndpointPublishes(tx, row, actor); err != nil {
 			return err
 		}
 	} else {
 		row.Revision = previous.Revision + 1
+		row.RuntimeKey = previous.RuntimeKey
+		row.LegacyEntryID = previous.LegacyEntryID
+		row.SortOrder = previous.SortOrder
 		row.CreatedAt = previous.CreatedAt
-		omitted := []string{"delivery_sort_order"}
-		if row.DeploymentMode == "external" {
-			omitted = append(omitted, "node_id")
+		updates := map[string]any{
+			"deployment_mode":      row.DeploymentMode,
+			"forward_network":      row.ForwardNetwork,
+			"forward_path_config":  row.ForwardPathConfig,
+			"delivery_required":    row.DeliveryRequired,
+			"revision":             row.Revision,
+			"name":                 row.Name,
+			"protocol":             row.Protocol,
+			"address":              row.Address,
+			"listen_address":       row.ListenAddress,
+			"port":                 row.Port,
+			"public_port":          row.PublicPort,
+			"parent_protocol_id":   parentID,
+			"multiplier_milli":     row.MultiplierMilli,
+			"egress_protocol":      row.EgressProtocol,
+			"egress_proxy_pool_id": row.EgressProxyPoolID,
+			"egress_pool_selector": row.EgressPoolSelector,
+			"is_active":            row.IsActive,
 		}
-		update := tx.Model(&model.NetworkEntry{}).Where("id = ? AND revision = ?", previous.ID, previous.Revision).
-			Select("*").Omit(omitted...).Updates(&row)
+		if row.DeploymentMode == "external" {
+			updates["node_id"] = nil
+			row.NodeID = 0
+		} else {
+			updates["node_id"] = row.NodeID
+		}
+		update := tx.Model(&model.ProtocolEndpoint{}).Where("id = ? AND revision = ?", previous.ID, previous.Revision).Updates(updates)
 		if update.Error != nil {
 			return update.Error
-		}
-		if row.DeploymentMode == "external" {
-			if err := tx.Model(&model.NetworkEntry{}).Where("id = ?", row.ID).Update("node_id", nil).Error; err != nil {
-				return err
-			}
 		}
 		if update.RowsAffected != 1 {
 			return network.ErrNetworkEntryConflict
 		}
-		if previous.EndpointID != row.EndpointID {
-			if err := enqueueNetworkEntryMutationPublishes(tx, previous, actor); err != nil {
+		if previous.ParentProtocolID != nil && *previous.ParentProtocolID != parentID {
+			if err := enqueueForwardEndpointPublishes(tx, previous, actor); err != nil {
 				return err
 			}
 		}
@@ -223,15 +297,17 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 		}
 	}
 
-	taskIDs, err := applyNetworkEntryMembershipMutations(tx, admin, row, change)
+	taskIDs, err := applyForwardMembershipMutations(tx, admin, row, change)
 	if err != nil {
 		return err
 	}
-	// Topology or enablement changes affect every existing grant, even when
-	// the membership editor itself was unchanged.
-	if before != nil && (previous.EndpointID != row.EndpointID || previous.Enabled != row.Enabled) {
+	prevParent := uint(0)
+	if previous.ParentProtocolID != nil {
+		prevParent = *previous.ParentProtocolID
+	}
+	if before != nil && (prevParent != parentID || previous.IsActive != row.IsActive) {
 		var groupIDs []uint
-		if err := tx.Model(&model.NodeGroupNetworkEntry{}).Where("network_entry_id = ?", row.ID).Pluck("node_group_id", &groupIDs).Error; err != nil {
+		if err := tx.Model(&model.NodeGroupEndpoint{}).Where("protocol_endpoint_id = ?", row.ID).Pluck("node_group_id", &groupIDs).Error; err != nil {
 			return err
 		}
 		for _, groupID := range groupIDs {
@@ -243,7 +319,7 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 			if err := tx.Model(&group).Update("revision", group.Revision).Error; err != nil {
 				return err
 			}
-			taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, row.EndpointID, change.CredentialProtocols, change.Now)
+			taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, parentID, change.CredentialProtocols, change.Now)
 			if err != nil {
 				return err
 			}
@@ -254,15 +330,18 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 	if before != nil {
 		action = "network_entry.update"
 	}
-	if err := tx.Create(&model.AuditLog{UserID: &admin.ID, Actor: admin.Email, Action: action, Target: fmt.Sprintf("network_entry:%d", row.ID), Detail: fmt.Sprintf("node=%d endpoint=%d", row.NodeID, row.EndpointID)}).Error; err != nil {
+	if err := tx.Create(&model.AuditLog{UserID: &admin.ID, Actor: admin.Email, Action: action, Target: fmt.Sprintf("network_entry:%d", row.ForwardPublicID()), Detail: fmt.Sprintf("node=%d endpoint=%d", row.NodeID, parentID)}).Error; err != nil {
 		return err
 	}
 	if before != nil {
-		if err := enqueueNetworkEntryMutationPublishes(tx, row, actor); err != nil {
+		if err := enqueueForwardEndpointPublishes(tx, row, actor); err != nil {
 			return err
 		}
 	}
-	*out = network.NetworkEntryMutationResult{Entry: networkEntryRecordView(row), HasPath: row.PathConfig != "", ReconcileTaskIDs: taskIDs}
+	if err := tx.First(&row, row.ID).Error; err != nil {
+		return err
+	}
+	*out = network.NetworkEntryMutationResult{Entry: forwardEndpointRecordView(row), HasPath: row.ForwardPathConfig != "", ReconcileTaskIDs: taskIDs}
 	return nil
 }
 
@@ -276,32 +355,27 @@ func networkEntryAdministrator(tx *gorm.DB, actor uint) error {
 	return nil
 }
 
-func networkEntryMutationSnapshot(row model.NetworkEntry) network.NetworkEntryMutationSnapshot {
-	return network.NetworkEntryMutationSnapshot{Entry: networkEntryRecordView(row), PathCiphertext: row.PathConfig}
+func forwardEndpointMutationSnapshot(row model.ProtocolEndpoint) network.NetworkEntryMutationSnapshot {
+	return network.NetworkEntryMutationSnapshot{Entry: forwardEndpointRecordView(row), PathCiphertext: row.ForwardPathConfig}
 }
 
-func networkEntryRecordView(row model.NetworkEntry) network.NetworkEntryRecord {
+func forwardEndpointRecordView(row model.ProtocolEndpoint) network.NetworkEntryRecord {
+	var endpointID uint
+	if row.ParentProtocolID != nil {
+		endpointID = *row.ParentProtocolID
+	}
+	sortOrder := row.SortOrder
 	return network.NetworkEntryRecord{
-		DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, DeliverySortOrder: row.DeliverySortOrder,
-		Network: row.Network, Name: row.Name, NodeID: row.NodeID, EndpointID: row.EndpointID,
-		Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.Enabled,
+		DeploymentMode: row.DeploymentMode, ID: row.ForwardPublicID(), ProxyPoolID: row.EgressProxyPoolID, ProxyPoolSelector: row.EgressPoolSelector, DeliverySortOrder: &sortOrder,
+		Network: row.ForwardNetwork, Name: row.Name, NodeID: row.NodeID, EndpointID: endpointID,
+		Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.IsActive,
 		Revision: row.Revision, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 }
 
-func networkEntryMutationModel(row network.NetworkEntryRecord, path string) model.NetworkEntry {
-	return model.NetworkEntry{
-		DeploymentMode: row.DeploymentMode, DeliverySortOrder: row.DeliverySortOrder, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, ID: row.ID,
-		Network: row.Network, Name: row.Name, NodeID: row.NodeID, EndpointID: row.EndpointID,
-		Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.Enabled,
-		PathConfig: path, Revision: row.Revision, CreatedAt: row.CreatedAt,
-	}
-}
-
-func networkEntryMutationPortAvailable(tx *gorm.DB, nodeID uint, port int, entryID uint) error {
+func networkEntryMutationPortAvailable(tx *gorm.DB, nodeID uint, port int, excludeRowID uint) error {
 	for _, query := range []*gorm.DB{
-		tx.Model(&model.NetworkEntry{}).Where("node_id = ? AND port = ? AND id <> ?", nodeID, port, entryID),
-		tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ? AND port = ?", nodeID, port),
+		tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ? AND port = ? AND id <> ?", nodeID, port, excludeRowID),
 		tx.Model(&model.PortForward{}).Where("node_id = ? AND port = ?", nodeID, port),
 		tx.Model(&model.ProtocolCredential{}).Where("node_id = ? AND listen_port = ?", nodeID, port),
 	} {
@@ -316,13 +390,15 @@ func networkEntryMutationPortAvailable(tx *gorm.DB, nodeID uint, port int, entry
 	return nil
 }
 
-func enqueueNetworkEntryMutationPublishes(tx *gorm.DB, entry model.NetworkEntry, actor uint) error {
-	var endpoint model.ProtocolEndpoint
-	if err := tx.First(&endpoint, entry.EndpointID).Error; err != nil {
-		return err
-	}
-	if err := EnqueueNodePublication(tx, endpoint.NodeID, endpoint.ID, actor); err != nil {
-		return err
+func enqueueForwardEndpointPublishes(tx *gorm.DB, entry model.ProtocolEndpoint, actor uint) error {
+	if entry.ParentProtocolID != nil && *entry.ParentProtocolID != 0 {
+		var endpoint model.ProtocolEndpoint
+		if err := tx.First(&endpoint, *entry.ParentProtocolID).Error; err != nil {
+			return err
+		}
+		if err := EnqueueNodePublication(tx, endpoint.NodeID, endpoint.ID, actor); err != nil {
+			return err
+		}
 	}
 	if entry.NodeID == 0 {
 		return nil
@@ -330,8 +406,12 @@ func enqueueNetworkEntryMutationPublishes(tx *gorm.DB, entry model.NetworkEntry,
 	return EnqueuePublication(tx, entry.NodeID, 0, actor)
 }
 
-func applyNetworkEntryMembershipMutations(tx *gorm.DB, admin model.User, entry model.NetworkEntry, change network.NetworkEntryMutationChange) ([]uint, error) {
+func applyForwardMembershipMutations(tx *gorm.DB, admin model.User, entry model.ProtocolEndpoint, change network.NetworkEntryMutationChange) ([]uint, error) {
 	taskIDs := make([]uint, 0, len(change.MembershipChanges))
+	var parentID uint
+	if entry.ParentProtocolID != nil {
+		parentID = *entry.ParentProtocolID
+	}
 	for _, item := range change.MembershipChanges {
 		var group model.NodeGroup
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&group, item.NodeGroupID).Error; err != nil {
@@ -340,8 +420,8 @@ func applyNetworkEntryMembershipMutations(tx *gorm.DB, admin model.User, entry m
 		if group.Revision != item.ExpectedRevision {
 			return nil, network.ErrNetworkEntryConflict
 		}
-		var existing model.NodeGroupNetworkEntry
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_group_id = ? AND network_entry_id = ?", group.ID, entry.ID).First(&existing).Error
+		var existing model.NodeGroupEndpoint
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_group_id = ? AND protocol_endpoint_id = ?", group.ID, entry.ID).First(&existing).Error
 		exists := err == nil
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -349,17 +429,17 @@ func applyNetworkEntryMembershipMutations(tx *gorm.DB, admin model.User, entry m
 		if exists == item.Member {
 			continue
 		}
-		if item.Member && !entry.Enabled {
+		if item.Member && !entry.IsActive {
 			return nil, &network.NetworkEntryMutationValidation{Message: "请先启用前置服务再加入节点组"}
 		}
-		if err := replaceNetworkEntryGroupMembership(tx, group.ID, entry, item.Member); err != nil {
+		if err := replaceForwardGroupMembership(tx, group.ID, entry, item.Member); err != nil {
 			return nil, err
 		}
 		group.Revision++
 		if err := tx.Model(&model.NodeGroup{}).Where("id = ? AND revision = ?", group.ID, item.ExpectedRevision).Update("revision", group.Revision).Error; err != nil {
 			return nil, err
 		}
-		taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, entry.EndpointID, change.CredentialProtocols, change.Now)
+		taskID, err := persistNetworkEntryReconcileTask(tx, admin, group, parentID, change.CredentialProtocols, change.Now)
 		if err != nil {
 			return nil, err
 		}
@@ -368,41 +448,27 @@ func applyNetworkEntryMembershipMutations(tx *gorm.DB, admin model.User, entry m
 	return taskIDs, nil
 }
 
-func replaceNetworkEntryGroupMembership(tx *gorm.DB, groupID uint, entry model.NetworkEntry, member bool) error {
-	var links []model.NodeGroupNetworkEntry
-	if err := tx.Where("node_group_id = ?", groupID).Order("sort_order, id").Find(&links).Error; err != nil {
-		return err
-	}
-	ids := make([]uint, 0, len(links)+1)
-	for _, link := range links {
-		if link.NetworkEntryID != entry.ID {
-			ids = append(ids, link.NetworkEntryID)
+func replaceForwardGroupMembership(tx *gorm.DB, groupID uint, entry model.ProtocolEndpoint, member bool) error {
+	if !member {
+		if err := tx.Where("node_group_id = ? AND protocol_endpoint_id = ?", groupID, entry.ID).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
+			return err
 		}
-	}
-	if member {
-		ids = append(ids, entry.ID)
-	}
-	remove := tx.Where("node_group_id = ?", groupID)
-	if len(ids) > 0 {
-		remove = remove.Where("network_entry_id NOT IN ?", ids)
-	}
-	if err := remove.Delete(&model.NodeGroupNetworkEntry{}).Error; err != nil {
-		return err
-	}
-	desired := make([]model.NodeGroupNetworkEntry, 0, len(ids))
-	for index, id := range ids {
-		desired = append(desired, model.NodeGroupNetworkEntry{NodeGroupID: groupID, NetworkEntryID: id, SortOrder: index})
-	}
-	if len(desired) > 0 {
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "node_group_id"}, {Name: "network_entry_id"}}, DoUpdates: clause.AssignmentColumns([]string{"sort_order"})}).CreateInBatches(&desired, 500).Error; err != nil {
+	} else {
+		var maxSort int
+		_ = tx.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", groupID).Select("COALESCE(MAX(sort_order), -1)").Scan(&maxSort).Error
+		link := model.NodeGroupEndpoint{NodeGroupID: groupID, ProtocolEndpointID: entry.ID, SortOrder: maxSort + 1}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "node_group_id"}, {Name: "protocol_endpoint_id"}}, DoNothing: true}).Create(&link).Error; err != nil {
 			return err
 		}
 	}
-	var endpoint model.ProtocolEndpoint
-	if err := tx.First(&endpoint, entry.EndpointID).Error; err != nil {
-		return err
+	if entry.ParentProtocolID != nil && *entry.ParentProtocolID != 0 {
+		var endpoint model.ProtocolEndpoint
+		if err := tx.First(&endpoint, *entry.ParentProtocolID).Error; err != nil {
+			return err
+		}
+		return EnqueueNodePublication(tx, endpoint.NodeID, endpoint.ID, 0)
 	}
-	return EnqueueNodePublication(tx, endpoint.NodeID, endpoint.ID, 0)
+	return nil
 }
 
 func persistNetworkEntryReconcileTask(tx *gorm.DB, admin model.User, group model.NodeGroup, endpointID uint, supported []string, now time.Time) (uint, error) {

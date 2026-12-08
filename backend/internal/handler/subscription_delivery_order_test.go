@@ -23,7 +23,8 @@ func TestSubscriptionDeliveryOrderInterleavesEntriesAndLandingWithoutPublishing(
 	if err := f.h.db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	second := model.NetworkEntry{Name: "second entry", NodeID: a.ID, EndpointID: endpoint.ID, Address: a.Address, Port: 23457, PublicPort: 23457, Enabled: true, Network: "tcp"}
+	parentID := endpoint.ID
+	second := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "second entry", NodeID: a.ID, ParentProtocolID: &parentID, Address: a.Address, Port: 23457, PublicPort: 23457, IsActive: true, ForwardNetwork: "tcp"}
 	if err := f.h.db.Create(&second).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestSubscriptionDeliveryOrderInterleavesEntriesAndLandingWithoutPublishing(
 		}
 	}
 	for _, id := range []uint{entry.ID, second.ID} {
-		if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: id}).Error; err != nil {
+		if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,9 +104,9 @@ func TestSubscriptionDeliveryOrderInterleavesEntriesAndLandingWithoutPublishing(
 	if w.Code != 200 {
 		t.Fatalf("edit: %s", w.Body.String())
 	}
-	var saved model.NetworkEntry
+	var saved model.ProtocolEndpoint
 	f.h.db.First(&saved, entry.ID)
-	if saved.DeliverySortOrder == nil || *saved.DeliverySortOrder != 2 {
+	if saved.SortOrder != 2 {
 		t.Fatal("entry edit reset order")
 	}
 }

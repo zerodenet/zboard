@@ -18,9 +18,8 @@ func bindSharedProxyPool(tx *gorm.DB, node, pool uint) error {
 func publishSharedProxyPool(tx *gorm.DB, pool, actor uint) error {
 	var nodes []uint
 	if e := tx.Raw(`SELECT node_id FROM node_proxy_pool_bindings WHERE proxy_pool_id=?
- UNION SELECT node_id FROM network_entries WHERE proxy_pool_id=? AND enabled=true AND deployment_mode='managed'
- UNION SELECT node_id FROM protocol_endpoints WHERE egress_proxy_pool_id=? AND is_active=true AND deleted_at IS NULL
- UNION SELECT node_id FROM node_proxy_pools WHERE id=? AND node_id IS NOT NULL AND node_id>0 ORDER BY node_id`, pool, pool, pool, pool).Scan(&nodes).Error; e != nil {
+ UNION SELECT node_id FROM protocol_endpoints WHERE egress_proxy_pool_id=? AND is_active=true AND deleted_at IS NULL AND deployment_mode<>'external' AND node_id IS NOT NULL AND node_id>0
+ UNION SELECT node_id FROM node_proxy_pools WHERE id=? AND node_id IS NOT NULL AND node_id>0 ORDER BY node_id`, pool, pool, pool).Scan(&nodes).Error; e != nil {
 		return e
 	}
 
@@ -59,15 +58,15 @@ func (s ProxyPoolMutations) SetProxyPoolNodeReference(ctx context.Context, actor
 			}
 			return auditProxyPoolReference(tx, actor, poolID, nodeID, true)
 		}
-		var references int64
-		if e := tx.Model(&model.NetworkEntry{}).Where("node_id=? AND proxy_pool_id=?", nodeID, poolID).Count(&references).Error; e != nil {
+		var forwardReferences int64
+		if e := tx.Model(&model.ProtocolEndpoint{}).Where("node_id=? AND egress_proxy_pool_id=? AND service_kind=?", nodeID, poolID, "forward").Count(&forwardReferences).Error; e != nil {
 			return e
 		}
-		if references > 0 {
-			return &network.ProxyPoolMutationValidation{Message: fmt.Sprintf("这台服务器仍有 %d 条前置服务引用该池，请先切换转发路径", references)}
+		if forwardReferences > 0 {
+			return &network.ProxyPoolMutationValidation{Message: fmt.Sprintf("这台服务器仍有 %d 条前置服务引用该池，请先切换转发路径", forwardReferences)}
 		}
 		var endpointReferences int64
-		if e := tx.Model(&model.ProtocolEndpoint{}).Where("node_id=? AND egress_proxy_pool_id=?", nodeID, poolID).Count(&endpointReferences).Error; e != nil {
+		if e := tx.Model(&model.ProtocolEndpoint{}).Where("node_id=? AND egress_proxy_pool_id=? AND service_kind<>?", nodeID, poolID, "forward").Count(&endpointReferences).Error; e != nil {
 			return e
 		}
 		if endpointReferences > 0 {

@@ -8,20 +8,36 @@ import (
 	"gorm.io/gorm"
 )
 
-// Page identities before decorating either kind. Large inventories never load
-// every forward entry merely to merge and paginate them in the browser.
+// Single-table unified query over protocol_endpoints (both listener and forward
+// service kinds) and node_group_endpoints, with zero UNION across legacy tables.
 func (s Inventory) serviceQuery(ctx context.Context, input network.ProtocolEndpointInventoryQuery) *gorm.DB {
-	listenerMembership, forwardMembership := "", ""
+	membershipJoin := ""
 	var identityArgs []any
 	if input.GroupID != 0 {
-		listenerMembership = " JOIN node_group_endpoints AS membership ON membership.protocol_endpoint_id = endpoint.id AND membership.node_group_id = ?"
-		forwardMembership = " JOIN node_group_network_entries AS membership ON membership.network_entry_id = entry.id AND membership.node_group_id = ?"
-		identityArgs = []any{input.GroupID, input.GroupID}
+		membershipJoin = " JOIN node_group_endpoints AS membership ON membership.protocol_endpoint_id = pe.id AND membership.node_group_id = ?"
+		identityArgs = []any{input.GroupID}
 	}
-	const liveEndpoint = "endpoint.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM nodes AS landing WHERE landing.id = endpoint.node_id AND landing.lifecycle_status = 'archived')"
-	identitySQL := `(SELECT 'listener' AS service_kind, endpoint.id, endpoint.id AS endpoint_id, endpoint.node_id, endpoint.node_id AS landing_node_id, endpoint.name, endpoint.protocol, endpoint.address, endpoint.port, endpoint.public_port, endpoint.is_active, endpoint.multiplier_milli, endpoint.sort_order, endpoint.updated_at FROM protocol_endpoints AS endpoint` + listenerMembership + ` WHERE ` + liveEndpoint + `
- UNION ALL SELECT 'forward' AS service_kind, entry.id, entry.endpoint_id, COALESCE(entry.node_id, endpoint.node_id) AS node_id, endpoint.node_id AS landing_node_id, entry.name, endpoint.protocol, entry.address, entry.port, entry.public_port, entry.enabled AS is_active, endpoint.multiplier_milli, COALESCE(entry.delivery_sort_order,endpoint.sort_order) AS sort_order, entry.updated_at
- FROM network_entries AS entry JOIN protocol_endpoints AS endpoint ON endpoint.id = entry.endpoint_id` + forwardMembership + ` WHERE ` + liveEndpoint + ` AND NOT EXISTS (SELECT 1 FROM nodes AS host WHERE host.id = entry.node_id AND host.lifecycle_status = 'archived'))`
+	identitySQL := `(SELECT
+		CASE WHEN pe.service_kind = 'forward' THEN 'forward' ELSE 'listener' END AS service_kind,
+		CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.legacy_entry_id, pe.id) ELSE pe.id END AS id,
+		CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.parent_protocol_id, 0) ELSE pe.id END AS endpoint_id,
+		CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.node_id, landing.node_id) ELSE pe.node_id END AS node_id,
+		CASE WHEN pe.service_kind = 'forward' THEN landing.node_id ELSE pe.node_id END AS landing_node_id,
+		pe.name,
+		CASE WHEN pe.service_kind = 'forward' THEN landing.protocol ELSE pe.protocol END AS protocol,
+		pe.address,
+		pe.port,
+		pe.public_port,
+		pe.is_active,
+		CASE WHEN pe.service_kind = 'forward' THEN landing.multiplier_milli ELSE pe.multiplier_milli END AS multiplier_milli,
+		pe.sort_order,
+		pe.updated_at
+	FROM protocol_endpoints AS pe
+	LEFT JOIN protocol_endpoints AS landing ON pe.service_kind = 'forward' AND landing.id = pe.parent_protocol_id` + membershipJoin + `
+	WHERE pe.deleted_at IS NULL
+	  AND (pe.service_kind <> 'forward' OR (landing.id IS NOT NULL AND landing.deleted_at IS NULL))
+	  AND NOT EXISTS (SELECT 1 FROM nodes AS host WHERE host.id = pe.node_id AND host.lifecycle_status = 'archived')
+	  AND (pe.service_kind <> 'forward' OR NOT EXISTS (SELECT 1 FROM nodes AS ln WHERE ln.id = landing.node_id AND ln.lifecycle_status = 'archived')))`
 	q := s.DB.WithContext(ctx).Table(identitySQL+" AS service", identityArgs...)
 	if input.ServiceKind != "all" {
 		q = q.Where("service.service_kind = ?", input.ServiceKind)

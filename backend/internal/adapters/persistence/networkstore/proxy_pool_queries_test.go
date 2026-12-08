@@ -35,7 +35,8 @@ func TestProxyPoolQueriesScopeAggregateAndRedact(t *testing.T) {
 	}
 	for index := 0; index < 2; index++ {
 		poolID := pools[0].ID
-		entry := model.NetworkEntry{Name: fmt.Sprintf("entry-%d", index), NodeID: 1, EndpointID: endpoint.ID, Port: 10000 + index, PublicPort: 10000 + index, Enabled: true, ProxyPoolID: &poolID}
+		parentID := endpoint.ID
+		entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: fmt.Sprintf("entry-%d", index), NodeID: 1, ParentProtocolID: &parentID, Port: 10000 + index, PublicPort: 10000 + index, IsActive: true, EgressProxyPoolID: &poolID}
 		if err := db.Create(&entry).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -271,9 +271,9 @@ func lockAvailableProtocolEndpointNodes(tx *gorm.DB, ids []uint) error {
 
 func validateProtocolEndpointTopology(tx *gorm.DB, endpoint network.ProtocolEndpointRecord) error {
 	if endpoint.ID != 0 {
-		query := tx.Model(&model.NetworkEntry{}).Where("endpoint_id = ?", endpoint.ID)
+		query := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND parent_protocol_id = ?", "forward", endpoint.ID)
 		if strings.EqualFold(endpoint.Protocol, "hysteria2") {
-			query = query.Where("node_id = ? OR network = ?", endpoint.NodeID, "tcp")
+			query = query.Where("node_id = ? OR forward_network = ?", endpoint.NodeID, "tcp")
 		} else {
 			query = query.Where("node_id = ?", endpoint.NodeID)
 		}
@@ -286,7 +286,7 @@ func validateProtocolEndpointTopology(tx *gorm.DB, endpoint network.ProtocolEndp
 		}
 	}
 	var entryPorts int64
-	if err := tx.Model(&model.NetworkEntry{}).Where("node_id = ? AND port = ?", endpoint.NodeID, endpoint.Port).Count(&entryPorts).Error; err != nil {
+	if err := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND node_id = ? AND port = ?", "forward", endpoint.NodeID, endpoint.Port).Count(&entryPorts).Error; err != nil {
 		return err
 	}
 	var forwardPorts int64

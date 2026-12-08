@@ -132,13 +132,6 @@ func (s Inventory) decorateNodes(ctx context.Context, rows []model.Node, counts 
 		for _, r := range endpointValues {
 			countByID[r.NodeID] += r.Count
 		}
-		var entryValues []countRow
-		if err := s.DB.WithContext(ctx).Model(&model.NetworkEntry{}).Select("node_id, COUNT(*) AS count").Where("node_id IN ? AND enabled = ?", ids, true).Group("node_id").Scan(&entryValues).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range entryValues {
-			countByID[r.NodeID] += r.Count
-		}
 	}
 	for _, r := range rows {
 		item := network.NodeInventoryItem{Node: nodeAdministrationRecord(r), EnabledProtocolCount: countByID[r.ID]}
@@ -200,7 +193,7 @@ func (s Inventory) Endpoint(ctx context.Context, id uint) (network.ProtocolEndpo
 func (s Inventory) NodeDiagnosticEndpoints(ctx context.Context, nodeID uint) ([]network.NodeDiagnosticEndpoint, error) {
 	var rows []network.NodeDiagnosticEndpoint
 	err := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{}).
-		Select("id, node_id, name, protocol, port").Where("node_id = ? AND is_active = ?", nodeID, true).
+		Select("id, node_id, name, protocol, port").Where("node_id = ? AND is_active = ? AND service_kind <> ?", nodeID, true, "forward").
 		Order("sort_order asc, id asc").Scan(&rows).Error
 	return rows, err
 }
@@ -215,7 +208,7 @@ func (s Inventory) AuthorizedProtocolEndpoints(ctx context.Context, userID uint,
 		Joins("JOIN subscriptions ON "+credentialstore.SubscriptionGroupMatch("subscriptions", "node_group_endpoints.node_group_id")).
 		Joins("JOIN nodes ON nodes.id = protocol_endpoints.node_id").
 		Where("subscriptions.user_id = ? AND subscriptions.status = ? AND subscriptions.end_at > ? AND subscriptions.flow_used < subscriptions.flow_total", userID, "active", now).
-		Where("protocol_endpoints.is_active = ? AND nodes.is_enabled = ? AND nodes.last_seen_at IS NOT NULL", true, true).
+		Where("protocol_endpoints.service_kind <> ? AND protocol_endpoints.is_active = ? AND nodes.is_enabled = ? AND nodes.last_seen_at IS NOT NULL", "forward", true, true).
 		Order("protocol_endpoints.sort_order asc, protocol_endpoints.id asc").Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -229,21 +222,18 @@ func (s Inventory) AuthorizedProtocolEndpoints(ctx context.Context, userID uint,
 
 func (s Inventory) SubscriptionDeliveryRelations(ctx context.Context, groupIDs []uint) ([]network.SubscriptionDeliveryRelation, error) {
 	relations := make([]network.SubscriptionDeliveryRelation, 0)
-	if err := s.DB.WithContext(ctx).Table("node_group_endpoints").
-		Select("node_group_endpoints.node_group_id, node_group_endpoints.protocol_endpoint_id, node_group_endpoints.sort_order AS group_sort_order, protocol_endpoints.sort_order AS global_sort_order").
-		Joins("JOIN protocol_endpoints ON protocol_endpoints.id = node_group_endpoints.protocol_endpoint_id").
-		Where("node_group_endpoints.node_group_id IN ?", groupIDs).Scan(&relations).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Table("node_group_endpoints AS membership").
+		Select(`membership.node_group_id,
+			CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.parent_protocol_id, 0) ELSE pe.id END AS protocol_endpoint_id,
+			CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.legacy_entry_id, pe.id) ELSE 0 END AS network_entry_id,
+			membership.sort_order AS group_sort_order,
+			pe.sort_order AS global_sort_order`).
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = membership.protocol_endpoint_id").
+		Where("membership.node_group_id IN ? AND pe.deleted_at IS NULL", groupIDs).
+		Scan(&relations).Error; err != nil {
 		return nil, err
 	}
-	entries := make([]network.SubscriptionDeliveryRelation, 0)
-	if err := s.DB.WithContext(ctx).Table("node_group_network_entries membership").
-		Select("membership.node_group_id, network_entries.endpoint_id AS protocol_endpoint_id, network_entries.id AS network_entry_id, membership.sort_order AS group_sort_order, COALESCE(network_entries.delivery_sort_order, protocol_endpoints.sort_order) AS global_sort_order").
-		Joins("JOIN network_entries ON network_entries.id = membership.network_entry_id").
-		Joins("JOIN protocol_endpoints ON protocol_endpoints.id = network_entries.endpoint_id").
-		Where("membership.node_group_id IN ?", groupIDs).Scan(&entries).Error; err != nil {
-		return nil, err
-	}
-	return append(relations, entries...), nil
+	return relations, nil
 }
 
 func runtimeNodeRecord(row model.Node) network.NodeRuntimeRecord {
@@ -253,7 +243,7 @@ func runtimeNodeRecord(row model.Node) network.NodeRuntimeRecord {
 }
 
 func (s Inventory) endpointQuery(ctx context.Context, input network.ProtocolEndpointInventoryQuery) *gorm.DB {
-	q := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{})
+	q := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{}).Where("protocol_endpoints.service_kind <> ?", "forward")
 	q = q.Where("protocol_endpoints.node_id NOT IN (?)", s.DB.Model(&model.Node{}).Select("id").Where("lifecycle_status = ?", "archived"))
 	if len(input.IDs) > 0 {
 		q = q.Where("protocol_endpoints.id IN ?", input.IDs)
@@ -724,31 +714,44 @@ func (s Inventory) ListNodeGroups(ctx context.Context, input network.NodeGroupIn
 		NodeGroupID uint
 		Count       int64
 	}
-	var counts []countRow
 	if len(ids) > 0 {
-		if err := s.DB.WithContext(ctx).Model(&model.NodeGroupEndpoint{}).Select("node_group_id, COUNT(*) AS count").Where("node_group_id IN ?", ids).Group("node_group_id").Scan(&counts).Error; err != nil {
+		type kindCountRow struct {
+			NodeGroupID uint
+			ServiceKind string
+			Count       int64
+		}
+		var kindCounts []kindCountRow
+		if err := s.DB.WithContext(ctx).Table("node_group_endpoints AS m").
+			Select("m.node_group_id, CASE WHEN pe.service_kind = 'forward' THEN 'forward' ELSE 'listener' END AS service_kind, COUNT(*) AS count").
+			Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+			Where("m.node_group_id IN ? AND pe.deleted_at IS NULL", ids).
+			Group("m.node_group_id, CASE WHEN pe.service_kind = 'forward' THEN 'forward' ELSE 'listener' END").
+			Scan(&kindCounts).Error; err != nil {
 			return page, err
 		}
-		for _, r := range counts {
-			endpointCounts[r.NodeGroupID] = r.Count
+		for _, r := range kindCounts {
+			if r.ServiceKind == "forward" {
+				entryCounts[r.NodeGroupID] = r.Count
+			} else {
+				endpointCounts[r.NodeGroupID] = r.Count
+			}
 		}
-		var endpointLinks []model.NodeGroupEndpoint
+		type memberRow struct {
+			NodeGroupID        uint
+			ProtocolEndpointID uint
+			LegacyEntryID      *uint
+			ServiceKind        string
+		}
+		var memberLinks []memberRow
 		if !input.Paged {
-			if err := s.DB.WithContext(ctx).Where("node_group_id IN ?", ids).Order("node_group_id asc, sort_order asc, id asc").Find(&endpointLinks).Error; err != nil {
+			if err := s.DB.WithContext(ctx).Table("node_group_endpoints AS m").
+				Select("m.node_group_id, m.protocol_endpoint_id, pe.legacy_entry_id, pe.service_kind").
+				Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+				Where("m.node_group_id IN ? AND pe.deleted_at IS NULL", ids).
+				Order("m.node_group_id asc, m.sort_order asc, m.id asc").
+				Scan(&memberLinks).Error; err != nil {
 				return page, err
 			}
-		}
-		var entryLinks []model.NodeGroupNetworkEntry
-		if input.Paged {
-			var entryValues []countRow
-			if err := s.DB.WithContext(ctx).Model(&model.NodeGroupNetworkEntry{}).Select("node_group_id, COUNT(*) AS count").Where("node_group_id IN ?", ids).Group("node_group_id").Scan(&entryValues).Error; err != nil {
-				return page, err
-			}
-			for _, row := range entryValues {
-				entryCounts[row.NodeGroupID] = row.Count
-			}
-		} else if err := s.DB.WithContext(ctx).Where("node_group_id IN ?", ids).Order("sort_order, id").Find(&entryLinks).Error; err != nil {
-			return page, err
 		}
 		var plans []countRow
 		if err := s.DB.WithContext(ctx).Table("(SELECT node_group_id FROM plans WHERE node_group_id IN ? UNION ALL SELECT node_group_id FROM plan_node_groups WHERE node_group_id IN ?) AS plan_groups", ids, ids).Select("node_group_id, COUNT(*) AS count").Group("node_group_id").Scan(&plans).Error; err != nil {
@@ -758,11 +761,16 @@ func (s Inventory) ListNodeGroups(ctx context.Context, input network.NodeGroupIn
 		for i := range groups {
 			byID[groups[i].ID] = &groups[i]
 		}
-		for _, r := range endpointLinks {
-			byID[r.NodeGroupID].ProtocolEndpointIDs = append(byID[r.NodeGroupID].ProtocolEndpointIDs, r.ProtocolEndpointID)
-		}
-		for _, r := range entryLinks {
-			byID[r.NodeGroupID].NetworkEntryIDs = append(byID[r.NodeGroupID].NetworkEntryIDs, r.NetworkEntryID)
+		for _, r := range memberLinks {
+			if r.ServiceKind == "forward" {
+				pubID := r.ProtocolEndpointID
+				if r.LegacyEntryID != nil && *r.LegacyEntryID != 0 {
+					pubID = *r.LegacyEntryID
+				}
+				byID[r.NodeGroupID].NetworkEntryIDs = append(byID[r.NodeGroupID].NetworkEntryIDs, pubID)
+			} else {
+				byID[r.NodeGroupID].ProtocolEndpointIDs = append(byID[r.NodeGroupID].ProtocolEndpointIDs, r.ProtocolEndpointID)
+			}
 		}
 		for _, r := range plans {
 			byID[r.NodeGroupID].PlanCount = r.Count
@@ -778,10 +786,7 @@ func (s Inventory) NodeGroup(ctx context.Context, id uint) (network.NodeGroupRec
 	if err := s.DB.WithContext(ctx).First(&g, id).Error; err != nil {
 		return network.NodeGroupRecord{}, inventoryError(err)
 	}
-	if err := s.DB.WithContext(ctx).Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", id).Order("sort_order asc, id asc").Pluck("protocol_endpoint_id", &g.ProtocolEndpointIDs).Error; err != nil {
-		return network.NodeGroupRecord{}, err
-	}
-	if err := s.DB.WithContext(ctx).Model(&model.NodeGroupNetworkEntry{}).Where("node_group_id = ?", id).Order("sort_order asc, id asc").Pluck("network_entry_id", &g.NetworkEntryIDs).Error; err != nil {
+	if err := loadNodeGroupMutationRelations(s.DB.WithContext(ctx), &g); err != nil {
 		return network.NodeGroupRecord{}, err
 	}
 	if err := s.DB.WithContext(ctx).Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?"), id, id).Count(&g.PlanCount).Error; err != nil {

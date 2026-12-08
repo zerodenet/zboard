@@ -94,7 +94,10 @@ func validateNodeGroupMembershipAvailability(tx *gorm.DB, group model.NodeGroup)
 	}
 	// Forward membership grants parent authentication without direct delivery.
 	var entries int64
-	if err := tx.Model(&model.NodeGroupNetworkEntry{}).Joins("JOIN network_entries ON network_entries.id = node_group_network_entries.network_entry_id").Where("node_group_id = ? AND network_entries.enabled = ?", group.ID, true).Count(&entries).Error; err != nil {
+	if err := tx.Table("node_group_endpoints AS m").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.service_kind = ? AND pe.deleted_at IS NULL AND pe.is_active = ?", group.ID, "forward", true).
+		Count(&entries).Error; err != nil {
 		return err
 	}
 	if entries > 0 {

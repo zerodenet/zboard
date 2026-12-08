@@ -37,7 +37,7 @@ func databaseModels() []interface{} {
 		&model.Task{}, &model.TaskItem{}, &model.MailDeliveryAttempt{}, &model.SubscriptionAlert{}, &model.SubscriptionAlertScan{}, &model.ProtocolDeployment{}, &model.QuotaEvent{},
 		&model.NodeKernelState{}, &model.NodeOperation{}, &model.NodeRetirement{}, &model.ProviderAccount{}, &model.ManagedDNSRecord{},
 		&model.ProviderOperation{}, &model.ManagedCertificate{}, &model.CertificateProtocolEndpoint{},
-		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.NetworkEntryFlowCursor{}, &model.NetworkEntryHour{}, &model.NodeGroupNetworkEntry{}, &model.PortForward{}, &model.PortForwardFlowCursor{}, &model.PortForwardHour{},
+		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntryFlowCursor{}, &model.NetworkEntryHour{}, &model.PortForward{}, &model.PortForwardFlowCursor{}, &model.PortForwardHour{},
 	}
 }
 
@@ -78,6 +78,9 @@ func runSQLiteMigrations(db *gorm.DB) error {
 		return err
 	}
 	if err := reconcileNetworkEntryTrafficSchema(db); err != nil {
+		return err
+	}
+	if err := reconcileUnifiedProtocolServicesSchema(db); err != nil {
 		return err
 	}
 	if err := reconcileNetworkHardDeleteSchema(db); err != nil {
@@ -327,9 +330,8 @@ func runSQLiteMigrations(db *gorm.DB) error {
 		}
 	}
 
-	// The SQLite schema inventory above owns table rebuilding for nullable node_id.
-	// Record parity only after confirming the newly introduced mode column exists.
-	if !db.Migrator().HasColumn(&model.NetworkEntry{}, "deployment_mode") {
+	// The unified protocol_endpoints schema owns nullable node_id and deployment_mode.
+	if !db.Migrator().HasColumn(&model.ProtocolEndpoint{}, "deployment_mode") {
 		return fmt.Errorf("external forward schema is incomplete")
 	}
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&schemaMigration{Version: "0027_external_forward_entries.up.sql", AppliedAt: time.Now().UTC()}).Error; err != nil {

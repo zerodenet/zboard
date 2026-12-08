@@ -18,9 +18,24 @@ func ReconcileNodePublishSchema(db *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	for _, statement := range statements {
-		if err := db.Exec(strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)).Error; err != nil {
-			return err
+	var unifiedApplied int64
+	if db.Migrator().HasTable("schema_migrations") {
+		_ = db.Table("schema_migrations").Where("version = ?", unifiedProtocolServicesVersion).Count(&unifiedApplied).Error
+	}
+	if unifiedApplied > 0 {
+		for _, statement := range statements {
+			if strings.HasPrefix(statement, "CREATE TABLE `network_entries`") || strings.HasPrefix(statement, "CREATE TABLE `node_group_network_entries`") {
+				continue
+			}
+			if err := db.Exec(strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)).Error; err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, statement := range statements {
+			if err := db.Exec(strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)).Error; err != nil {
+				return err
+			}
 		}
 	}
 	for _, column := range []struct {
@@ -34,30 +49,37 @@ func ReconcileNodePublishSchema(db *gorm.DB) error {
 		{&model.NodeConfigPublish{}, "AppliedConfigSHA256"},
 		{&model.NetworkEntry{}, "ListenAddress"},
 	} {
+		if unifiedApplied > 0 {
+			if _, isEntry := column.model.(*model.NetworkEntry); isEntry {
+				continue
+			}
+		}
 		if !db.Migrator().HasColumn(column.model, column.field) {
 			if err := db.Migrator().AddColumn(column.model, column.field); err != nil {
 				return fmt.Errorf("reconcile publication column %s: %w", column.field, err)
 			}
 		}
 	}
-	if !db.Migrator().HasColumn(&model.NetworkEntry{}, "DeliverySortOrder") {
-		if err := db.Migrator().AddColumn(&model.NetworkEntry{}, "DeliverySortOrder"); err != nil {
-			return err
+	if unifiedApplied == 0 {
+		if !db.Migrator().HasColumn(&model.NetworkEntry{}, "DeliverySortOrder") {
+			if err := db.Migrator().AddColumn(&model.NetworkEntry{}, "DeliverySortOrder"); err != nil {
+				return err
+			}
 		}
-	}
-	if !db.Migrator().HasColumn(&model.NetworkEntry{}, "ProxyPoolID") {
-		if err := db.Migrator().AddColumn(&model.NetworkEntry{}, "ProxyPoolID"); err != nil {
-			return err
+		if !db.Migrator().HasColumn(&model.NetworkEntry{}, "ProxyPoolID") {
+			if err := db.Migrator().AddColumn(&model.NetworkEntry{}, "ProxyPoolID"); err != nil {
+				return err
+			}
 		}
-	}
-	if !db.Migrator().HasIndex(&model.NetworkEntry{}, "idx_network_entries_proxy_pool_id") {
-		if err := db.Migrator().CreateIndex(&model.NetworkEntry{}, "ProxyPoolID"); err != nil {
-			return err
+		if !db.Migrator().HasIndex(&model.NetworkEntry{}, "idx_network_entries_proxy_pool_id") {
+			if err := db.Migrator().CreateIndex(&model.NetworkEntry{}, "ProxyPoolID"); err != nil {
+				return err
+			}
 		}
-	}
-	if !db.Migrator().HasConstraint(&model.NetworkEntry{}, "fk_network_entries_proxy_pool") {
-		if err := db.Migrator().CreateConstraint(&model.NetworkEntry{}, "ProxyPool"); err != nil {
-			return err
+		if !db.Migrator().HasConstraint(&model.NetworkEntry{}, "fk_network_entries_proxy_pool") {
+			if err := db.Migrator().CreateConstraint(&model.NetworkEntry{}, "ProxyPool"); err != nil {
+				return err
+			}
 		}
 	}
 	var nullable string

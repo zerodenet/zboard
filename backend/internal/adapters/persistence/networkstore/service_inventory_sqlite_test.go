@@ -48,12 +48,13 @@ func seedSQLiteServices(tb testing.TB, serviceCount int) *gorm.DB {
 	if err := db.CreateInBatches(&endpoints, 250).Error; err != nil {
 		tb.Fatal(err)
 	}
-	entries := make([]model.NetworkEntry, len(endpoints))
+	entries := make([]model.ProtocolEndpoint, len(endpoints))
 	direct := make([]model.NodeGroupEndpoint, len(endpoints))
 	deployments := make([]model.ProtocolDeployment, 0, len(endpoints)*2)
 	traffic := make([]model.ProtocolEndpointUsageDaily, 0, len(endpoints)*30)
 	for i, endpoint := range endpoints {
-		entries[i] = model.NetworkEntry{DeploymentMode: "external", EndpointID: endpoint.ID, Name: fmt.Sprintf("Forward %05d", i), Address: "entry.example.test", Port: 10000 + i, PublicPort: 10000 + i, Network: "tcp_udp", Enabled: true}
+		parentID := endpoint.ID
+		entries[i] = model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "external", Protocol: "forward", ParentProtocolID: &parentID, Name: fmt.Sprintf("Forward %05d", i), Address: "entry.example.test", Port: 10000 + i, PublicPort: 10000 + i, ForwardNetwork: "tcp_udp", IsActive: true}
 		direct[i] = model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: endpoint.ID, SortOrder: i}
 		for _, status := range []string{"failed", "succeeded"} {
 			deployments = append(deployments, model.ProtocolDeployment{NodeID: node.ID, ProtocolEndpointID: endpoint.ID, ConfigRevision: 1, Status: status})
@@ -65,9 +66,9 @@ func seedSQLiteServices(tb testing.TB, serviceCount int) *gorm.DB {
 	if err := db.Omit("node_id").CreateInBatches(&entries, 250).Error; err != nil {
 		tb.Fatal(err)
 	}
-	fronts := make([]model.NodeGroupNetworkEntry, len(entries))
+	fronts := make([]model.NodeGroupEndpoint, len(entries))
 	for i, entry := range entries {
-		fronts[i] = model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID, SortOrder: i}
+		fronts[i] = model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID, SortOrder: i}
 	}
 	for _, rows := range []any{&direct, &fronts, &deployments, &traffic} {
 		if err := db.CreateInBatches(rows, 500).Error; err != nil {

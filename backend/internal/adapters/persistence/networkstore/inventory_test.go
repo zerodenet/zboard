@@ -84,14 +84,15 @@ func TestNodeInventoryCountsActiveEndpointsAndEnabledEntriesOnOwningNode(t *test
 	if err := db.Model(&model.ProtocolEndpoint{}).Where("id = ?", endpoints[1].ID).Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	entries := []model.NetworkEntry{
-		{Name: "front-enabled", Network: "tcp_udp", NodeID: nodes[0].ID, EndpointID: endpoints[2].ID, Address: nodes[0].Address, Port: 3001, PublicPort: 3001, Enabled: true},
-		{Name: "front-disabled", Network: "tcp_udp", NodeID: nodes[0].ID, EndpointID: endpoints[2].ID, Address: nodes[0].Address, Port: 3002, PublicPort: 3002, Enabled: false},
+	parentID := endpoints[2].ID
+	entries := []model.ProtocolEndpoint{
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "front-enabled", ForwardNetwork: "tcp_udp", NodeID: nodes[0].ID, ParentProtocolID: &parentID, Address: nodes[0].Address, Port: 3001, PublicPort: 3001, IsActive: true},
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "front-disabled", ForwardNetwork: "tcp_udp", NodeID: nodes[0].ID, ParentProtocolID: &parentID, Address: nodes[0].Address, Port: 3002, PublicPort: 3002, IsActive: false},
 	}
 	if err := db.Create(&entries).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.NetworkEntry{}).Where("id = ?", entries[1].ID).Update("enabled", false).Error; err != nil {
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("id = ?", entries[1].ID).Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -216,7 +217,8 @@ func TestProtocolPublicationQueueOverridesOldDeploymentSnapshot(t *testing.T) {
 	if err := db.Create(&front).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{Name: "entry", Network: "tcp", NodeID: front.ID, EndpointID: endpoint.ID, Address: front.Address, Port: 1443, PublicPort: 443, Enabled: true, Revision: 1}
+	entryParentID := endpoint.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "entry", ForwardNetwork: "tcp", NodeID: front.ID, ParentProtocolID: &entryParentID, Address: front.Address, Port: 1443, PublicPort: 443, IsActive: true, Revision: 1}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}

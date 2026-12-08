@@ -60,11 +60,11 @@ func (q ProxyPoolQueries) ListProxyPools(ctx context.Context, actor, nodeID uint
 		var rows []row
 		query := tx.Model(&model.NodeProxyPool{}).
 			Select(`node_proxy_pools.*,
-				(SELECT COUNT(*) FROM network_entries WHERE network_entries.proxy_pool_id = node_proxy_pools.id) AS entry_count,
-				(SELECT COUNT(*) FROM protocol_endpoints WHERE protocol_endpoints.egress_proxy_pool_id = node_proxy_pools.id AND protocol_endpoints.deleted_at IS NULL) AS endpoint_count`).
+				(SELECT COUNT(*) FROM protocol_endpoints WHERE protocol_endpoints.egress_proxy_pool_id = node_proxy_pools.id AND protocol_endpoints.service_kind = 'forward' AND protocol_endpoints.deleted_at IS NULL) AS entry_count,
+				(SELECT COUNT(*) FROM protocol_endpoints WHERE protocol_endpoints.egress_proxy_pool_id = node_proxy_pools.id AND protocol_endpoints.service_kind <> 'forward' AND protocol_endpoints.deleted_at IS NULL) AS endpoint_count`).
 			Order("node_proxy_pools.id")
 		if nodeID > 0 {
-			query = query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM network_entries e WHERE e.proxy_pool_id=node_proxy_pools.id AND e.node_id=?) OR EXISTS (SELECT 1 FROM protocol_endpoints pe WHERE pe.egress_proxy_pool_id=node_proxy_pools.id AND pe.node_id=? AND pe.deleted_at IS NULL)", nodeID, nodeID, nodeID, nodeID)
+			query = query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM protocol_endpoints pe WHERE pe.egress_proxy_pool_id=node_proxy_pools.id AND pe.node_id=? AND pe.deleted_at IS NULL)", nodeID, nodeID, nodeID)
 		}
 		if err := query.Scan(&rows).Error; err != nil {
 			return err

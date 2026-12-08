@@ -198,11 +198,12 @@ func TestNetworkEntryDeliveryMySQLAndSQLiteConfirmationIsAtomicAndFrozen(t *test
 	if err := db.Create(&front).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{ID: 1, NodeID: front.ID, EndpointID: 1, Name: "managed", Network: "tcp", Address: "front.example.test", Port: 8443, PublicPort: 8443, Enabled: true, DeliveryRequired: true}
+	parentID := uint(1)
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: front.ID, ParentProtocolID: &parentID, Name: "managed", ForwardNetwork: "tcp", Address: "front.example.test", Port: 8443, PublicPort: 8443, IsActive: true, DeliveryRequired: true}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
-	target := network.NetworkEntryDeliveryTarget{NetworkEntryID: 1, MaterialSHA256: network.NetworkEntryDeliveryFingerprint(network.RuntimeConfigurationNetworkEntry{ID: entry.ID, NodeID: front.ID, EndpointID: 1, Network: entry.Network, Address: entry.Address, ListenAddress: entry.ListenAddress, Port: entry.Port, PublicPort: entry.PublicPort, Landing: network.RuntimeConfigurationLanding{Protocol: "shadowsocks", Address: "test", Port: 443, PublicPort: 443}})}
+	target := network.NetworkEntryDeliveryTarget{NetworkEntryID: entry.ForwardPublicID(), MaterialSHA256: network.NetworkEntryDeliveryFingerprint(network.RuntimeConfigurationNetworkEntry{ID: entry.ForwardPublicID(), NodeID: front.ID, EndpointID: 1, Network: entry.ForwardNetwork, Address: entry.Address, ListenAddress: entry.ListenAddress, Port: entry.Port, PublicPort: entry.PublicPort, Landing: network.RuntimeConfigurationLanding{Protocol: "shadowsocks", Address: "test", Port: 443, PublicPort: 443}})}
 	state := network.ConfigurationPublicationState{Repository: ConfigurationPublicationState{DB: db}}
 	started, err := state.Begin(ctx, network.ConfigurationPublicationRequest{NodeID: front.ID})
 	if err != nil {
@@ -259,7 +260,10 @@ func TestCredentialDeliveryDDLMySQLAndSQLiteMatchesRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, source := range []struct{ table, column string }{{"protocol_deployments", "credential_targets"}, {"protocol_credentials", "delivery_required"}, {"network_entries", "delivery_required"}} {
+	if err := db.AutoMigrate(&model.NetworkEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []struct{ table, column string }{{"protocol_deployments", "credential_targets"}, {"protocol_credentials", "delivery_required"}} {
 		if err := db.Migrator().DropColumn(source.table, source.column); err != nil {
 			t.Fatal(err)
 		}
@@ -465,7 +469,8 @@ func TestCredentialDeliveryMySQLAndSQLiteRepairsMissingGateWithoutLosingLease(t 
 	if err := db.Create(&front).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{ID: 1, NodeID: 2, EndpointID: 1, Name: "repair-entry", Network: "tcp", Address: "front.example.test", Port: 8443, PublicPort: 8443, Enabled: true, DeliveryRequired: true}
+	parentID := uint(1)
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: 2, ParentProtocolID: &parentID, Name: "repair-entry", ForwardNetwork: "tcp", Address: "front.example.test", Port: 8443, PublicPort: 8443, IsActive: true, DeliveryRequired: true}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +479,7 @@ func TestCredentialDeliveryMySQLAndSQLiteRepairsMissingGateWithoutLosingLease(t 
 	if err := db.Create(&queued).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"protocol_credentials", "network_entries"} {
+	for _, table := range []string{"protocol_credentials", "protocol_endpoints"} {
 		if err := db.Migrator().DropColumn(table, "delivery_required"); err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +502,7 @@ func TestCredentialDeliveryMySQLAndSQLiteRepairsMissingGateWithoutLosingLease(t 
 	if err := db.First(&pending, 2).Error; err != nil || pending.Generation != 1 || pending.Phase != "" {
 		t.Fatal("managed listener verification intent missing", err)
 	}
-	var repairedEntry model.NetworkEntry
+	var repairedEntry model.ProtocolEndpoint
 	if err := db.First(&repairedEntry, entry.ID).Error; err != nil || !repairedEntry.DeliveryRequired {
 		t.Fatal("listener repair defaulted to legacy availability", err)
 	}
@@ -522,7 +527,8 @@ func deletedEntryAcknowledgement(t *testing.T) {
 	if err := db.Create(&front).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{NodeID: front.ID, EndpointID: 1, Name: "late entry", Network: "tcp", Address: "front.test", Port: 8443, PublicPort: 8443, Enabled: true, DeliveryRequired: true}
+	parentID := uint(1)
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: front.ID, ParentProtocolID: &parentID, Name: "late entry", ForwardNetwork: "tcp", Address: "front.test", Port: 8443, PublicPort: 8443, IsActive: true, DeliveryRequired: true}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -551,9 +557,9 @@ func deletedEntryAcknowledgement(t *testing.T) {
 		}
 	}
 	var count int64
-	for _, row := range []any{&model.NetworkEntry{}, &model.NetworkEntryDeliveryConfirmation{}} {
+	for _, row := range []any{&model.ProtocolEndpoint{}, &model.NetworkEntryDeliveryConfirmation{}} {
 		q := db.Model(row)
-		if _, ok := row.(*model.NetworkEntry); ok {
+		if _, ok := row.(*model.ProtocolEndpoint); ok {
 			q = q.Where("id = ?", entry.ID)
 		} else {
 			q = q.Where("entry_id = ?", entry.ID)

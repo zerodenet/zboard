@@ -324,7 +324,7 @@ func TestForwardServiceMembershipChangesAreAtomicAndQueueCredentialReconcile(t *
 		t.Fatalf("stale group accepted: %d %s", response.Code, response.Body.String())
 	}
 	var count int64
-	f.h.db.Model(&model.NodeGroupNetworkEntry{}).Count(&count)
+	f.h.db.Model(&model.NodeGroupEndpoint{}).Count(&count)
 	if count != 0 {
 		t.Fatal("partial group assignment committed")
 	}

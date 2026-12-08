@@ -56,17 +56,25 @@ func proxyPoolDeletionCheck(tx *gorm.DB, row model.NodeProxyPool) (network.Delet
 			})
 		}
 	}
-	var entries []model.NetworkEntry
-	if err := tx.Where("proxy_pool_id = ?", row.ID).Order("id ASC").Find(&entries).Error; err != nil {
+	var allServices []model.ProtocolEndpoint
+	if err := tx.Where("egress_proxy_pool_id = ?", row.ID).Order("id ASC").Find(&allServices).Error; err != nil {
 		return check, err
 	}
-	var enabledNames []string
-	var disabledCount int
-	for _, entry := range entries {
-		if entry.Enabled {
-			enabledNames = append(enabledNames, entry.Name)
+	var enabledNames, activeEndpointNames []string
+	var disabledCount, inactiveEndpointCount int
+	for _, svc := range allServices {
+		if svc.ServiceKind == "forward" {
+			if svc.IsActive {
+				enabledNames = append(enabledNames, svc.Name)
+			} else {
+				disabledCount++
+			}
 		} else {
-			disabledCount++
+			if svc.IsActive {
+				activeEndpointNames = append(activeEndpointNames, svc.Name)
+			} else {
+				inactiveEndpointCount++
+			}
 		}
 	}
 	if len(enabledNames) > 0 {
@@ -86,19 +94,6 @@ func proxyPoolDeletionCheck(tx *gorm.DB, row model.NodeProxyPool) (network.Delet
 			Message: fmt.Sprintf("有 %d 条已停用的前置入口仍指向此代理池；删除时将自动解除这些入口的代理池引用。", disabledCount),
 			Href:    "/admin/protocols?kind=forward",
 		})
-	}
-	var endpoints []model.ProtocolEndpoint
-	if err := tx.Where("egress_proxy_pool_id = ?", row.ID).Order("id ASC").Find(&endpoints).Error; err != nil {
-		return check, err
-	}
-	var activeEndpointNames []string
-	var inactiveEndpointCount int
-	for _, endpoint := range endpoints {
-		if endpoint.IsActive {
-			activeEndpointNames = append(activeEndpointNames, endpoint.Name)
-		} else {
-			inactiveEndpointCount++
-		}
 	}
 	if len(activeEndpointNames) > 0 {
 		preview := strings.Join(activeEndpointNames[:min(len(activeEndpointNames), 3)], "、")
@@ -196,9 +191,6 @@ func (s ProxyPoolMutations) CommitProxyPoolMutation(ctx context.Context, actor u
 			if len(check.Blockers) > 0 {
 				return &network.DeletionBlocked{Check: check}
 			}
-			if err := tx.Model(&model.NetworkEntry{}).Where("proxy_pool_id = ? AND enabled = ?", row.ID, false).Updates(map[string]interface{}{"proxy_pool_id": nil, "proxy_pool_selector": ""}).Error; err != nil {
-				return err
-			}
 			if err := tx.Model(&model.ProtocolEndpoint{}).Where("egress_proxy_pool_id = ? AND is_active = ?", row.ID, false).Updates(map[string]interface{}{"egress_proxy_pool_id": nil, "egress_pool_selector": "", "egress_protocol": ""}).Error; err != nil {
 				return err
 			}
@@ -230,12 +222,12 @@ func (s ProxyPoolMutations) CommitProxyPoolMutation(ctx context.Context, actor u
 			} else if err := tx.Omit("NodeID").Save(&row).Error; err != nil {
 				return proxyPoolConstraintError(err)
 			}
-			var entries []model.NetworkEntry
-			if err := tx.Clauses(currentResourceReadLock(tx)).Where("proxy_pool_id = ?", row.ID).Order("id").Find(&entries).Error; err != nil {
+			var entries []model.ProtocolEndpoint
+			if err := tx.Clauses(currentResourceReadLock(tx)).Where("service_kind = ? AND egress_proxy_pool_id = ?", "forward", row.ID).Order("id").Find(&entries).Error; err != nil {
 				return err
 			}
 			for _, entry := range entries {
-				if entry.Network != "tcp" && !change.ConfigurationSupportsDatagram {
+				if entry.ForwardNetwork != "tcp" && entry.EgressPoolSelector == "" && !change.ConfigurationSupportsDatagram {
 					message := strings.TrimSpace(change.ConfigurationDatagramError)
 					if message == "" {
 						message = "代理池不支持 UDP 转发"

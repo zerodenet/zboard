@@ -42,7 +42,7 @@ func assertNetworkEntryCredentialDelivery(t *testing.T, f trafficReadFixture, a 
 	if err := f.h.db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -106,14 +106,14 @@ func assertNetworkEntryCredentialDelivery(t *testing.T, f trafficReadFixture, a 
 	if err != nil || len(nodes) != 2 {
 		t.Fatalf("stale telemetry or pending publication removed working routes: %v %v", nodes, err)
 	}
-	if err := f.h.db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID).Update("public_port", entry.PublicPort+1).Error; err != nil {
+	if err := f.h.db.Model(&model.ProtocolEndpoint{}).Where("id = ?", entry.ID).Update("public_port", entry.PublicPort+1).Error; err != nil {
 		t.Fatal(err)
 	}
 	changed, err := f.h.buildProjectedSubscriptionManifestNodes(context.Background(), []model.Subscription{sub}, subscriptionProjectionFilter{}, now)
 	if err != nil || len(changed) != 1 || changed[0].NetworkEntryID != 0 {
 		t.Fatal("old proof exposed changed listener binding or erased independent direct grant", len(changed), err)
 	}
-	if err := f.h.db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID).Update("public_port", entry.PublicPort).Error; err != nil {
+	if err := f.h.db.Model(&model.ProtocolEndpoint{}).Where("id = ?", entry.ID).Update("public_port", entry.PublicPort).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := f.h.db.Model(&model.Node{}).Where("id = ?", b.NodeID).Update("last_seen_at", nil).Error; err != nil {
@@ -131,7 +131,7 @@ func assertNetworkEntryCredentialDelivery(t *testing.T, f trafficReadFixture, a 
 		t.Fatalf("explicit B auth: %v", credentials)
 	}
 	// Removing direct access retains entry delivery and the shared credential.
-	if err := f.h.db.Where("node_group_id = ?", group.ID).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
+	if err := f.h.db.Where("node_group_id = ? AND protocol_endpoint_id = ?", group.ID, b.ID).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	nodes, err = f.h.buildProjectedSubscriptionManifestNodes(context.Background(), []model.Subscription{sub}, subscriptionProjectionFilter{}, now)
@@ -143,7 +143,7 @@ func assertNetworkEntryCredentialDelivery(t *testing.T, f trafficReadFixture, a 
 		t.Fatalf("retained entry lost runtime authorization: %v", credentials)
 	}
 	// Removal of the final grant rejects stale credentials immediately.
-	if err := f.h.db.Where("node_group_id = ?", group.ID).Delete(&model.NodeGroupNetworkEntry{}).Error; err != nil {
+	if err := f.h.db.Where("node_group_id = ?", group.ID).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	nodes, err = f.h.buildProjectedSubscriptionManifestNodes(context.Background(), []model.Subscription{sub}, subscriptionProjectionFilter{}, now)

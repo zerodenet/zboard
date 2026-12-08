@@ -32,16 +32,17 @@ func TestNetworkEntryQueriesAggregateRedactAndRemainBounded(t *testing.T) {
 	if err := db.Create(&secondGroup).Error; err != nil {
 		t.Fatal(err)
 	}
-	entries := []model.NetworkEntry{
-		{Name: "newer", Network: "tcp_udp", NodeID: 1, EndpointID: endpoint.ID, Address: "newer.example.test", Port: 1443, PublicPort: 2443, Enabled: true, PathConfig: "encrypted-path-secret", Revision: 2},
-		{Name: "older", Network: "tcp", NodeID: 1, EndpointID: endpoint.ID, Address: "older.example.test", Port: 1444, PublicPort: 2444, Enabled: true, Revision: 1},
+	parentID := endpoint.ID
+	entries := []model.ProtocolEndpoint{
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "newer", ForwardNetwork: "tcp_udp", NodeID: 1, ParentProtocolID: &parentID, Address: "newer.example.test", Port: 1443, PublicPort: 2443, IsActive: true, ForwardPathConfig: "encrypted-path-secret", Revision: 2},
+		{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "older", ForwardNetwork: "tcp", NodeID: 1, ParentProtocolID: &parentID, Address: "older.example.test", Port: 1444, PublicPort: 2444, IsActive: true, Revision: 1},
 	}
 	if err := db.Create(&entries).Error; err != nil {
 		t.Fatal(err)
 	}
-	links := []model.NodeGroupNetworkEntry{
-		{NodeGroupID: firstGroup.ID, NetworkEntryID: entries[0].ID, SortOrder: 8},
-		{NodeGroupID: secondGroup.ID, NetworkEntryID: entries[0].ID, SortOrder: 2},
+	links := []model.NodeGroupEndpoint{
+		{NodeGroupID: firstGroup.ID, ProtocolEndpointID: entries[0].ID, SortOrder: 8},
+		{NodeGroupID: secondGroup.ID, ProtocolEndpointID: entries[0].ID, SortOrder: 2},
 	}
 	if err := db.Create(&links).Error; err != nil {
 		t.Fatal(err)
@@ -92,12 +93,12 @@ func TestNetworkEntryQueriesAggregateRedactAndRemainBounded(t *testing.T) {
 		t.Fatalf("private path leaked: %s", payload)
 	}
 	firstQueryCount := counter.count.Load()
-	if firstQueryCount > 4 {
+	if firstQueryCount > 5 {
 		t.Fatalf("unexpected query count=%d", firstQueryCount)
 	}
 
 	for index := 0; index < 12; index++ {
-		entry := model.NetworkEntry{Name: fmt.Sprintf("bulk-%02d", index), Network: "tcp", NodeID: 1, EndpointID: endpoint.ID, Address: "bulk.example.test", Port: 15000 + index, PublicPort: 15000 + index, Enabled: true, Revision: 1}
+		entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: fmt.Sprintf("bulk-%02d", index), ForwardNetwork: "tcp", NodeID: 1, ParentProtocolID: &parentID, Address: "bulk.example.test", Port: 15000 + index, PublicPort: 15000 + index, IsActive: true, Revision: 1}
 		if err := db.Create(&entry).Error; err != nil {
 			t.Fatal(err)
 		}

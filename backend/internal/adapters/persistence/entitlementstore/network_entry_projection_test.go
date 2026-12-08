@@ -38,11 +38,12 @@ func TestNetworkEntryProjectionUsesFixedBatchAndEntryGrant(t *testing.T) {
 	if err := db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{Name: "front", Network: "tcp_udp", NodeID: nodes[0].ID, EndpointID: endpoint.ID, Address: "front.example", Port: 8443, PublicPort: 8443, Enabled: true, Revision: 1}
+	parentID := endpoint.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp_udp", Name: "front", RuntimeKey: "forward-entry-proj", Protocol: endpoint.Protocol, NodeID: nodes[0].ID, ParentProtocolID: &parentID, Address: "front.example", ListenAddress: "0.0.0.0", Port: 8443, PublicPort: 8443, IsActive: true, Revision: 1}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	credential := model.ProtocolCredential{SubscriptionID: 77, UserID: 9, ProtocolEndpointID: endpoint.ID, NodeID: endpoint.NodeID, CredentialID: "entry-credential", PrincipalKey: "entry-principal", Secret: "ciphertext", Status: "active", ExpiresAt: now.Add(time.Hour)}

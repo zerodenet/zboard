@@ -67,8 +67,8 @@ func TestNetworkEntryMutationsCommitEntryMembershipTaskAuditAndPublicationsAtomi
 	if err := db.First(&storedGroup, group.ID).Error; err != nil || storedGroup.Revision != 2 {
 		t.Fatalf("group=%+v error=%v", storedGroup, err)
 	}
-	var membership model.NodeGroupNetworkEntry
-	if err := db.Where("node_group_id = ? AND network_entry_id = ?", group.ID, result.Entry.ID).First(&membership).Error; err != nil {
+	var membership model.NodeGroupEndpoint
+	if err := db.Where("node_group_id = ? AND protocol_endpoint_id = ?", group.ID, result.Entry.ID).First(&membership).Error; err != nil {
 		t.Fatal(err)
 	}
 	var task model.Task
@@ -105,9 +105,14 @@ func TestNetworkEntryMutationConflictPermissionAndAuditFailureRollBackWholeGraph
 	if _, err := service.Save(context.Background(), 1, request); !errors.Is(err, network.ErrNetworkEntryConflict) {
 		t.Fatalf("group conflict error=%v", err)
 	}
-	for name, value := range map[string]any{"entries": &model.NetworkEntry{}, "memberships": &model.NodeGroupNetworkEntry{}, "tasks": &model.Task{}, "publishes": &model.NodeConfigPublish{}} {
+	for name, query := range map[string]*gorm.DB{
+		"entries":     db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ?", "forward"),
+		"memberships": db.Model(&model.NodeGroupEndpoint{}),
+		"tasks":       db.Model(&model.Task{}),
+		"publishes":   db.Model(&model.NodeConfigPublish{}),
+	} {
 		var count int64
-		if err := db.Model(value).Count(&count).Error; err != nil || count != 0 {
+		if err := query.Count(&count).Error; err != nil || count != 0 {
 			t.Fatalf("%s count=%d error=%v", name, count, err)
 		}
 	}
@@ -126,7 +131,7 @@ func TestNetworkEntryMutationConflictPermissionAndAuditFailureRollBackWholeGraph
 		t.Fatal(err)
 	}
 	var entries int64
-	if err := db.Model(&model.NetworkEntry{}).Count(&entries).Error; err != nil || entries != 0 {
+	if err := db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ?", "forward").Count(&entries).Error; err != nil || entries != 0 {
 		t.Fatalf("entry escaped audit rollback: count=%d error=%v", entries, err)
 	}
 	if err := db.Model(&model.User{}).Where("id = ?", 1).Update("is_admin", false).Error; err != nil {

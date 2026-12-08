@@ -36,7 +36,8 @@ func assertPlanGroupNodeWideRoutes(t *testing.T, base orderFixture) {
 		if err := db.Create(&front).Error; err != nil {
 			t.Fatal(err)
 		}
-		entry := model.NetworkEntry{EndpointID: target.ID, NodeID: front.ID, Name: fmt.Sprintf("front-route-%d", i), Network: "tcp", Address: "front.example.test", Port: 7000 + i, PublicPort: 7000 + i, Enabled: true}
+		parentID := target.ID
+		entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", ParentProtocolID: &parentID, NodeID: front.ID, Name: fmt.Sprintf("front-route-%d", i), ForwardNetwork: "tcp", Address: "front.example.test", Port: 7000 + i, PublicPort: 7000 + i, IsActive: true}
 		if err := db.Create(&entry).Error; err != nil {
 			t.Fatal(err)
 		}

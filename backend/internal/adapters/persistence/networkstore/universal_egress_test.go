@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
+	"github.com/zerodenet/zboard/backend/internal/datastore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 )
 
 func TestUniversalEgressProxyPoolForL7EndpointLifecycle(t *testing.T) {
 	db, _ := administrationFixture(t)
 	prepareProviderDirectory(t, db)
-	if err := db.AutoMigrate(&model.Installation{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.PortForward{}, &model.ProtocolCredential{}, &model.CertificateProtocolEndpoint{}, &model.ManagedCertificate{}, &model.NodeGroup{}, &model.NodeGroupEndpoint{}, &model.NodeGroupNetworkEntry{}, &model.Subscription{}, &model.Plan{}, &model.PlanNodeGroup{}, &model.NodeConfigPublish{}, &model.AuditLog{}); err != nil {
+	if err := db.AutoMigrate(&model.Installation{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.PortForward{}, &model.ProtocolCredential{}, &model.CertificateProtocolEndpoint{}, &model.ManagedCertificate{}, &model.NodeGroup{}, &model.NodeGroupEndpoint{}, &model.Subscription{}, &model.Plan{}, &model.PlanNodeGroup{}, &model.NodeConfigPublish{}, &model.AuditLog{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -135,7 +136,7 @@ func TestUniversalEgressProxyPoolForL7EndpointLifecycle(t *testing.T) {
 func TestNetworkEntryTunnelTrafficMetering(t *testing.T) {
 	db, _ := administrationFixture(t)
 	prepareProviderDirectory(t, db)
-	if err := db.AutoMigrate(&model.NetworkEntry{}, &model.NetworkEntryFlowCursor{}, &model.NetworkEntryHour{}, &model.NodeGroup{}, &model.NodeGroupNetworkEntry{}, &model.NodeConfigPublish{}); err != nil {
+	if err := db.AutoMigrate(&model.NetworkEntryFlowCursor{}, &model.NetworkEntryHour{}, &model.NodeGroup{}, &model.NodeGroupEndpoint{}, &model.NodeConfigPublish{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -148,10 +149,13 @@ func TestNetworkEntryTunnelTrafficMetering(t *testing.T) {
 		ID: 101, NodeID: landingNode.ID, Name: "JP VLESS", RuntimeKey: "rk-jp-vless",
 		Protocol: "vless", Address: "landing.example.com", ListenAddress: "::", Port: 443, PublicPort: 443, IsActive: true,
 	}
-	entry := model.NetworkEntry{
-		ID: 201, Name: "HK->JP Forward", NodeID: entryNode.ID, EndpointID: landing.ID,
-		DeploymentMode: "managed", Network: "tcp_udp", Address: "transit.example.com", ListenAddress: "0.0.0.0",
-		Port: 10443, PublicPort: 10443, Enabled: true, Revision: 1,
+	parentID := landing.ID
+	legacyID := uint(201)
+	entry := model.ProtocolEndpoint{
+		ID: 201, NodeID: entryNode.ID, ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp_udp",
+		ParentProtocolID: &parentID, LegacyEntryID: &legacyID, Name: "HK->JP Forward", RuntimeKey: "rk-fwd-201",
+		Protocol: "vless", Address: "transit.example.com", ListenAddress: "0.0.0.0",
+		Port: 10443, PublicPort: 10443, IsActive: true, Revision: 1,
 	}
 	for _, record := range []interface{}{&entryNode, &landingNode, &landing, &entry} {
 		if err := db.Create(record).Error; err != nil {
@@ -187,5 +191,124 @@ func TestNetworkEntryTunnelTrafficMetering(t *testing.T) {
 	}
 	if got.TunnelBytesToday != 2000 {
 		t.Fatalf("TunnelBytesToday = %d, want 2000", got.TunnelBytesToday)
+	}
+}
+
+func TestMigration0108ConsolidatesLegacyTablesIntoProtocolEndpoints(t *testing.T) {
+	db, _ := administrationFixture(t)
+	prepareProviderDirectory(t, db)
+
+	entryNode := model.Node{ID: 31, Name: "Legacy-Entry", Address: "entry.example.test", IsEnabled: true}
+	landingNode := model.Node{ID: 32, Name: "Legacy-Landing", Address: "landing.example.test", IsEnabled: true}
+	pool := model.NodeProxyPool{ID: 41, Name: "Legacy-Pool", Config: "enc:{}", Revision: 1}
+	group := model.NodeGroup{ID: 51, Name: "Legacy-Group", Code: "legacy-group", IsEnabled: true, Revision: 1}
+	landing := model.ProtocolEndpoint{
+		ID: 61, NodeID: landingNode.ID, Name: "Legacy-Landing-VLESS", RuntimeKey: "rk-legacy-61",
+		Protocol: "vless", Address: "landing.example.test", ListenAddress: "::", Port: 443, PublicPort: 443,
+		MultiplierMilli: 1500, IsActive: true,
+	}
+	for _, rec := range []any{&entryNode, &landingNode, &group, &landing} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Omit("node_id").Create(&pool).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate pre-0108 state: recreate legacy tables, seed managed + external rows + group links, remove 0108 marker.
+	if err := db.AutoMigrate(&model.NetworkEntry{}, &model.NodeGroupNetworkEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasColumn("network_entries", "delivery_required") {
+		if err := db.Exec("ALTER TABLE network_entries ADD COLUMN delivery_required integer NOT NULL DEFAULT 0").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec("DELETE FROM schema_migrations WHERE version = ?", "0108_unified_protocol_services.up.sql").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	poolID := pool.ID
+	managed := model.NetworkEntry{
+		ID: 77, DeploymentMode: "managed", NodeID: entryNode.ID, EndpointID: landing.ID,
+		ProxyPoolID: &poolID, ProxyPoolSelector: `{"mode":"target","target":"hk-1"}`,
+		Name: "Managed-HK", Network: "tcp_udp", Address: "entry.example.test", ListenAddress: "0.0.0.0",
+		Port: 18443, PublicPort: 18443, PathConfig: "enc:path", Enabled: true, DeliveryRequired: true, Revision: 3,
+	}
+	if err := db.Create(&managed).Error; err != nil {
+		t.Fatal(err)
+	}
+	external := model.NetworkEntry{
+		ID: 88, DeploymentMode: "external", EndpointID: landing.ID,
+		Name: "External-CDN", Network: "tcp", Address: "cdn.example.test",
+		Port: 443, PublicPort: 443, Enabled: true, DeliveryRequired: false, Revision: 2,
+	}
+	if err := db.Omit("node_id").Create(&external).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: managed.ID, SortOrder: 5}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: external.ID, SortOrder: 9}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Run full migration (twice to verify idempotency).
+	for range 2 {
+		if err := datastore.RunMigrations(db); err != nil {
+			t.Fatalf("RunMigrations(0108): %v", err)
+		}
+	}
+
+	// Legacy tables must be dropped.
+	if db.Migrator().HasTable("network_entries") {
+		t.Fatalf("legacy network_entries table still exists after 0108")
+	}
+	if db.Migrator().HasTable("node_group_network_entries") {
+		t.Fatalf("legacy node_group_network_entries table still exists after 0108")
+	}
+
+	// Verify both migrated forward rows exist in protocol_endpoints with preserved legacy_entry_id and properties.
+	var migratedManaged model.ProtocolEndpoint
+	if err := db.Where("service_kind = ? AND legacy_entry_id = ?", "forward", uint(77)).First(&migratedManaged).Error; err != nil {
+		t.Fatalf("migrated managed forward missing: %v", err)
+	}
+	if migratedManaged.NodeID != entryNode.ID || migratedManaged.ParentProtocolID == nil || *migratedManaged.ParentProtocolID != landing.ID ||
+		migratedManaged.EgressProxyPoolID == nil || *migratedManaged.EgressProxyPoolID != pool.ID ||
+		migratedManaged.EgressPoolSelector != `{"mode":"target","target":"hk-1"}` ||
+		migratedManaged.ForwardNetwork != "tcp_udp" || migratedManaged.ForwardPathConfig != "enc:path" ||
+		!migratedManaged.DeliveryRequired || migratedManaged.Revision != 3 {
+		t.Fatalf("migrated managed forward mismatch: %+v", migratedManaged)
+	}
+
+	var migratedExternal model.ProtocolEndpoint
+	if err := db.Where("service_kind = ? AND legacy_entry_id = ? AND node_id IS NULL", "forward", uint(88)).First(&migratedExternal).Error; err != nil {
+		t.Fatalf("migrated external forward missing or non-NULL node_id: %v", err)
+	}
+	if migratedExternal.DeploymentMode != "external" || migratedExternal.ParentProtocolID == nil || *migratedExternal.ParentProtocolID != landing.ID || migratedExternal.Revision != 2 {
+		t.Fatalf("migrated external forward mismatch: %+v", migratedExternal)
+	}
+
+	// Verify group memberships migrated into node_group_endpoints with sort order preserved.
+	var groupLinks []model.NodeGroupEndpoint
+	if err := db.Where("node_group_id = ?", group.ID).Order("sort_order ASC").Find(&groupLinks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(groupLinks) != 2 || groupLinks[0].ProtocolEndpointID != migratedManaged.ID || groupLinks[0].SortOrder != 5 ||
+		groupLinks[1].ProtocolEndpointID != migratedExternal.ID || groupLinks[1].SortOrder != 9 {
+		t.Fatalf("migrated group links mismatch: %+v", groupLinks)
+	}
+
+	// Verify NetworkEntryQueries exposes legacy IDs (77, 88) transparently.
+	items, err := (NetworkEntryQueries{DB: db}).ListNetworkEntries(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ListNetworkEntries after 0108: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 forward items after 0108, got %d", len(items))
+	}
+	if items[0].ID != 88 || items[1].ID != 77 || items[1].ProxyPoolSelector != `{"mode":"target","target":"hk-1"}` {
+		t.Fatalf("projected forward IDs/selector mismatch: %+v", items)
 	}
 }

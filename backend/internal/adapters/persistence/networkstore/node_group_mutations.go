@@ -176,10 +176,30 @@ func nodeGroupRecord(group model.NodeGroup) network.NodeGroupRecord {
 
 func loadNodeGroupMutationRelations(tx *gorm.DB, group *model.NodeGroup) error {
 	group.ProtocolEndpointIDs, group.NetworkEntryIDs = []uint{}, []uint{}
-	if err := tx.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", group.ID).Order("sort_order, id").Pluck("protocol_endpoint_id", &group.ProtocolEndpointIDs).Error; err != nil {
+	var rows []struct {
+		ProtocolEndpointID uint
+		LegacyEntryID      *uint
+		ServiceKind        string
+	}
+	if err := tx.Table("node_group_endpoints AS m").
+		Select("m.protocol_endpoint_id, pe.legacy_entry_id, pe.service_kind").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.deleted_at IS NULL", group.ID).
+		Order("m.sort_order, m.id").Scan(&rows).Error; err != nil {
 		return err
 	}
-	return tx.Model(&model.NodeGroupNetworkEntry{}).Where("node_group_id = ?", group.ID).Order("sort_order, id").Pluck("network_entry_id", &group.NetworkEntryIDs).Error
+	for _, r := range rows {
+		if r.ServiceKind == "forward" {
+			pubID := r.ProtocolEndpointID
+			if r.LegacyEntryID != nil && *r.LegacyEntryID != 0 {
+				pubID = *r.LegacyEntryID
+			}
+			group.NetworkEntryIDs = append(group.NetworkEntryIDs, pubID)
+		} else {
+			group.ProtocolEndpointIDs = append(group.ProtocolEndpointIDs, r.ProtocolEndpointID)
+		}
+	}
+	return nil
 }
 
 func replaceNodeGroupMutationEndpoints(tx *gorm.DB, groupID uint, endpointIDs []uint) ([]uint, error) {
@@ -190,7 +210,7 @@ func replaceNodeGroupMutationEndpoints(tx *gorm.DB, groupID uint, endpointIDs []
 			end = len(endpointIDs)
 		}
 		var batch []uint
-		if err := tx.Model(&model.ProtocolEndpoint{}).Where("id IN ? AND is_active = ?", endpointIDs[start:end], true).Pluck("id", &batch).Error; err != nil {
+		if err := tx.Model(&model.ProtocolEndpoint{}).Where("id IN ? AND service_kind <> ? AND is_active = ?", endpointIDs[start:end], "forward", true).Pluck("id", &batch).Error; err != nil {
 			return nil, err
 		}
 		activeIDs = append(activeIDs, batch...)
@@ -199,7 +219,10 @@ func replaceNodeGroupMutationEndpoints(tx *gorm.DB, groupID uint, endpointIDs []
 		return nil, &network.NodeGroupMutationValidation{Message: "节点组成员校验失败。", Fields: map[string]string{"protocol_endpoint_ids": fmt.Sprintf("协议端点 #%d 不存在或已停用，请重新选择。", missing)}}
 	}
 	var existing []model.NodeGroupEndpoint
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_group_id = ?", groupID).Find(&existing).Error; err != nil {
+	if err := tx.Table("node_group_endpoints AS m").Select("m.*").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.service_kind <> ?", groupID, "forward").
+		Find(&existing).Error; err != nil {
 		return nil, err
 	}
 	changed := changedNodeGroupEndpointIDs(existing, endpointIDs)
@@ -235,59 +258,71 @@ func replaceNodeGroupMutationEndpoints(tx *gorm.DB, groupID uint, endpointIDs []
 }
 
 func replaceNodeGroupMutationEntries(tx *gorm.DB, groupID uint, entryIDs []uint) ([]uint, error) {
-	entries := make([]model.NetworkEntry, 0, len(entryIDs))
+	desiredRowIDs := make([]uint, 0, len(entryIDs))
+	rowByPublic := map[uint]model.ProtocolEndpoint{}
 	if len(entryIDs) > 0 {
-		if err := tx.Model(&model.NetworkEntry{}).Select("network_entries.*").
-			Joins("JOIN protocol_endpoints ON protocol_endpoints.id = network_entries.endpoint_id").
-			Where("network_entries.id IN ? AND network_entries.enabled = ? AND protocol_endpoints.is_active = ?", entryIDs, true, true).
+		var entries []model.ProtocolEndpoint
+		if err := tx.Table("protocol_endpoints AS entry").Select("entry.*").
+			Joins("JOIN protocol_endpoints AS landing ON landing.id = entry.parent_protocol_id").
+			Where("entry.service_kind = ? AND entry.deleted_at IS NULL AND (entry.legacy_entry_id IN ? OR entry.id IN ?) AND entry.is_active = ? AND landing.is_active = ? AND landing.deleted_at IS NULL", "forward", entryIDs, entryIDs, true, true).
 			Find(&entries).Error; err != nil {
 			return nil, err
 		}
-		if len(entries) != len(entryIDs) {
-			return nil, &network.NodeGroupMutationValidation{Message: "节点组成员校验失败。", Fields: map[string]string{"network_entry_ids": "前置线路不存在、已停用或落地协议未启用，请重新选择。"}}
+		for _, entry := range entries {
+			rowByPublic[entry.ForwardPublicID()] = entry
+		}
+		for _, pubID := range entryIDs {
+			row, ok := rowByPublic[pubID]
+			if !ok {
+				return nil, &network.NodeGroupMutationValidation{Message: "节点组成员校验失败。", Fields: map[string]string{"network_entry_ids": "前置线路不存在、已停用或落地协议未启用，请重新选择。"}}
+			}
+			desiredRowIDs = append(desiredRowIDs, row.ID)
 		}
 	}
-	var existing []model.NodeGroupNetworkEntry
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_group_id = ?", groupID).Find(&existing).Error; err != nil {
+	var existing []model.NodeGroupEndpoint
+	if err := tx.Table("node_group_endpoints AS m").Select("m.*").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.service_kind = ?", groupID, "forward").
+		Find(&existing).Error; err != nil {
 		return nil, err
 	}
 	oldSet, newSet := map[uint]bool{}, map[uint]bool{}
 	for _, link := range existing {
-		oldSet[link.NetworkEntryID] = true
+		oldSet[link.ProtocolEndpointID] = true
 	}
-	for _, id := range entryIDs {
-		newSet[id] = true
+	for _, rowID := range desiredRowIDs {
+		newSet[rowID] = true
 	}
-	changedEntryIDs := make([]uint, 0)
+	changedRowIDs := make([]uint, 0)
+	removedRowIDs := make([]uint, 0)
 	for _, link := range existing {
-		if !newSet[link.NetworkEntryID] {
-			changedEntryIDs = append(changedEntryIDs, link.NetworkEntryID)
+		if !newSet[link.ProtocolEndpointID] {
+			changedRowIDs = append(changedRowIDs, link.ProtocolEndpointID)
+			removedRowIDs = append(removedRowIDs, link.ProtocolEndpointID)
 		}
 	}
-	for _, id := range entryIDs {
-		if !oldSet[id] {
-			changedEntryIDs = append(changedEntryIDs, id)
+	for _, rowID := range desiredRowIDs {
+		if !oldSet[rowID] {
+			changedRowIDs = append(changedRowIDs, rowID)
 		}
 	}
-	remove := tx.Where("node_group_id = ?", groupID)
-	if len(entryIDs) > 0 {
-		remove = remove.Where("network_entry_id NOT IN ?", entryIDs)
+	if len(removedRowIDs) > 0 {
+		if err := tx.Where("node_group_id = ? AND protocol_endpoint_id IN ?", groupID, removedRowIDs).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
+			return nil, err
+		}
 	}
-	if err := remove.Delete(&model.NodeGroupNetworkEntry{}).Error; err != nil {
-		return nil, err
-	}
-	links := make([]model.NodeGroupNetworkEntry, 0, len(entryIDs))
-	for index, id := range entryIDs {
-		links = append(links, model.NodeGroupNetworkEntry{NodeGroupID: groupID, NetworkEntryID: id, SortOrder: index})
+	links := make([]model.NodeGroupEndpoint, 0, len(desiredRowIDs))
+	for index, rowID := range desiredRowIDs {
+		links = append(links, model.NodeGroupEndpoint{NodeGroupID: groupID, ProtocolEndpointID: rowID, SortOrder: index})
 	}
 	if len(links) > 0 {
-		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "node_group_id"}, {Name: "network_entry_id"}}, DoUpdates: clause.AssignmentColumns([]string{"sort_order"})}).CreateInBatches(&links, 500).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "node_group_id"}, {Name: "protocol_endpoint_id"}}, DoUpdates: clause.AssignmentColumns([]string{"sort_order"})}).CreateInBatches(&links, 500).Error; err != nil {
 			return nil, err
 		}
 	}
 	endpointIDs := make([]uint, 0)
-	if len(changedEntryIDs) > 0 {
-		if err := tx.Model(&model.NetworkEntry{}).Where("id IN ?", changedEntryIDs).Distinct().Pluck("endpoint_id", &endpointIDs).Error; err != nil {
+	if len(changedRowIDs) > 0 {
+		if err := tx.Model(&model.ProtocolEndpoint{}).Where("id IN ? AND parent_protocol_id IS NOT NULL", changedRowIDs).Distinct().Pluck("parent_protocol_id", &endpointIDs).Error; err != nil {
 			return nil, err
 		}
 	}

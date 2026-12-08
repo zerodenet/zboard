@@ -159,7 +159,8 @@ func TestNodeGroupMutationRollbackConflictAndPermission(t *testing.T) {
 func TestNodeGroupMutationEntryGrantQueuesLandingPublicationAndRejectsInvalidEntry(t *testing.T) {
 	db, _ := administrationFixture(t)
 	endpoint, _ := seedNetworkEntryMutationFixture(t, db)
-	entry := model.NetworkEntry{Name: "front", Network: "tcp_udp", NodeID: 1, EndpointID: endpoint.ID, Address: "front.example.test", Port: 1666, PublicPort: 1666, Enabled: true, Revision: 1}
+	parentID := endpoint.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "front", ForwardNetwork: "tcp_udp", NodeID: 1, ParentProtocolID: &parentID, Address: "front.example.test", Port: 1666, PublicPort: 1666, IsActive: true, Revision: 1}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}

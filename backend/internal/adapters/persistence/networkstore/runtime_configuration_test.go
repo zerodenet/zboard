@@ -69,7 +69,8 @@ func TestRuntimeConfigurationLoadsConsistentNodeProjection(t *testing.T) {
 	if err := db.Create(&model.CertificateProtocolEndpoint{ManagedCertificateID: certificate.ID, ProtocolEndpointID: endpointA.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{ID: 1, Name: "runtime-entry", NodeID: nodeA.ID, EndpointID: endpointB.ID, Network: "tcp_udp", Address: "entry.example.test", Port: 9443, PublicPort: 9443, Enabled: true, Revision: 1}
+	parentID := endpointB.ID
+	entry := model.ProtocolEndpoint{ID: 101, ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "runtime-entry", NodeID: nodeA.ID, ParentProtocolID: &parentID, ForwardNetwork: "tcp_udp", Address: "entry.example.test", Port: 9443, PublicPort: 9443, IsActive: true, Revision: 1}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}

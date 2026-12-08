@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 
@@ -398,7 +400,14 @@ type ProtocolEndpoint struct {
 	DeliveryRevision      uint64         `json:"-" gorm:"not null;default:0;-:migration"`
 	DeletedAt             gorm.DeletedAt `json:"-"`
 	ID                    uint           `json:"id" gorm:"primaryKey"`
-	NodeID                uint           `json:"node_id" gorm:"index;not null"`
+	NodeID                uint           `json:"node_id" gorm:"index"`
+	ServiceKind           string         `json:"service_kind,omitempty" gorm:"size:16;not null;default:listener;index"`
+	DeploymentMode        string         `json:"deployment_mode,omitempty" gorm:"size:16;not null;default:managed"`
+	ForwardNetwork        string         `json:"forward_network,omitempty" gorm:"size:16;not null;default:''"`
+	ForwardPathConfig     string         `json:"-" gorm:"type:text"`
+	DeliveryRequired      bool           `json:"-" gorm:"not null;default:false;-:migration"`
+	Revision              uint64         `json:"revision,omitempty" gorm:"not null;default:1"`
+	LegacyEntryID         *uint          `json:"legacy_entry_id,omitempty" gorm:"uniqueIndex"`
 	Name                  string         `json:"name" gorm:"size:80;not null"`
 	RuntimeKey            string         `json:"-" gorm:"size:36;uniqueIndex;not null"`
 	Protocol              string         `json:"protocol" gorm:"size:32;not null"`
@@ -423,6 +432,31 @@ type ProtocolEndpoint struct {
 	SortOrder             int            `json:"sort_order" gorm:"default:0"`
 	CreatedAt             time.Time      `json:"created_at"`
 	UpdatedAt             time.Time      `json:"updated_at"`
+}
+
+func (e ProtocolEndpoint) ForwardPublicID() uint {
+	if e.LegacyEntryID != nil && *e.LegacyEntryID != 0 {
+		return *e.LegacyEntryID
+	}
+	return e.ID
+}
+
+func (e *ProtocolEndpoint) BeforeCreate(*gorm.DB) error {
+	if e.ServiceKind == "" {
+		e.ServiceKind = "listener"
+	}
+	if e.DeploymentMode == "" {
+		e.DeploymentMode = "managed"
+	}
+	if e.Revision == 0 {
+		e.Revision = 1
+	}
+	if e.ServiceKind == "forward" && e.RuntimeKey == "" {
+		var buf [16]byte
+		_, _ = rand.Read(buf[:])
+		e.RuntimeKey = "fwd-" + hex.EncodeToString(buf[:])
+	}
+	return nil
 }
 
 type NodeGroup struct {

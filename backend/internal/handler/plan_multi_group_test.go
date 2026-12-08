@@ -42,11 +42,12 @@ func assertPlanMultipleGroups(t *testing.T, base orderFixture) {
 	if err := f.db.First(&subscription, f.subscription).Error; err != nil {
 		t.Fatal(err)
 	}
-	entry := model.NetworkEntry{NodeID: f.added.NodeID, EndpointID: f.added.ID, PathConfig: "{}", Name: "external front", DeploymentMode: "external", Network: "tcp", Address: "front.example.test", Port: 443, PublicPort: 443, Enabled: true}
+	parentID := f.added.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "external", Protocol: "forward", NodeID: f.added.NodeID, ParentProtocolID: &parentID, ForwardPathConfig: "{}", Name: "external front", ForwardNetwork: "tcp", Address: "front.example.test", Port: 443, PublicPort: 443, IsActive: true}
 	if err := f.db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: f.group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.db.Create(&model.NodeGroupEndpoint{NodeGroupID: f.group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	plan, err := base.h.services.PlanUpdate.Update(ctx, 1, subscription.PlanID, commerce.PlanUpdateRequest{NodeGroupIDs: &groups, ExpectedRevision: &base.planRecord.Revision})

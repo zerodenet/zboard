@@ -55,14 +55,26 @@ func reconcileSharedProxyPools(db *gorm.DB) error {
 		if e := tx.Exec(insert, time.Now().UTC()).Error; e != nil {
 			return e
 		}
-		insert = "INSERT INTO node_proxy_pool_bindings(node_id,proxy_pool_id,created_at) SELECT DISTINCT node_id,proxy_pool_id,? FROM network_entries WHERE proxy_pool_id IS NOT NULL AND node_id IS NOT NULL AND node_id>0"
-		if IsSQLite(tx) {
-			insert = "INSERT OR IGNORE" + insert[len("INSERT"):]
-		} else {
-			insert = "INSERT IGNORE" + insert[len("INSERT"):]
-		}
-		if e := tx.Exec(insert, time.Now().UTC()).Error; e != nil {
-			return e
+		if tx.Migrator().HasTable("network_entries") {
+			insert = "INSERT INTO node_proxy_pool_bindings(node_id,proxy_pool_id,created_at) SELECT DISTINCT node_id,proxy_pool_id,? FROM network_entries WHERE proxy_pool_id IS NOT NULL AND node_id IS NOT NULL AND node_id>0"
+			if IsSQLite(tx) {
+				insert = "INSERT OR IGNORE" + insert[len("INSERT"):]
+			} else {
+				insert = "INSERT IGNORE" + insert[len("INSERT"):]
+			}
+			if e := tx.Exec(insert, time.Now().UTC()).Error; e != nil {
+				return e
+			}
+		} else if tx.Migrator().HasTable("protocol_endpoints") && tx.Migrator().HasColumn("protocol_endpoints", "egress_proxy_pool_id") {
+			insert = "INSERT INTO node_proxy_pool_bindings(node_id,proxy_pool_id,created_at) SELECT DISTINCT node_id,egress_proxy_pool_id,? FROM protocol_endpoints WHERE egress_proxy_pool_id IS NOT NULL AND node_id IS NOT NULL AND node_id>0"
+			if IsSQLite(tx) {
+				insert = "INSERT OR IGNORE" + insert[len("INSERT"):]
+			} else {
+				insert = "INSERT IGNORE" + insert[len("INSERT"):]
+			}
+			if e := tx.Exec(insert, time.Now().UTC()).Error; e != nil {
+				return e
+			}
 		}
 		if e := tx.Model(&model.NodeProxyPool{}).Where("node_id IS NOT NULL").UpdateColumn("node_id", nil).Error; e != nil {
 			return e

@@ -31,7 +31,8 @@ func TestSharedProxyPoolMigrationPreservesSourceAndOwnershipReferences(t *testin
 	if e := db.Create(&endpoint).Error; e != nil {
 		t.Fatal(e)
 	}
-	if e := db.Create(&model.NetworkEntry{Name: "old entry", NodeID: 2, EndpointID: endpoint.ID, Port: 12345, PublicPort: 12345, ProxyPoolID: &pool.ID}).Error; e != nil {
+	parentID := endpoint.ID
+	if e := db.Create(&model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "old entry", NodeID: 2, ParentProtocolID: &parentID, Port: 12345, PublicPort: 12345, EgressProxyPoolID: &pool.ID}).Error; e != nil {
 		t.Fatal(e)
 	}
 	if e := db.Where("version=?", sharedProxyPoolsVersion).Delete(&schemaMigration{}).Error; e != nil {

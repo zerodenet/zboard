@@ -229,12 +229,12 @@ func TestMySQLPublicationColumnMigrationsRestoreMissingBaselineTables(t *testing
 	// Simulate a recorded older baseline whose publication resources are absent,
 	// with the new column migrations still pending. Each migration must see the
 	// original table first, without pre-adding columns and duplicating its ALTER.
-	for _, name := range []string{"node_group_network_entries", "network_entries", "node_config_publishes"} {
+	for _, name := range []string{"node_config_publishes"} {
 		if err := h.db.Migrator().DropTable(name); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := h.db.Exec("DELETE FROM schema_migrations WHERE version IN ?", []string{"0034_network_entry_listen_address.up.sql", "0035_publication_capability_deferral.up.sql"}).Error; err != nil {
+	if err := h.db.Exec("DELETE FROM schema_migrations WHERE version IN ?", []string{"0035_publication_capability_deferral.up.sql"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := datastore.RunMigrations(h.db); err != nil {
@@ -243,8 +243,8 @@ func TestMySQLPublicationColumnMigrationsRestoreMissingBaselineTables(t *testing
 	if err := datastore.RunMigrations(h.db); err != nil {
 		t.Fatalf("repeated migration failed: %v", err)
 	}
-	if !h.db.Migrator().HasColumn(&model.NetworkEntry{}, "ListenAddress") {
-		t.Fatal("current network entry listen column absent")
+	if !h.db.Migrator().HasColumn(&model.ProtocolEndpoint{}, "ListenAddress") {
+		t.Fatal("current protocol endpoint listen column absent")
 	}
 	for _, field := range []string{"Deferred", "Reconciling", "Suspended", "Phase", "AppliedConfigSHA256"} {
 		if !h.db.Migrator().HasColumn(&model.NodeConfigPublish{}, field) {

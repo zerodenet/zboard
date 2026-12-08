@@ -22,16 +22,16 @@ func RemoveTopologyEntries(tx *gorm.DB, actor uint, selection TopologySelection)
 	if selected != 1 {
 		return 0, errors.New("exactly one topology removal selector is required")
 	}
-	query := tx.Model(&model.NetworkEntry{})
+	query := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ?", "forward")
 	switch {
 	case selection.NodeID != 0:
-		query = query.Where("node_id = ? OR endpoint_id IN (?)", selection.NodeID, tx.Model(&model.ProtocolEndpoint{}).Select("id").Where("node_id = ?", selection.NodeID))
+		query = query.Where("node_id = ? OR parent_protocol_id IN (?)", selection.NodeID, tx.Model(&model.ProtocolEndpoint{}).Select("id").Where("node_id = ? AND service_kind <> ?", selection.NodeID, "forward"))
 	case selection.EndpointID != 0:
-		query = query.Where("endpoint_id = ?", selection.EndpointID)
+		query = query.Where("parent_protocol_id = ?", selection.EndpointID)
 	default:
-		query = query.Where("id = ?", selection.EntryID)
+		query = query.Where("legacy_entry_id = ? OR id = ?", selection.EntryID, selection.EntryID)
 	}
-	var entries []model.NetworkEntry
+	var entries []model.ProtocolEndpoint
 	if err := query.Find(&entries).Error; err != nil {
 		return 0, err
 	}
@@ -48,17 +48,17 @@ func RemoveTopologyEntries(tx *gorm.DB, actor uint, selection TopologySelection)
 	}
 	// Capture affected groups before deleting their entry memberships.
 	var groupIDs []uint
-	if err := tx.Model(&model.NodeGroupNetworkEntry{}).Distinct().Where("network_entry_id IN ?", ids).Pluck("node_group_id", &groupIDs).Error; err != nil {
+	if err := tx.Model(&model.NodeGroupEndpoint{}).Distinct().Where("protocol_endpoint_id IN ?", ids).Pluck("node_group_id", &groupIDs).Error; err != nil {
 		return 0, err
 	}
-	groups := tx.Model(&model.NodeGroupNetworkEntry{}).Select("node_group_id").Where("network_entry_id IN ?", ids)
+	groups := tx.Model(&model.NodeGroupEndpoint{}).Select("node_group_id").Where("protocol_endpoint_id IN ?", ids)
 	if err := tx.Model(&model.NodeGroup{}).Where("id IN (?)", groups).Update("revision", gorm.Expr("revision + 1")).Error; err != nil {
 		return 0, err
 	}
-	if err := tx.Where("network_entry_id IN ?", ids).Delete(&model.NodeGroupNetworkEntry{}).Error; err != nil {
+	if err := tx.Where("protocol_endpoint_id IN ?", ids).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
 		return 0, err
 	}
-	if err := tx.Where("id IN ?", ids).Delete(&model.NetworkEntry{}).Error; err != nil {
+	if err := tx.Unscoped().Where("id IN ?", ids).Delete(&model.ProtocolEndpoint{}).Error; err != nil {
 		return 0, err
 	}
 	var admin model.User
@@ -70,8 +70,11 @@ func RemoveTopologyEntries(tx *gorm.DB, actor uint, selection TopologySelection)
 	var reconcileEndpoint uint
 	var reconcileProtocol string
 	for _, entry := range entries {
+		if entry.ParentProtocolID == nil || *entry.ParentProtocolID == 0 {
+			continue
+		}
 		var endpoint model.ProtocolEndpoint
-		if err := tx.First(&endpoint, entry.EndpointID).Error; err != nil {
+		if err := tx.First(&endpoint, *entry.ParentProtocolID).Error; err != nil {
 			return 0, err
 		}
 		if endpoint.NodeID != selection.NodeID {

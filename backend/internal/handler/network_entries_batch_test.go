@@ -26,7 +26,7 @@ func TestNetworkEntryBatchCreatesIXListenersAndRollsBackInvalidRows(t *testing.T
 		t.Fatalf("invalid batch status=%d: %s", w.Code, w.Body)
 	}
 	var entries, publications int64
-	if err := f.h.db.Model(&model.NetworkEntry{}).Where("node_id = ?", ix.ID).Count(&entries).Error; err != nil || entries != 0 {
+	if err := f.h.db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND node_id = ?", "forward", ix.ID).Count(&entries).Error; err != nil || entries != 0 {
 		t.Fatalf("partial entries after rollback: %d, error=%v", entries, err)
 	}
 	if err := f.h.db.Model(&model.NodeConfigPublish{}).Where("node_id = ?", ix.ID).Count(&publications).Error; err != nil || publications != 0 {

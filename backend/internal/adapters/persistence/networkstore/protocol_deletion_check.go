@@ -68,7 +68,7 @@ func protocolDeletionCheck(tx *gorm.DB, endpoint model.ProtocolEndpoint, node mo
 		return check, nil
 	}
 	var children int64
-	if err := tx.Model(&model.ProtocolEndpoint{}).Where("parent_protocol_id = ?", endpoint.ID).Count(&children).Error; err != nil {
+	if err := tx.Model(&model.ProtocolEndpoint{}).Where("parent_protocol_id = ? AND service_kind <> ?", endpoint.ID, "forward").Count(&children).Error; err != nil {
 		return check, err
 	}
 	if children > 0 {
@@ -79,8 +79,8 @@ func protocolDeletionCheck(tx *gorm.DB, endpoint model.ProtocolEndpoint, node mo
 		return check, err
 	}
 	check.Warnings = append(check.Warnings, groups...)
-	var entries []model.NetworkEntry
-	if err := tx.Where("endpoint_id = ?", endpoint.ID).Find(&entries).Error; err != nil {
+	var entries []model.ProtocolEndpoint
+	if err := tx.Where("service_kind = ? AND parent_protocol_id = ?", "forward", endpoint.ID).Find(&entries).Error; err != nil {
 		return check, err
 	}
 	nodes := []uint{node.ID}
@@ -104,13 +104,15 @@ func protocolDeletionCheck(tx *gorm.DB, endpoint model.ProtocolEndpoint, node mo
 
 // Check both direct and forwarded alternatives. Removing a landing endpoint
 // removes all of its entries; none can count as a surviving delivery path.
-func topologyDeletionGroupWarnings(tx *gorm.DB, endpointID, entryID uint, lock bool) ([]network.DeletionBlocker, error) {
+func topologyDeletionGroupWarnings(tx *gorm.DB, endpointID, forwardRowID uint, lock bool) ([]network.DeletionBlocker, error) {
 	var groups []model.NodeGroup
 	q := tx.Model(&model.NodeGroup{})
 	if endpointID != 0 {
-		q = q.Where("id IN (?) OR id IN (?)", tx.Model(&model.NodeGroupEndpoint{}).Select("node_group_id").Where("protocol_endpoint_id = ?", endpointID), tx.Table("node_group_network_entries AS m").Select("m.node_group_id").Joins("JOIN network_entries AS e ON e.id = m.network_entry_id").Where("e.endpoint_id = ?", endpointID))
+		q = q.Where("id IN (?)", tx.Table("node_group_endpoints AS m").Select("m.node_group_id").
+			Joins("JOIN protocol_endpoints AS p ON p.id = m.protocol_endpoint_id").
+			Where("p.id = ? OR (p.service_kind = ? AND p.parent_protocol_id = ?)", endpointID, "forward", endpointID))
 	} else {
-		q = q.Where("id IN (?)", tx.Model(&model.NodeGroupNetworkEntry{}).Select("node_group_id").Where("network_entry_id = ?", entryID))
+		q = q.Where("id IN (?)", tx.Model(&model.NodeGroupEndpoint{}).Select("node_group_id").Where("protocol_endpoint_id = ?", forwardRowID))
 	}
 	if lock {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
@@ -123,13 +125,25 @@ func topologyDeletionGroupWarnings(tx *gorm.DB, endpointID, entryID uint, lock b
 	closed := []string{"deleting", "archived"}
 	for _, group := range groups {
 		var direct, forward int64
-		if err := tx.Table("node_group_endpoints AS m").Joins("JOIN protocol_endpoints AS p ON p.id = m.protocol_endpoint_id").Joins("JOIN nodes AS n ON n.id = p.node_id").Where("m.node_group_id = ? AND p.id <> ?", group.ID, endpointID).Where(live, true, true, closed).Count(&direct).Error; err != nil {
+		if err := tx.Table("node_group_endpoints AS m").
+			Joins("JOIN protocol_endpoints AS p ON p.id = m.protocol_endpoint_id").
+			Joins("JOIN nodes AS n ON n.id = p.node_id").
+			Where("m.node_group_id = ? AND p.service_kind <> ? AND p.id <> ?", group.ID, "forward", endpointID).
+			Where(live, true, true, closed).Count(&direct).Error; err != nil {
 			return nil, err
 		}
 		if direct > 0 {
 			continue
 		}
-		if err := tx.Table("node_group_network_entries AS m").Joins("JOIN network_entries AS e ON e.id = m.network_entry_id").Joins("JOIN protocol_endpoints AS p ON p.id = e.endpoint_id").Joins("JOIN nodes AS n ON n.id = p.node_id").Joins("LEFT JOIN nodes AS h ON h.id = e.node_id").Where("m.node_group_id = ? AND p.id <> ? AND e.id <> ? AND e.enabled = ?", group.ID, endpointID, entryID, true).Where(live, true, true, closed).Where("e.node_id IS NULL OR e.node_id = 0 OR (h.is_enabled = ? AND h.lifecycle_status NOT IN ?)", true, closed).Count(&forward).Error; err != nil {
+		if err := tx.Table("node_group_endpoints AS m").
+			Joins("JOIN protocol_endpoints AS e ON e.id = m.protocol_endpoint_id").
+			Joins("JOIN protocol_endpoints AS p ON p.id = e.parent_protocol_id").
+			Joins("JOIN nodes AS n ON n.id = p.node_id").
+			Joins("LEFT JOIN nodes AS h ON h.id = e.node_id").
+			Where("m.node_group_id = ? AND e.service_kind = ? AND e.deleted_at IS NULL AND p.id <> ? AND e.id <> ? AND e.is_active = ?", group.ID, "forward", endpointID, forwardRowID, true).
+			Where(live, true, true, closed).
+			Where("e.node_id IS NULL OR e.node_id = 0 OR (h.is_enabled = ? AND h.lifecycle_status NOT IN ?)", true, closed).
+			Count(&forward).Error; err != nil {
 			return nil, err
 		}
 		if forward > 0 {

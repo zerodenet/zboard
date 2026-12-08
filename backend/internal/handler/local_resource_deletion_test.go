@@ -18,7 +18,7 @@ func TestNodeDeletionRollsBackAssociationsWhenDeleteFails(t *testing.T) {
 	if err := f.h.db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.h.db.Where("1 = 1").Delete(&model.NodeConfigPublish{})
@@ -40,11 +40,12 @@ func TestNodeDeletionRollsBackAssociationsWhenDeleteFails(t *testing.T) {
 	if err := executor.RunOne(t.Context()); err == nil {
 		t.Fatal("delete failure was ignored")
 	}
-	if err := f.h.db.First(&entry, entry.ID).Error; err != nil {
+	var retainedEntry model.ProtocolEndpoint
+	if err := f.h.db.First(&retainedEntry, entry.ID).Error; err != nil {
 		t.Fatal("failed deletion lost entry")
 	}
 	var links int64
-	f.h.db.Model(&model.NodeGroupNetworkEntry{}).Where("network_entry_id = ?", entry.ID).Count(&links)
+	f.h.db.Model(&model.NodeGroupEndpoint{}).Where("protocol_endpoint_id = ?", entry.ID).Count(&links)
 	if links != 1 {
 		t.Fatal("failed deletion lost group link")
 	}
@@ -76,7 +77,7 @@ func TestActiveProtocolDeletionClearsReferencesAndQueuesWithoutSSH(t *testing.T)
 	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: b.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := f.h.db.Model(&group).Update("is_enabled", false).Error; err != nil {
@@ -89,7 +90,7 @@ func TestActiveProtocolDeletionClearsReferencesAndQueuesWithoutSSH(t *testing.T)
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	var entries, links, queued int64
-	f.h.db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID).Count(&entries)
+	f.h.db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?)", "forward", entry.ID, entry.ID).Count(&entries)
 	f.h.db.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", group.ID).Count(&links)
 	f.h.db.Model(&model.NodeConfigPublish{}).Where("node_id IN ?", []uint{a.ID, b.NodeID}).Count(&queued)
 	if entries != 0 || links != 0 || queued != 2 {

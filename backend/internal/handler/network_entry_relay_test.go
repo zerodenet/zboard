@@ -117,7 +117,8 @@ func TestNetworkEntryRealTCPUDPForwarding(t *testing.T) {
 			if err := f.h.db.Save(&b).Error; err != nil {
 				t.Fatal(err)
 			}
-			entry := model.NetworkEntry{Name: "opaque", NodeID: a.ID, EndpointID: b.ID, Address: "127.0.0.1", Port: entryPort, PublicPort: entryPort, Enabled: true}
+			parentID := b.ID
+			entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "opaque", NodeID: a.ID, ParentProtocolID: &parentID, Address: "127.0.0.1", Port: entryPort, PublicPort: entryPort, IsActive: true}
 			if mode != "direct" {
 				first, second := freePort(), freePort()
 				for _, port := range []int{first, second} {
@@ -142,15 +143,15 @@ func TestNetworkEntryRealTCPUDPForwarding(t *testing.T) {
 					if err := f.h.db.Create(&pool).Error; err != nil {
 						t.Fatal(err)
 					}
-					entry.ProxyPoolID = &pool.ID
+					entry.EgressProxyPoolID = &pool.ID
 				}
-				entry.PathConfig, err = f.h.credentialCipher.Encrypt(raw)
+				entry.ForwardPathConfig, err = f.h.credentialCipher.Encrypt(raw)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			if entry.ProxyPoolID != nil {
-				entry.PathConfig = ""
+			if entry.EgressProxyPoolID != nil {
+				entry.ForwardPathConfig = ""
 			}
 			if err := f.h.db.Create(&entry).Error; err != nil {
 				t.Fatal(err)
@@ -160,11 +161,13 @@ func TestNetworkEntryRealTCPUDPForwarding(t *testing.T) {
 				for i := 0; i < 2; i++ {
 					extra := entry
 					extra.ID = 0
+					extra.RuntimeKey = ""
+					extra.LegacyEntryID = nil
 					extra.Name = fmt.Sprintf("extra-%d", i)
 					extra.Port = freePort()
 					extra.PublicPort = extra.Port
 					if i == 1 {
-						extra.ProxyPoolID = nil
+						extra.EgressProxyPoolID = nil
 					}
 					if err := f.h.db.Create(&extra).Error; err != nil {
 						t.Fatal(err)
@@ -227,7 +230,8 @@ func TestNetworkEntryRealTCPUDPForwarding(t *testing.T) {
 			if err := f.h.db.Save(&b).Error; err != nil {
 				t.Fatal(err)
 			}
-			entry := model.NetworkEntry{Name: "B authentication", NodeID: a.ID, EndpointID: b.ID, Address: "127.0.0.1", Port: aPort, PublicPort: aPort, Network: "tcp", Enabled: true}
+			parentID := b.ID
+			entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "B authentication", NodeID: a.ID, ParentProtocolID: &parentID, Address: "127.0.0.1", Port: aPort, PublicPort: aPort, ForwardNetwork: "tcp", IsActive: true}
 			if mode == "shared_pool" {
 				hopPort := freePort()
 				start(t, map[string]interface{}{"inbounds": []interface{}{map[string]interface{}{"tag": "hop", "listen": map[string]interface{}{"address": "127.0.0.1", "port": hopPort}, "protocol": map[string]interface{}{"type": "socks5"}}}, "route": map[string]interface{}{"final": map[string]interface{}{"type": "direct"}}}, hopPort)
@@ -240,7 +244,7 @@ func TestNetworkEntryRealTCPUDPForwarding(t *testing.T) {
 				if err := f.h.db.Create(&pool).Error; err != nil {
 					t.Fatal(err)
 				}
-				entry.ProxyPoolID = &pool.ID
+				entry.EgressProxyPoolID = &pool.ID
 			}
 			if err := f.h.db.Create(&entry).Error; err != nil {
 				t.Fatal(err)

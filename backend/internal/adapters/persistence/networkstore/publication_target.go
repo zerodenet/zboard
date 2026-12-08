@@ -24,16 +24,16 @@ func (s PublicationTargets) Resolve(ctx context.Context, item network.Publicatio
 		return network.PublicationTarget{}, false, nil
 	}
 	var endpoint model.ProtocolEndpoint
-	if err := db.Select("id").Where("node_id = ?", item.NodeID).Order("id").Limit(1).Find(&endpoint).Error; err != nil {
+	if err := db.Select("id").Where("node_id = ? AND service_kind <> ?", item.NodeID, "forward").Order("id").Limit(1).Find(&endpoint).Error; err != nil {
 		return network.PublicationTarget{}, false, err
 	}
 	if endpoint.ID == 0 {
-		// A fronting node legitimately has no protocol implementation of its own.
+		// A fronting node legitimately has no listener endpoint of its own.
 		// A previously published node must also remain eligible so removal of its
-		// last endpoint or entry can clear the old remote runtime configuration.
+		// last endpoint or forward service can clear the old remote configuration.
 		var entryCount int64
-		if err := db.Model(&model.NetworkEntry{}).
-			Where("node_id = ? AND enabled = ?", item.NodeID, true).
+		if err := db.Model(&model.ProtocolEndpoint{}).
+			Where("node_id = ? AND service_kind = ? AND is_active = ?", item.NodeID, "forward", true).
 			Count(&entryCount).Error; err != nil {
 			return network.PublicationTarget{}, false, err
 		}

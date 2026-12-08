@@ -75,7 +75,8 @@ func TestProxyPoolMutationsCommitSecretsConstraintsAuditAndPublicationAtomically
 		t.Fatal(err)
 	}
 	poolID := created.ID
-	entry := model.NetworkEntry{Name: "udp-entry", NodeID: 1, EndpointID: endpoint.ID, Network: "tcp_udp", Port: 1443, PublicPort: 1443, Enabled: true, ProxyPoolID: &poolID}
+	parentID := endpoint.ID
+	entry := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", Name: "udp-entry", NodeID: 1, ParentProtocolID: &parentID, ForwardNetwork: "tcp_udp", Port: 1443, PublicPort: 1443, IsActive: true, EgressProxyPoolID: &poolID}
 	if err := db.Create(&entry).Error; err != nil {
 		t.Fatal(err)
 	}

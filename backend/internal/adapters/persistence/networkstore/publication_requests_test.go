@@ -24,7 +24,8 @@ func TestPublicationRequestsQueueTopologyAtomically(t *testing.T) {
 	if err := db.Create(&endpoint).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.NetworkEntry{ID: 20, NodeID: 2, EndpointID: endpoint.ID, Name: "front", Address: "front.example", Port: 8443, PublicPort: 8443, Network: "tcp_udp", Enabled: true, Revision: 1}).Error; err != nil {
+	parentID := endpoint.ID
+	if err := db.Create(&model.ProtocolEndpoint{ID: 20, ServiceKind: "forward", DeploymentMode: "managed", Protocol: "forward", NodeID: 2, ParentProtocolID: &parentID, Name: "front", Address: "front.example", Port: 8443, PublicPort: 8443, ForwardNetwork: "tcp_udp", IsActive: true, Revision: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	store := PublicationRequests{DB: db}

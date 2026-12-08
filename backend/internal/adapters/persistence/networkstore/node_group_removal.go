@@ -123,9 +123,6 @@ func (s NodeGroupRemoval) RemoveNodeGroup(ctx context.Context, actor, id uint) (
 		if err := tx.Where("node_group_id = ?", group.ID).Delete(&model.NodeGroupEndpoint{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("node_group_id = ?", group.ID).Delete(&model.NodeGroupNetworkEntry{}).Error; err != nil {
-			return err
-		}
 		if err := tx.Delete(&group).Error; err != nil {
 			return err
 		}
@@ -161,33 +158,25 @@ func nodeGroupRemovalAdministrator(tx *gorm.DB, actor uint) error {
 
 func nodeGroupBoundNodeIDs(tx *gorm.DB, groupID uint) ([]uint, error) {
 	closed := []string{"deleting", "archived"}
-	var directNodes, entryLandingNodes, entryHostNodes []uint
+	var hostNodes, landingNodes []uint
 	if err := tx.Table("node_group_endpoints AS link").
 		Joins("JOIN protocol_endpoints AS endpoint ON endpoint.id = link.protocol_endpoint_id").
 		Joins("JOIN nodes ON nodes.id = endpoint.node_id").
-		Where("link.node_group_id = ? AND endpoint.deleted_at IS NULL AND nodes.lifecycle_status NOT IN ?", groupID, closed).
-		Distinct().Pluck("endpoint.node_id", &directNodes).Error; err != nil {
+		Where("link.node_group_id = ? AND endpoint.deleted_at IS NULL AND endpoint.node_id > 0 AND nodes.lifecycle_status NOT IN ?", groupID, closed).
+		Distinct().Pluck("endpoint.node_id", &hostNodes).Error; err != nil {
 		return nil, err
 	}
-	if err := tx.Table("node_group_network_entries AS link").
-		Joins("JOIN network_entries AS entry ON entry.id = link.network_entry_id").
-		Joins("JOIN protocol_endpoints AS endpoint ON endpoint.id = entry.endpoint_id").
-		Joins("JOIN nodes ON nodes.id = endpoint.node_id").
-		Where("link.node_group_id = ? AND endpoint.deleted_at IS NULL AND nodes.lifecycle_status NOT IN ?", groupID, closed).
-		Distinct().Pluck("endpoint.node_id", &entryLandingNodes).Error; err != nil {
+	if err := tx.Table("node_group_endpoints AS link").
+		Joins("JOIN protocol_endpoints AS entry ON entry.id = link.protocol_endpoint_id").
+		Joins("JOIN protocol_endpoints AS landing ON landing.id = entry.parent_protocol_id").
+		Joins("JOIN nodes ON nodes.id = landing.node_id").
+		Where("link.node_group_id = ? AND entry.service_kind = ? AND entry.deleted_at IS NULL AND landing.deleted_at IS NULL AND nodes.lifecycle_status NOT IN ?", groupID, "forward", closed).
+		Distinct().Pluck("landing.node_id", &landingNodes).Error; err != nil {
 		return nil, err
 	}
-	if err := tx.Table("node_group_network_entries AS link").
-		Joins("JOIN network_entries AS entry ON entry.id = link.network_entry_id").
-		Joins("JOIN nodes ON nodes.id = entry.node_id").
-		Where("link.node_group_id = ? AND entry.node_id > 0 AND nodes.lifecycle_status NOT IN ?", groupID, closed).
-		Distinct().Pluck("entry.node_id", &entryHostNodes).Error; err != nil {
-		return nil, err
-	}
-	combined := make([]uint, 0, len(directNodes)+len(entryLandingNodes)+len(entryHostNodes))
-	combined = append(combined, directNodes...)
-	combined = append(combined, entryLandingNodes...)
-	combined = append(combined, entryHostNodes...)
+	combined := make([]uint, 0, len(hostNodes)+len(landingNodes))
+	combined = append(combined, hostNodes...)
+	combined = append(combined, landingNodes...)
 	return uniqueSortedIDs(combined), nil
 }
 
@@ -200,10 +189,16 @@ func nodeGroupDeletionCheck(tx *gorm.DB, group model.NodeGroup) (network.Deletio
 		Effects:  []string{},
 	}
 	var endpointCount, entryCount int64
-	if err := tx.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", group.ID).Count(&endpointCount).Error; err != nil {
+	if err := tx.Table("node_group_endpoints AS m").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.deleted_at IS NULL AND pe.service_kind <> ?", group.ID, "forward").
+		Count(&endpointCount).Error; err != nil {
 		return check, err
 	}
-	if err := tx.Model(&model.NodeGroupNetworkEntry{}).Where("node_group_id = ?", group.ID).Count(&entryCount).Error; err != nil {
+	if err := tx.Table("node_group_endpoints AS m").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = m.protocol_endpoint_id").
+		Where("m.node_group_id = ? AND pe.deleted_at IS NULL AND pe.service_kind = ?", group.ID, "forward").
+		Count(&entryCount).Error; err != nil {
 		return check, err
 	}
 

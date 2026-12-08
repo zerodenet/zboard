@@ -77,7 +77,7 @@ func TestNodeArchivalClearsCurrentRelationsWithoutSSHOrProviderAccess(t *testing
 	if err := f.h.db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: b.ID}).Error; err != nil {
@@ -111,8 +111,7 @@ func TestNodeArchivalClearsCurrentRelationsWithoutSSHOrProviderAccess(t *testing
 		t.Fatal(err)
 	}
 	for _, query := range []*gorm.DB{
-		f.h.db.Model(&model.NetworkEntry{}).Where("id = ?", entry.ID),
-		f.h.db.Model(&model.NodeGroupNetworkEntry{}).Where("node_group_id = ?", group.ID),
+		f.h.db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?)", "forward", entry.ID, entry.ID),
 		f.h.db.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", group.ID),
 	} {
 		var count int64

@@ -75,12 +75,12 @@ func (s ProxyPoolSubscriptions) CommitProxyPoolSubscription(ctx context.Context,
 			}
 			admin = &current
 		}
-		var entries []model.NetworkEntry
-		if err := tx.Clauses(currentResourceReadLock(tx)).Where("proxy_pool_id = ?", row.ID).Order("id").Find(&entries).Error; err != nil {
+		var entries []model.ProtocolEndpoint
+		if err := tx.Clauses(currentResourceReadLock(tx)).Where("service_kind = ? AND egress_proxy_pool_id = ?", "forward", row.ID).Order("id").Find(&entries).Error; err != nil {
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Network != "tcp" && !facts.SupportsDatagram {
+			if entry.ForwardNetwork != "tcp" && entry.EgressPoolSelector == "" && !facts.SupportsDatagram {
 				message := strings.TrimSpace(facts.DatagramError)
 				if message == "" {
 					message = "代理池不支持 UDP 转发"

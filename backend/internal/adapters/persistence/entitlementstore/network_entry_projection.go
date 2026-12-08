@@ -47,15 +47,15 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 		Port, PublicPort                    int
 	}
 	var entries []entryRow
-	if err := s.DB.WithContext(ctx).Table("node_group_network_entries AS membership").
-		Select("network_entries.delivery_required, network_entries.listen_address,network_entries.path_config,network_entries.proxy_pool_selector,network_entries.proxy_pool_id,delivery_pool.config AS pool_config,delivery_landing.protocol AS landing_protocol,delivery_landing.address AS landing_address,delivery_landing.port AS landing_port,delivery_landing.public_port AS landing_public_port,entry_confirmation.node_id AS confirmation_node_id,entry_confirmation.material_sha256 AS confirmation_material,entry_confirmation.config_sha256 AS confirmation_sha,entry_state.node_id AS tracking_node_id,entry_state.config_sha256 AS tracking_sha,network_entries.deployment_mode, network_entries.id, membership.node_group_id, network_entries.node_id, network_entries.endpoint_id, network_entries.name, network_entries.address, network_entries.network, network_entries.port, network_entries.public_port").
-		Joins("JOIN network_entries ON network_entries.id = membership.network_entry_id").
-		Joins("LEFT JOIN protocol_endpoints AS delivery_landing ON delivery_landing.id = network_entries.endpoint_id").
-		Joins("LEFT JOIN node_proxy_pools AS delivery_pool ON delivery_pool.id = network_entries.proxy_pool_id").
-		Joins("LEFT JOIN network_entry_delivery_confirmations AS entry_confirmation ON entry_confirmation.entry_id = network_entries.id").
-		Joins("LEFT JOIN node_credential_delivery_states AS entry_state ON entry_state.node_id = network_entries.node_id").
-		Where("membership.node_group_id IN ? AND network_entries.enabled = ?", groupIDs, true).
-		Order("membership.node_group_id asc, membership.sort_order asc, network_entries.id asc").Scan(&entries).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Table("node_group_endpoints AS membership").
+		Select("entry.delivery_required, entry.listen_address, entry.forward_path_config AS path_config, entry.egress_pool_selector AS proxy_pool_selector, entry.egress_proxy_pool_id AS proxy_pool_id, delivery_pool.config AS pool_config, delivery_landing.protocol AS landing_protocol, delivery_landing.address AS landing_address, delivery_landing.port AS landing_port, delivery_landing.public_port AS landing_public_port, entry_confirmation.node_id AS confirmation_node_id, entry_confirmation.material_sha256 AS confirmation_material, entry_confirmation.config_sha256 AS confirmation_sha, entry_state.node_id AS tracking_node_id, entry_state.config_sha256 AS tracking_sha, entry.deployment_mode, COALESCE(entry.legacy_entry_id, entry.id) AS id, membership.node_group_id, COALESCE(entry.node_id, 0) AS node_id, COALESCE(entry.parent_protocol_id, 0) AS endpoint_id, entry.name, entry.address, entry.forward_network AS network, entry.port, entry.public_port").
+		Joins("JOIN protocol_endpoints AS entry ON entry.id = membership.protocol_endpoint_id").
+		Joins("LEFT JOIN protocol_endpoints AS delivery_landing ON delivery_landing.id = entry.parent_protocol_id").
+		Joins("LEFT JOIN node_proxy_pools AS delivery_pool ON delivery_pool.id = entry.egress_proxy_pool_id").
+		Joins("LEFT JOIN network_entry_delivery_confirmations AS entry_confirmation ON entry_confirmation.entry_id = COALESCE(entry.legacy_entry_id, entry.id)").
+		Joins("LEFT JOIN node_credential_delivery_states AS entry_state ON entry_state.node_id = entry.node_id").
+		Where("membership.node_group_id IN ? AND entry.service_kind = ? AND entry.deleted_at IS NULL AND entry.is_active = ?", groupIDs, "forward", true).
+		Order("membership.node_group_id asc, membership.sort_order asc, COALESCE(entry.legacy_entry_id, entry.id) asc").Scan(&entries).Error; err != nil {
 		return result, err
 	}
 	endpointIDs := make([]uint, 0, len(entries))

@@ -72,7 +72,11 @@ func enqueueUnconfirmedCredentialPublication(tx *gorm.DB, nodeID uint) error {
 		return err
 	}
 	if len(ids) == 0 {
-		if err := tx.Table("network_entries AS entry").Select("entry.id").Joins("LEFT JOIN network_entry_delivery_confirmations AS confirmation ON confirmation.entry_id = entry.id AND confirmation.node_id = entry.node_id").Joins("LEFT JOIN node_credential_delivery_states AS state ON state.node_id = entry.node_id AND state.config_sha256 = confirmation.config_sha256").Where("entry.node_id = ? AND entry.delivery_required = ? AND entry.enabled = ? AND entry.deployment_mode <> ? AND (confirmation.entry_id IS NULL OR state.node_id IS NULL)", nodeID, true, true, "external").Limit(1).Pluck("entry.id", &ids).Error; err != nil {
+		if err := tx.Table("protocol_endpoints AS entry").Select("entry.id").
+			Joins("LEFT JOIN network_entry_delivery_confirmations AS confirmation ON confirmation.entry_id = COALESCE(entry.legacy_entry_id, entry.id) AND confirmation.node_id = entry.node_id").
+			Joins("LEFT JOIN node_credential_delivery_states AS state ON state.node_id = entry.node_id AND state.config_sha256 = confirmation.config_sha256").
+			Where("entry.service_kind = ? AND entry.deleted_at IS NULL AND entry.node_id = ? AND entry.delivery_required = ? AND entry.is_active = ? AND entry.deployment_mode <> ? AND (confirmation.entry_id IS NULL OR state.node_id IS NULL)", "forward", nodeID, true, true, "external").
+			Limit(1).Pluck("entry.id", &ids).Error; err != nil {
 			return err
 		}
 	}

@@ -12,19 +12,22 @@ import (
 // current reads. A locking SELECT outside a derived UNION does not make that
 // UNION's nested reads current under MySQL repeatable-read isolation.
 func CurrentCredentialEndpointIDs(tx *gorm.DB, groupIDs ...uint) ([]uint, error) {
-	var direct, forward []uint
-	if err := tx.Model(&model.NodeGroupEndpoint{}).Clauses(currentResourceReadLock(tx)).Where("node_group_id IN ?", groupIDs).Order("protocol_endpoint_id").Pluck("protocol_endpoint_id", &direct).Error; err != nil {
+	var rows []struct {
+		EndpointID uint
+	}
+	if err := tx.Table("node_group_endpoints AS membership").Clauses(currentResourceReadLock(tx)).
+		Select("CASE WHEN pe.service_kind = 'forward' THEN COALESCE(pe.parent_protocol_id, 0) ELSE pe.id END AS endpoint_id").
+		Joins("JOIN protocol_endpoints AS pe ON pe.id = membership.protocol_endpoint_id").
+		Where("membership.node_group_id IN ? AND pe.deleted_at IS NULL AND (pe.service_kind <> ? OR pe.is_active = ?)", groupIDs, "forward", true).
+		Order("endpoint_id").Scan(&rows).Error; err != nil {
 		return nil, currentResourceReadError(err)
 	}
-	if err := tx.Table("node_group_network_entries AS membership").Clauses(currentResourceReadLock(tx)).Select("entry.endpoint_id").Joins("JOIN network_entries AS entry ON entry.id = membership.network_entry_id").Where("membership.node_group_id IN ? AND entry.enabled = ?", groupIDs, true).Order("entry.endpoint_id").Pluck("entry.endpoint_id", &forward).Error; err != nil {
-		return nil, currentResourceReadError(err)
-	}
-	seen := make(map[uint]bool, len(direct)+len(forward))
-	ids := make([]uint, 0, len(direct)+len(forward))
-	for _, id := range append(direct, forward...) {
-		if id != 0 && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+	seen := make(map[uint]bool, len(rows))
+	ids := make([]uint, 0, len(rows))
+	for _, row := range rows {
+		if row.EndpointID != 0 && !seen[row.EndpointID] {
+			seen[row.EndpointID] = true
+			ids = append(ids, row.EndpointID)
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
@@ -44,13 +47,13 @@ func enqueueNodePublicationForEndpoints(tx *gorm.DB, nodeID, triggerEndpointID, 
 	// The scan retains existing node-wide routing (including endpointID=0);
 	// explicit current identities cover endpoints newer than the RR snapshot.
 	var endpointIDs []uint
-	if err := tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ?", nodeID).Pluck("id", &endpointIDs).Error; err != nil {
+	if err := tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ? AND service_kind <> ?", nodeID, "forward").Pluck("id", &endpointIDs).Error; err != nil {
 		return err
 	}
 	endpointIDs = uniqueSortedIDs(append(endpointIDs, knownEndpointIDs...))
 	var entryNodes []uint
 	if len(endpointIDs) != 0 {
-		if err := tx.Model(&model.NetworkEntry{}).Clauses(currentResourceReadLock(tx)).Where("node_id IS NOT NULL AND endpoint_id IN ?", endpointIDs).Order("node_id").Pluck("node_id", &entryNodes).Error; err != nil {
+		if err := tx.Model(&model.ProtocolEndpoint{}).Clauses(currentResourceReadLock(tx)).Where("service_kind = ? AND node_id IS NOT NULL AND node_id > 0 AND parent_protocol_id IN ?", "forward", endpointIDs).Order("node_id").Pluck("node_id", &entryNodes).Error; err != nil {
 			return currentResourceReadError(err)
 		}
 	}

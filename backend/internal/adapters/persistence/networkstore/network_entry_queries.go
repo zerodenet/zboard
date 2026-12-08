@@ -16,6 +16,7 @@ type NetworkEntryQueries struct {
 }
 
 type networkEntryQueryRow struct {
+	RowID             uint
 	ListenAddress     string
 	DeploymentMode    string
 	ID                uint
@@ -72,22 +73,25 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 	}
 	err = q.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		rows := make([]networkEntryQueryRow, 0)
-		rowsQuery := tx.Table("network_entries").
-			Select(`network_entries.deployment_mode, network_entries.id, network_entries.proxy_pool_id, network_entries.proxy_pool_selector, network_entries.delivery_sort_order,
-				network_entries.network, network_entries.name, network_entries.node_id, network_entries.endpoint_id,
-				network_entries.address, network_entries.listen_address, network_entries.port, network_entries.public_port, network_entries.enabled,
-				network_entries.revision, network_entries.created_at, network_entries.updated_at,
-				'forward' AS service_kind, network_entries.endpoint_id AS parent_protocol_id,
-				protocol_endpoints.node_id AS landing_node_id,
-				CASE WHEN network_entries.path_config = '' THEN 0 ELSE 1 END AS has_path,
-				nodes.is_enabled AS node_enabled, nodes.connector_last_seen_at AS node_last_seen_at, nodes.name AS node_name, protocol_endpoints.name AS endpoint_name`).
-			Joins("LEFT JOIN nodes ON nodes.id = network_entries.node_id").
-			Joins("JOIN protocol_endpoints ON protocol_endpoints.id = network_entries.endpoint_id").
-			Where("protocol_endpoints.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM nodes AS landing WHERE landing.id = protocol_endpoints.node_id AND landing.lifecycle_status = ?)", "archived").
+		rowsQuery := tx.Table("protocol_endpoints AS entry").
+			Select(`entry.id AS row_id, entry.deployment_mode, COALESCE(entry.legacy_entry_id, entry.id) AS id,
+				entry.egress_proxy_pool_id AS proxy_pool_id, entry.egress_pool_selector AS proxy_pool_selector,
+				entry.sort_order AS delivery_sort_order, entry.forward_network AS network, entry.name,
+				COALESCE(entry.node_id, 0) AS node_id, COALESCE(entry.parent_protocol_id, 0) AS endpoint_id,
+				entry.address, entry.listen_address, entry.port, entry.public_port, entry.is_active AS enabled,
+				entry.revision, entry.created_at, entry.updated_at,
+				'forward' AS service_kind, COALESCE(entry.parent_protocol_id, 0) AS parent_protocol_id,
+				landing.node_id AS landing_node_id,
+				CASE WHEN COALESCE(entry.forward_path_config, '') = '' THEN 0 ELSE 1 END AS has_path,
+				nodes.is_enabled AS node_enabled, nodes.connector_last_seen_at AS node_last_seen_at, nodes.name AS node_name, landing.name AS endpoint_name`).
+			Joins("LEFT JOIN nodes ON nodes.id = entry.node_id").
+			Joins("JOIN protocol_endpoints AS landing ON landing.id = entry.parent_protocol_id").
+			Where("entry.service_kind = ? AND entry.deleted_at IS NULL", "forward").
+			Where("landing.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM nodes AS ln WHERE ln.id = landing.node_id AND ln.lifecycle_status = ?)", "archived").
 			Where("nodes.lifecycle_status IS NULL OR nodes.lifecycle_status <> ?", "archived").
-			Order("network_entries.id DESC")
+			Order("COALESCE(entry.legacy_entry_id, entry.id) DESC")
 		if len(ids) > 0 {
-			rowsQuery = rowsQuery.Where("network_entries.id IN ?", ids)
+			rowsQuery = rowsQuery.Where("COALESCE(entry.legacy_entry_id, entry.id) IN ?", ids)
 		}
 		if err := rowsQuery.Scan(&rows).Error; err != nil {
 			return err
@@ -98,9 +102,13 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 		}
 
 		entryIDs := make([]uint, 0, len(rows))
+		rowIDs := make([]uint, 0, len(rows))
+		publicByRowID := make(map[uint]uint, len(rows))
 		nodeIDs := make([]uint, 0, len(rows)*2)
 		for _, row := range rows {
 			entryIDs = append(entryIDs, row.ID)
+			rowIDs = append(rowIDs, row.RowID)
+			publicByRowID[row.RowID] = row.ID
 			nodeIDs = append(nodeIDs, row.NodeID, row.LandingNodeID)
 		}
 		nodeIDs = uniqueSortedIDs(nodeIDs)
@@ -115,60 +123,46 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 		}
 
 		memberships := make([]networkEntryMembershipRow, 0)
-		if err := tx.Table("node_group_network_entries AS membership").
-			Select("membership.network_entry_id, membership.node_group_id, node_groups.name, node_groups.code, node_groups.description, node_groups.is_enabled, node_groups.revision, membership.sort_order").
+		if err := tx.Table("node_group_endpoints AS membership").
+			Select("membership.protocol_endpoint_id AS network_entry_id, membership.node_group_id, node_groups.name, node_groups.code, node_groups.description, node_groups.is_enabled, node_groups.revision, membership.sort_order").
 			Joins("JOIN node_groups ON node_groups.id = membership.node_group_id").
-			Where("membership.network_entry_id IN ?", entryIDs).
-			Order("membership.network_entry_id, node_groups.id").Scan(&memberships).Error; err != nil {
+			Where("membership.protocol_endpoint_id IN ?", rowIDs).
+			Order("membership.protocol_endpoint_id, node_groups.id").Scan(&memberships).Error; err != nil {
 			return err
 		}
 		membershipsByEntry := make(map[uint][]network.NetworkEntryMembership, len(rows))
 		namesByEntry := make(map[uint][]networkEntryGroupName, len(rows))
 		for _, membership := range memberships {
-			membershipsByEntry[membership.NetworkEntryID] = append(membershipsByEntry[membership.NetworkEntryID], network.NetworkEntryMembership{
+			pubID := publicByRowID[membership.NetworkEntryID]
+			membershipsByEntry[pubID] = append(membershipsByEntry[pubID], network.NetworkEntryMembership{
 				NodeGroupID: membership.NodeGroupID, Name: membership.Name, Code: membership.Code,
 				Description: membership.Description, IsEnabled: membership.IsEnabled,
 				Revision: membership.Revision, SortOrder: membership.SortOrder,
 			})
-			namesByEntry[membership.NetworkEntryID] = append(namesByEntry[membership.NetworkEntryID], networkEntryGroupName{ID: membership.NodeGroupID, Name: membership.Name})
+			namesByEntry[pubID] = append(namesByEntry[pubID], networkEntryGroupName{ID: membership.NodeGroupID, Name: membership.Name})
 		}
 
 		type entryTrafficRow struct {
 			NetworkEntryID uint
 			BytesUp        int64
 			BytesDown      int64
-		}
-		totalTraffic := make([]entryTrafficRow, 0)
-		if tx.Migrator().HasTable("network_entry_hours") {
-			if err := tx.Model(&model.NetworkEntryHour{}).
-				Select("network_entry_id, SUM(bytes_up) AS bytes_up, SUM(bytes_down) AS bytes_down").
-				Where("network_entry_id IN ?", entryIDs).
-				Group("network_entry_id").Scan(&totalTraffic).Error; err != nil {
-				return err
-			}
+			TodayTotal     int64
 		}
 		todayStart := time.Now().UTC().Truncate(24 * time.Hour).Unix()
-		todayTraffic := make([]entryTrafficRow, 0)
-		if tx.Migrator().HasTable("network_entry_hours") {
-			if err := tx.Model(&model.NetworkEntryHour{}).
-				Select("network_entry_id, SUM(bytes_up) AS bytes_up, SUM(bytes_down) AS bytes_down").
-				Where("network_entry_id IN ? AND hour >= ?", entryIDs, todayStart).
-				Group("network_entry_id").Scan(&todayTraffic).Error; err != nil {
-				return err
-			}
+		trafficRows := make([]entryTrafficRow, 0)
+		if err := tx.Model(&model.NetworkEntryHour{}).
+			Select("network_entry_id, SUM(bytes_up) AS bytes_up, SUM(bytes_down) AS bytes_down, SUM(CASE WHEN hour >= ? THEN bytes_up + bytes_down ELSE 0 END) AS today_total", todayStart).
+			Where("network_entry_id IN ?", entryIDs).
+			Group("network_entry_id").Scan(&trafficRows).Error; err != nil {
+			return err
 		}
-		totalByEntry := make(map[uint]entryTrafficRow, len(totalTraffic))
-		for _, row := range totalTraffic {
-			totalByEntry[row.NetworkEntryID] = row
-		}
-		todayByEntry := make(map[uint]entryTrafficRow, len(todayTraffic))
-		for _, row := range todayTraffic {
-			todayByEntry[row.NetworkEntryID] = row
+		trafficByEntry := make(map[uint]entryTrafficRow, len(trafficRows))
+		for _, row := range trafficRows {
+			trafficByEntry[row.NetworkEntryID] = row
 		}
 
 		for _, row := range rows {
-			totalUsage, observed := totalByEntry[row.ID]
-			todayUsage := todayByEntry[row.ID]
+			traffic, observed := trafficByEntry[row.ID]
 			item := network.NetworkEntryListItem{
 				NetworkEntryRecord: network.NetworkEntryRecord{
 					DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, DeliverySortOrder: row.DeliverySortOrder,
@@ -180,9 +174,9 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 				LandingNodeID: row.LandingNodeID, HasPath: row.HasPath,
 				NodeEnabled: row.NodeEnabled, NodeOnline: row.NodeEnabled && row.NodeLastSeenAt != nil && !row.NodeLastSeenAt.Before(time.Now().UTC().Add(-2*time.Minute)), NodeLastSeenAt: row.NodeLastSeenAt, NodeName: row.NodeName, EndpointName: row.EndpointName,
 				Memberships: make([]network.NetworkEntryMembership, 0), NodeGroupNames: make([]string, 0),
-				TunnelBytesUp: totalUsage.BytesUp, TunnelBytesDown: totalUsage.BytesDown,
-				TunnelBytesTotal: totalUsage.BytesUp + totalUsage.BytesDown,
-				TunnelBytesToday: todayUsage.BytesUp + todayUsage.BytesDown,
+				TunnelBytesUp: traffic.BytesUp, TunnelBytesDown: traffic.BytesDown,
+				TunnelBytesTotal: traffic.BytesUp + traffic.BytesDown,
+				TunnelBytesToday: traffic.TodayTotal,
 				TunnelObserved:   observed,
 			}
 			item.Memberships = append(item.Memberships, membershipsByEntry[row.ID]...)

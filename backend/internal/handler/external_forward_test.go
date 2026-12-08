@@ -50,7 +50,7 @@ func verifyExternalForwardClosure(t *testing.T, f trafficReadFixture, a model.No
 		t.Fatalf("entry=%+v", entry)
 	}
 	var nullNode int64
-	if err := f.h.db.Model(&model.NetworkEntry{}).Where("id = ? AND node_id IS NULL", entry.ID).Count(&nullNode).Error; err != nil || nullNode != 1 {
+	if err := f.h.db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?) AND node_id IS NULL", "forward", entry.ID, entry.ID).Count(&nullNode).Error; err != nil || nullNode != 1 {
 		t.Fatalf("external entry must not invent an A node: %v %d", err, nullNode)
 	}
 	var publications []model.NodeConfigPublish
@@ -66,7 +66,7 @@ func verifyExternalForwardClosure(t *testing.T, f trafficReadFixture, a model.No
 	if err := f.h.db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.db.Create(&model.NodeGroupNetworkEntry{NodeGroupID: group.ID, NetworkEntryID: entry.ID}).Error; err != nil {
+	if err := f.h.db.Create(&model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: entry.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	plan := model.Plan{Name: "External only", Slug: "external-only", NodeGroupID: group.ID, TrafficBytes: 1000}
@@ -147,7 +147,7 @@ func verifyExternalForwardClosure(t *testing.T, f trafficReadFixture, a model.No
 	if w.Code != 200 {
 		t.Fatalf("external edit: %d %s", w.Code, w.Body.String())
 	}
-	if err := f.h.db.Model(&model.NetworkEntry{}).Where("id = ? AND node_id IS NULL", entry.ID).Count(&nullNode).Error; err != nil || nullNode != 1 {
+	if err := f.h.db.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND (legacy_entry_id = ? OR id = ?) AND node_id IS NULL", "forward", entry.ID, entry.ID).Count(&nullNode).Error; err != nil || nullNode != 1 {
 		t.Fatalf("external edit invented an A node: %v %d", err, nullNode)
 	}
 	// Sold plans and active subscribers are impact information, not deletion
@@ -183,7 +183,8 @@ func verifyExternalForwardClosure(t *testing.T, f trafficReadFixture, a model.No
 
 func verifyForwardMembershipQueries(t *testing.T, f trafficReadFixture, parent model.ProtocolEndpoint, entry model.NetworkEntry, group model.NodeGroup) {
 	t.Helper()
-	other := model.NetworkEntry{DeploymentMode: "external", EndpointID: parent.ID, Name: "Unassigned entry", Address: "other.example.test", Port: 9443, PublicPort: 9443, Network: "tcp_udp", Enabled: true}
+	parentID := parent.ID
+	other := model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "external", Protocol: "forward", ParentProtocolID: &parentID, Name: "Unassigned entry", Address: "other.example.test", Port: 9443, PublicPort: 9443, ForwardNetwork: "tcp_udp", IsActive: true}
 	if err := f.h.db.Omit("node_id").Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}

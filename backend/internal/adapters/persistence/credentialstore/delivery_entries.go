@@ -20,16 +20,24 @@ func CurrentDeliveryEntries(tx *gorm.DB, targets []network.NetworkEntryDeliveryT
 		if end > len(ids) {
 			end = len(ids)
 		}
-		var current []uint
-		q := tx.Model(&model.NetworkEntry{}).Where("id IN ?", ids[start:end])
+		var current []struct {
+			ID            uint
+			LegacyEntryID *uint
+		}
+		q := tx.Model(&model.ProtocolEndpoint{}).Select("id, legacy_entry_id").
+			Where("service_kind = ? AND (legacy_entry_id IN ? OR id IN ?)", "forward", ids[start:end], ids[start:end])
 		if lock {
 			q = q.Clauses(CurrentResourceReadLock(tx))
 		}
-		if err := q.Pluck("id", &current).Error; err != nil {
+		if err := q.Scan(&current).Error; err != nil {
 			return nil, CurrentResourceReadError(err)
 		}
-		for _, id := range current {
-			live[id] = true
+		for _, row := range current {
+			if row.LegacyEntryID != nil && *row.LegacyEntryID != 0 {
+				live[*row.LegacyEntryID] = true
+			} else {
+				live[row.ID] = true
+			}
 		}
 	}
 	out := make([]network.NetworkEntryDeliveryTarget, 0, len(targets))

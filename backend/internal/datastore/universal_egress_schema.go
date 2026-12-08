@@ -37,7 +37,7 @@ func reconcileUniversalEgressSchema(db *gorm.DB) error {
 			}
 		}
 	}
-	if !db.Migrator().HasColumn("network_entries", "proxy_pool_selector") {
+	if db.Migrator().HasTable("network_entries") && !db.Migrator().HasColumn("network_entries", "proxy_pool_selector") {
 		if IsSQLite(db) {
 			if err := db.Exec("ALTER TABLE network_entries ADD COLUMN proxy_pool_selector text NOT NULL DEFAULT ''").Error; err != nil {
 				return err

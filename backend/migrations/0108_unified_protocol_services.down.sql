@@ -1,0 +1,10 @@
+ALTER TABLE `protocol_endpoints`
+  DROP INDEX `ux_protocol_endpoints_legacy_entry_id`,
+  DROP INDEX `idx_protocol_endpoints_service_kind`,
+  DROP COLUMN `legacy_entry_id`,
+  DROP COLUMN `revision`,
+  DROP COLUMN `delivery_required`,
+  DROP COLUMN `forward_path_config`,
+  DROP COLUMN `forward_network`,
+  DROP COLUMN `deployment_mode`,
+  DROP COLUMN `service_kind`;
