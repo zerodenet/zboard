@@ -173,3 +173,75 @@ func TestSharedNodeSSHReusesSingleConnectionAcrossSteps(t *testing.T) {
 		t.Fatalf("expected 2nd SSH connection after endpoint change, got %d", got)
 	}
 }
+
+func TestSharedNodeSSHExpiresOnIdleAndMaxLifetime(t *testing.T) {
+	host, port, accepts := startCountingSSHServer(t, func(cmd string, ch ssh.Channel) uint32 {
+		_, _ = ch.Write([]byte("ok:" + cmd))
+		return 0
+	})
+	node := model.Node{ID: 43, SSHHost: host, SSHPort: port, SSHUser: "root"}
+	dialSession := func(ctx context.Context) (*sshadapter.RemoteSession, error) {
+		cfg := &ssh.ClientConfig{
+			User:            node.SSHUser,
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         5 * time.Second,
+		}
+		client, err := ssh.Dial("tcp", net.JoinHostPort(node.SSHHost, strconv.Itoa(node.SSHPort)), cfg)
+		if err != nil {
+			return nil, err
+		}
+		return sshadapter.NewRemoteSession(client, func(command string, _ bool) (string, string, bool, error) {
+			return command, "", false, nil
+		}), nil
+	}
+
+	ctx, release := withSharedNodeSSH(t.Context(), node.ID)
+	defer release()
+	lease := sharedNodeSSHFromContext(ctx, node.ID)
+	lease.idleTimeout = 40 * time.Millisecond
+	lease.maxLifetime = 120 * time.Millisecond
+
+	// Step 1 dials connection #1, then closes borrow -> idle timer closes it after 40ms.
+	b1, err := lease.borrow(ctx, node, dialSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b1.Run("first", false); err != nil {
+		t.Fatal(err)
+	}
+	_ = b1.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	// Step 2 must dial connection #2 because #1 was auto-closed on idle timeout.
+	b2, err := lease.borrow(ctx, node, dialSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b2.Run("second", false); err != nil {
+		t.Fatal(err)
+	}
+	_ = b2.Close()
+
+	if got := accepts.Load(); got != 2 {
+		t.Fatalf("expected idle expiry to trigger a fresh dial (2 accepts), got %d", got)
+	}
+
+	// Keep borrowing past maxLifetime with short gaps (< idleTimeout): connection must rotate.
+	lease.idleTimeout = 500 * time.Millisecond
+	lease.maxLifetime = 60 * time.Millisecond
+	time.Sleep(80 * time.Millisecond)
+
+	b3, err := lease.borrow(ctx, node, dialSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b3.Run("third", false); err != nil {
+		t.Fatal(err)
+	}
+	_ = b3.Close()
+
+	if got := accepts.Load(); got != 3 {
+		t.Fatalf("expected maxLifetime expiry to rotate SSH connection (3 accepts), got %d", got)
+	}
+}
