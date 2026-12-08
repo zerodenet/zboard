@@ -72,6 +72,14 @@ func (s NodeDeviceLoad) Record(ctx context.Context, row model.NodeDeviceLoadMinu
 	}).Create(&row).Error
 }
 
+// RefreshConfirmedCapability extends checked_at for nodes already confirmed to
+// push Zero device-load telemetry, avoiding periodic SSH re-discovery.
+func (s NodeDeviceLoad) RefreshConfirmedCapability(ctx context.Context, nodeID uint, assetTag string, now, olderThan time.Time) error {
+	return s.DB.WithContext(ctx).Model(&model.NodeDeviceLoadCapability{}).
+		Where("node_id = ? AND asset_tag = ? AND supported = ? AND checked_at < ?", nodeID, assetTag, true, olderThan).
+		Update("checked_at", now).Error
+}
+
 func (s NodeDeviceLoad) InvalidateCapability(ctx context.Context, id uint) error {
 	return s.DB.WithContext(ctx).Delete(&model.NodeDeviceLoadCapability{NodeID: id}).Error
 }

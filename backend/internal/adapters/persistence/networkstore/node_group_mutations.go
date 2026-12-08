@@ -87,15 +87,6 @@ func (s NodeGroupMutations) CommitNodeGroupMutation(ctx context.Context, actor u
 			if locked.Revision != before.Group.Revision {
 				return &network.NodeGroupMutationConflict{CurrentRevision: locked.Revision}
 			}
-			if change.ReplaceEnabled && !row.IsEnabled {
-				var activePlans int64
-				if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", locked.ID, locked.ID, true).Count(&activePlans).Error; err != nil {
-					return err
-				}
-				if activePlans > 0 {
-					return &network.NodeGroupMutationValidation{Message: "节点组状态校验失败。", Fields: map[string]string{"is_enabled": "请先停用使用该节点组的已发布套餐。"}}
-				}
-			}
 			row.ID, row.Revision, row.CreatedAt = locked.ID, locked.Revision+1, locked.CreatedAt
 		}
 
@@ -112,9 +103,6 @@ func (s NodeGroupMutations) CommitNodeGroupMutation(ctx context.Context, actor u
 				return err
 			}
 			changedEndpointIDs = append(changedEndpointIDs, changed...)
-		}
-		if err := validateNodeGroupMutationAvailability(tx, row); err != nil {
-			return err
 		}
 
 		if before == nil {
@@ -313,36 +301,6 @@ func replaceNodeGroupMutationEntries(tx *gorm.DB, groupID uint, entryIDs []uint)
 		}
 	}
 	return endpointIDs, nil
-}
-
-func validateNodeGroupMutationAvailability(tx *gorm.DB, group model.NodeGroup) error {
-	var activeEndpoints int64
-	if err := tx.Table("node_group_endpoints").Joins("JOIN protocol_endpoints ON protocol_endpoints.id = node_group_endpoints.protocol_endpoint_id").
-		Where("node_group_endpoints.node_group_id = ? AND protocol_endpoints.is_active = ?", group.ID, true).Count(&activeEndpoints).Error; err != nil {
-		return err
-	}
-	if activeEndpoints > 0 {
-		return nil
-	}
-	var activeEntries int64
-	if err := tx.Model(&model.NodeGroupNetworkEntry{}).Joins("JOIN network_entries ON network_entries.id = node_group_network_entries.network_entry_id").
-		Where("node_group_id = ? AND network_entries.enabled = ?", group.ID, true).Count(&activeEntries).Error; err != nil {
-		return err
-	}
-	if activeEntries > 0 {
-		return nil
-	}
-	if group.IsEnabled {
-		return &network.NodeGroupMutationValidation{Message: "节点组关联校验失败。", Fields: map[string]string{"node_group_membership_changes": fmt.Sprintf("节点组“%s”已启用，必须至少保留一个可用协议服务。", group.Name)}}
-	}
-	var activePlans int64
-	if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", group.ID, group.ID, true).Count(&activePlans).Error; err != nil {
-		return err
-	}
-	if activePlans > 0 {
-		return &network.NodeGroupMutationValidation{Message: "节点组关联校验失败。", Fields: map[string]string{"node_group_membership_changes": fmt.Sprintf("节点组“%s”仍被已发布套餐使用，必须至少保留一个可用协议服务。", group.Name)}}
-	}
-	return nil
 }
 
 func persistNodeGroupMutationReconcileTask(tx *gorm.DB, admin model.User, group model.NodeGroup, endpointIDs []uint, supported []string, now time.Time) (jobs.BatchSubmissionReceipt, error) {

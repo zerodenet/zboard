@@ -3,12 +3,12 @@ import {beforeEach,describe,expect,it,vi} from 'vitest'
 import {poolFixture} from '../utils/proxyPoolGraph.fixture'
 import NodeProxyPools from './NodeProxyPools.vue'
 import UiSelect from './UiSelect.vue'
-const mocks=vi.hoisted(()=>({list:vi.fn(),save:vi.fn(),sync:vi.fn(),remove:vi.fn(),detail:vi.fn(),runtime:vi.fn(),reference:vi.fn()}))
-vi.mock('../api/client',()=>({setNodeProxyPoolReference:mocks.reference,fetchNodeProxyPools:mocks.list,saveNodeProxyPool:mocks.save,syncNodeProxyPool:mocks.sync,deleteNodeProxyPool:mocks.remove,fetchNodeProxyPoolConfig:mocks.detail,fetchNodeProxyPoolRuntime:mocks.runtime}))
+const mocks=vi.hoisted(()=>({list:vi.fn(),save:vi.fn(),sync:vi.fn(),remove:vi.fn(),checkDelete:vi.fn(),detail:vi.fn(),runtime:vi.fn(),reference:vi.fn()}))
+vi.mock('../api/client',()=>({setNodeProxyPoolReference:mocks.reference,fetchNodeProxyPools:mocks.list,saveNodeProxyPool:mocks.save,syncNodeProxyPool:mocks.sync,deleteNodeProxyPool:mocks.remove,checkResourceDeletion:mocks.checkDelete,fetchNodeProxyPoolConfig:mocks.detail,fetchNodeProxyPoolRuntime:mocks.runtime}))
 vi.mock('../utils/feedback',()=>({confirmAction:vi.fn(async()=>true),notify:vi.fn()}))
-function render(nodeId=7){return mount(NodeProxyPools,{props:{nodeId},global:{plugins:[],stubs:{teleport:true,ModalDialog:{props:['open'],template:'<div v-if="open"><slot/><slot name="footer"/></div>'}}}})}
+function render(nodeId=7){return mount(NodeProxyPools,{props:{nodeId},global:{plugins:[],stubs:{teleport:true,RouterLink:{props:['to'],template:'<a :href="String(to)"><slot/></a>'},ModalDialog:{props:['open'],template:'<div v-if="open"><slot/><slot name="footer"/></div>'}}}})}
 describe('node shared pools',()=>{
- beforeEach(()=>{vi.clearAllMocks();mocks.list.mockResolvedValue([{id:3,node_id:7,name:'现有池',revision:4,entry_count:2}]);mocks.save.mockResolvedValue({});mocks.sync.mockResolvedValue({});mocks.detail.mockResolvedValue({pool:{id:3,node_id:7,name:'现有池',revision:4},config:poolFixture(),compiled:{}})})
+ beforeEach(()=>{vi.clearAllMocks();mocks.list.mockResolvedValue([{id:3,node_id:7,name:'现有池',revision:4,entry_count:2}]);mocks.save.mockResolvedValue({});mocks.sync.mockResolvedValue({});mocks.checkDelete.mockResolvedValue({id:3,name:'现有池',already_deleted:false,blockers:[],warnings:[],effects:['删除此共享代理池']});mocks.remove.mockResolvedValue({});mocks.detail.mockResolvedValue({pool:{id:3,node_id:7,name:'现有池',revision:4},config:poolFixture(),compiled:{}})})
  it('keeps encrypted members when renaming a node pool',async()=>{
   const graph=poolFixture();mocks.detail.mockResolvedValueOnce({pool:{id:3,node_id:7,name:'现有池',revision:4},config:{target:graph.target,outbound_groups:graph.outbound_groups,outbounds:graph.outbounds}})
   const wrapper=render();await flushPromises();expect(mocks.list).toHaveBeenCalledWith(7)
@@ -20,10 +20,12 @@ describe('node shared pools',()=>{
   wrapper.unmount()
  })
  it('shows a referenced-pool deletion error instead of removing the row',async()=>{
-  mocks.remove.mockRejectedValue({response:{data:{message:'仍有 2 条前置服务引用该池'}}})
+  mocks.checkDelete.mockResolvedValueOnce({id:3,name:'现有池',already_deleted:false,blockers:[{code:'enabled_network_entries',message:'仍有 2 条已启用的前置入口引用该池',href:'/admin/protocols?kind=forward'}],warnings:[],effects:[]})
   const wrapper=render(0);await flushPromises()
   await wrapper.findAll('button').find(b=>b.text()==='删除')!.trigger('click');await flushPromises()
-  expect(wrapper.text()).toContain('仍有 2 条前置服务引用该池');expect(wrapper.text()).toContain('现有池');wrapper.unmount()
+  expect(mocks.checkDelete).toHaveBeenCalledWith('proxy-pool',3)
+  expect(wrapper.text()).toContain('仍有 2 条已启用的前置入口引用该池');expect(wrapper.text()).toContain('现有池')
+  expect(mocks.remove).not.toHaveBeenCalled();wrapper.unmount()
  })
  it('edits existing credentials and leaves the draft intact when node read fails',async()=>{
   mocks.runtime.mockRejectedValue(new Error('SSH 不可用'))
@@ -107,6 +109,8 @@ describe('node shared pools',()=>{
   expect(mocks.list).toHaveBeenCalledWith(0)
   expect(wrapper.text()).not.toContain('取消引用')
   await wrapper.findAll('button').find(b=>b.text()==='删除')!.trigger('click');await flushPromises()
+  expect(mocks.checkDelete).toHaveBeenCalledWith('proxy-pool',3)
+  await wrapper.findAll('button').find(b=>b.text()==='确认删除')!.trigger('click');await flushPromises()
   expect(mocks.remove).toHaveBeenCalledWith(3);expect(mocks.reference).not.toHaveBeenCalled();wrapper.unmount()
  })
  it('closes the reference chooser when its server changes',async()=>{

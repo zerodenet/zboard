@@ -19,7 +19,8 @@ func publishSharedProxyPool(tx *gorm.DB, pool, actor uint) error {
 	var nodes []uint
 	if e := tx.Raw(`SELECT node_id FROM node_proxy_pool_bindings WHERE proxy_pool_id=?
  UNION SELECT node_id FROM network_entries WHERE proxy_pool_id=? AND enabled=true AND deployment_mode='managed'
- UNION SELECT node_id FROM node_proxy_pools WHERE id=? AND node_id IS NOT NULL AND node_id>0 ORDER BY node_id`, pool, pool, pool).Scan(&nodes).Error; e != nil {
+ UNION SELECT node_id FROM protocol_endpoints WHERE egress_proxy_pool_id=? AND is_active=true AND deleted_at IS NULL
+ UNION SELECT node_id FROM node_proxy_pools WHERE id=? AND node_id IS NOT NULL AND node_id>0 ORDER BY node_id`, pool, pool, pool, pool).Scan(&nodes).Error; e != nil {
 		return e
 	}
 
@@ -64,6 +65,13 @@ func (s ProxyPoolMutations) SetProxyPoolNodeReference(ctx context.Context, actor
 		}
 		if references > 0 {
 			return &network.ProxyPoolMutationValidation{Message: fmt.Sprintf("这台服务器仍有 %d 条前置服务引用该池，请先切换转发路径", references)}
+		}
+		var endpointReferences int64
+		if e := tx.Model(&model.ProtocolEndpoint{}).Where("node_id=? AND egress_proxy_pool_id=?", nodeID, poolID).Count(&endpointReferences).Error; e != nil {
+			return e
+		}
+		if endpointReferences > 0 {
+			return &network.ProxyPoolMutationValidation{Message: fmt.Sprintf("这台服务器仍有 %d 条协议服务使用该池作为出站，请先切换出口", endpointReferences)}
 		}
 		if err := tx.Where("node_id=? AND proxy_pool_id=?", nodeID, poolID).Delete(&model.NodeProxyPoolBinding{}).Error; err != nil {
 			return err

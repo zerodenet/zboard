@@ -8,20 +8,20 @@ import UiInput from '../components/UiInput.vue'
 import UiCheckbox from '../components/UiCheckbox.vue'
 import UiTextarea from '../components/UiTextarea.vue'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), create: vi.fn(), update: vi.fn() }))
-vi.mock('../api/client', () => ({ fetchNodeGroupsPage: mocks.list, fetchNodeGroupDetail: mocks.detail, createNodeGroup: mocks.create, updateNodeGroup: mocks.update }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), create: vi.fn(), update: vi.fn(), checkDelete: vi.fn(), remove: vi.fn() }))
+vi.mock('../api/client', () => ({ fetchNodeGroupsPage: mocks.list, fetchNodeGroupDetail: mocks.detail, createNodeGroup: mocks.create, updateNodeGroup: mocks.update, checkResourceDeletion: mocks.checkDelete, deleteNodeGroup: mocks.remove }))
 vi.mock('../stores/app', () => ({ useAppStore: () => ({ token: '', user: { id: 0 }, reauthRequired: false, sessionEpoch: 0 }) }))
 vi.mock('../utils/taskTracker', () => ({ trackAdminTask: vi.fn() }))
 vi.mock('../utils/feedback', () => ({ confirmAction: vi.fn(async () => true), notify: vi.fn() }))
 const group = { id: 1, name: '高级组', code: 'premium', description: '', is_enabled: true, revision: 3, updated_at: '', protocol_endpoint_count: 0, network_entry_count: 1, protocol_endpoint_ids: null, network_entry_ids: [7] }
-beforeEach(() => { vi.clearAllMocks(); mocks.list.mockResolvedValue({ items: [group], total: 1 }); mocks.detail.mockResolvedValue(group); mocks.update.mockResolvedValue(group) })
+beforeEach(() => { vi.clearAllMocks(); mocks.list.mockResolvedValue({ items: [group], total: 1 }); mocks.detail.mockResolvedValue(group); mocks.update.mockResolvedValue(group); mocks.checkDelete.mockResolvedValue({ id: 1, name: '高级组', already_deleted: false, blockers: [], warnings: [{ code: 'bound_plans', message: '有 1 个套餐关联了此权限组', href: '/admin/plans' }], effects: ['删除此权限组'] }); mocks.remove.mockResolvedValue(undefined) })
 
 async function renderGroups() {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: NodeGroups }] })
   await router.push('/'); await router.isReady()
   const wrapper = mount({ template: '<router-view />' }, { global: {
     plugins: [router], components: { FormField, UiButton, UiInput, UiCheckbox, UiTextarea },
-    stubs: { teleport: true, TimeBadge: true, PageRefreshButton: true, EndpointMultiLookup: true, NetworkEntryMultiLookup: true, ModalDialog: { props: ['open'], template: '<div v-if="open"><slot /><slot name="footer" :requestClose="() => {}" /></div>' } },
+    stubs: { teleport: true, TimeBadge: true, PageRefreshButton: true, EndpointMultiLookup: true, NetworkEntryMultiLookup: true, UnifiedServiceMultiLookup: true, ModalDialog: { props: ['open'], template: '<div v-if="open"><slot /><slot name="footer" :requestClose="() => {}" /></div>' } },
   } })
   await flushPromises()
   return wrapper
@@ -54,8 +54,8 @@ it('edits and saves a front-only group without adding the landing endpoint', asy
   const wrapper = await renderGroups()
   await wrapper.findAll('button').find(button => button.text().includes('编辑'))!.trigger('click')
   await flushPromises()
-  expect(wrapper.text()).toContain('前置线路')
-  expect(wrapper.text()).toContain('只选入口即可使用')
+  expect(wrapper.text()).toContain('协议节点与转发线路')
+  expect(wrapper.text()).toContain('勾选前置入口即可直接向订阅交付')
   expect(wrapper.text()).not.toContain('同时显式授予')
   await wrapper.get('#node-group-form').trigger('submit')
   await flushPromises()
@@ -74,5 +74,18 @@ it('honors the product management group link and clears only that exact filter',
   expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: undefined }), expect.anything())
   expect(router.currentRoute.value.query.return_to).toBe('/admin/plans')
   expect(router.currentRoute.value.query.group).toBeUndefined()
+  wrapper.unmount()
+})
+
+it('deletes a node group through the unified deletion check dialog', async () => {
+  const wrapper = await renderGroups()
+  await wrapper.findAll('button').find(button => button.text() === '删除')!.trigger('click')
+  await flushPromises()
+  expect(mocks.checkDelete).toHaveBeenCalledWith('node-group', 1)
+  expect(wrapper.text()).toContain('有 1 个套餐关联了此权限组')
+  await wrapper.findAll('button').find(button => button.text() === '确认删除')!.trigger('click')
+  await flushPromises()
+  expect(mocks.remove).toHaveBeenCalledWith(1)
+  expect(mocks.list).toHaveBeenCalledTimes(2)
   wrapper.unmount()
 })

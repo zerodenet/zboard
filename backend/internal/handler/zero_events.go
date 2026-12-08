@@ -446,7 +446,7 @@ func parseZeroFlowProjection(event zeroEventEnvelope) (zeroFlowProjection, error
 	if err != nil {
 		return zeroFlowProjection{}, err
 	}
-	if _, forward := network.ParsePortForwardTag(inboundTag); forward {
+	if network.IsTunnelForwardTag(inboundTag) {
 		// Use the ingress boundary when the kernel supplies per-side counters.
 		// Its generic flow totals can instead reflect the larger egress side.
 		bytesUp = zeroPortForwardTrafficCounter(payload, traffic, "inbound_rx_bytes", bytesUp)

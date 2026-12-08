@@ -67,8 +67,21 @@ func (s ResourceRemoval) remove(ctx context.Context, actor, id uint, kind networ
 			return &network.ResourceRemovalBlocked{Blockers: blockers}
 		}
 		if kind == network.CertificateOperation {
+			var nodeIDs []uint
+			if err := tx.Table("certificate_protocol_endpoints AS link").
+				Joins("JOIN protocol_endpoints AS endpoint ON endpoint.id = link.protocol_endpoint_id").
+				Joins("JOIN nodes ON nodes.id = endpoint.node_id").
+				Where("link.managed_certificate_id = ? AND nodes.lifecycle_status NOT IN ?", id, []string{"deleting", "archived"}).
+				Distinct().Pluck("endpoint.node_id", &nodeIDs).Error; err != nil {
+				return err
+			}
 			if err := tx.Where("managed_certificate_id = ?", id).Delete(&model.CertificateProtocolEndpoint{}).Error; err != nil {
 				return err
+			}
+			for _, nodeID := range uniqueSortedIDs(nodeIDs) {
+				if err := EnqueuePublication(tx, nodeID, 0, user.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := tx.Create(&model.AuditLog{UserID: &user.ID, Actor: user.Email, Action: action, Target: target, Detail: detail}).Error; err != nil {

@@ -23,6 +23,25 @@ func (h *handlers) execSSHCommandWithPrivilege(node model.Node, command string, 
 
 func (h *handlers) execSSHCommandWithPrivilegeContext(ctx context.Context, node model.Node, command string, privileged bool) (string, time.Duration, error) {
 	start := time.Now()
+	if lease := sharedNodeSSHFromContext(ctx, node.ID); lease != nil {
+		borrowed, err := lease.borrow(ctx, node, func(dialCtx context.Context) (*sshadapter.RemoteSession, error) {
+			conn, _, err := h.dialNodeSSHContext(dialCtx, node)
+			if err != nil {
+				return nil, err
+			}
+			return h.newSSHRemoteSession(conn, node), nil
+		})
+		if err != nil {
+			return "", time.Since(start), err
+		}
+		stop := context.AfterFunc(ctx, borrowed.invalidate)
+		defer stop()
+		out, err := borrowed.Run(command, privileged)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return out, time.Since(start), err
+	}
 	conn, _, err := h.dialNodeSSHContext(ctx, node)
 	if err != nil {
 		return "", time.Since(start), err

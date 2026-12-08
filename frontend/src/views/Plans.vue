@@ -68,7 +68,7 @@
               </StatusBadge>
             </td>
             <td class="numeric-column">{{ formatBytes(plan.traffic_bytes) }}</td>
-            <td data-column-priority="2"><TableText :value="planGroups(plan).map(group => group.name).join('、')" /></td>
+            <td data-column-priority="2"><TableText :value="planGroups(plan).map(group => group.name).join('、') || '未分配权限组'" /></td>
             <td><TableText :value="planPurchasePrices(plan)" /></td>
             <td data-column-priority="2"><TimeBadge :value="plan.updated_at" /></td>
             <td class="table-action-column">
@@ -162,7 +162,7 @@
         <dl class="detail-kv">
           <div><dt>套餐状态</dt><dd><StatusBadge :tone="detailPlan.is_active ? 'success' : 'neutral'">{{ detailPlan.is_active ? '已发布' : '草稿' }}</StatusBadge></dd></div>
           <div><dt>套餐 Slug</dt><dd class="mono">{{ detailPlan.slug }}</dd></div>
-          <div><dt>权限组</dt><dd><template v-for="(group, index) in planGroups(detailPlan)" :key="group.id"><span v-if="index">、</span><RouterLink v-if="app.isAdmin" :to="withAdminReturnTo('/admin/node-groups', route.fullPath, { group: String(group.id) })">{{ group.name }}</RouterLink><span v-else>{{ group.name }}</span></template></dd></div>
+          <div><dt>权限组</dt><dd><template v-if="planGroups(detailPlan).length"><template v-for="(group, index) in planGroups(detailPlan)" :key="group.id"><span v-if="index">、</span><RouterLink v-if="app.isAdmin" :to="withAdminReturnTo('/admin/node-groups', route.fullPath, { group: String(group.id) })">{{ group.name }}</RouterLink><span v-else>{{ group.name }}</span></template></template><span v-else>未分配权限组</span></dd></div>
           <div><dt>SKU 总数 / 可售</dt><dd>{{ detailPlan.sku_count }} / {{ detailPlan.active_sku_count }}</dd></div>
           <div><dt>流量配额</dt><dd>{{ formatBytes(detailPlan.traffic_bytes) }}</dd></div>
           <div><dt>速率限制</dt><dd>{{ detailPlan.speed_limit_mbps }} Mbps{{ detailPlan.speed_limit_mbps === 0 ? '（不限速）' : '' }}</dd></div>
@@ -439,6 +439,7 @@
         <UiButton form="sku-form" type="submit" :disabled="skuRecoveryConflict" :loading="saving">{{ skuDraft.id ? '保存规格' : '创建规格' }}</UiButton>
       </template>
     </ModalDialog>
+    <ResourceDeletionDialog :target="deletingResource" :kind="deletingKind" @close="deletingResource = null" @deleted="onCatalogDeleted" />
   </section>
 </template>
 
@@ -458,14 +459,13 @@ import {
   fetchPlansPage,
   updatePlan,
   updatePlanSKU,
-  deletePlan,
-  deletePlanSKU,
   type PlanDetail,
   type PlanNodeGroupSummary,
   type PlanSKU,
   type PlanSummary,
 } from '../api/client'
 import ByteSizeInput from '../components/ByteSizeInput.vue'
+import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import RowActions from '../components/RowActions.vue'
 import DataTable from '../components/DataTable.vue'
 import TableSkeleton from '../components/TableSkeleton.vue'
@@ -1589,29 +1589,31 @@ async function saveSKU() {
   }
 }
 
-async function removePlan(plan: PlanDetail) {
-  if (deleting.value || !await confirmAction({ title: '删除套餐？', message: `永久删除“${plan.name}”及其销售规格。如果仍有待履约订单或订阅引用，请将套餐转为草稿。`, confirmText: '删除套餐', tone: 'danger' })) return
-  deleting.value = true
-  try {
-    await deletePlan(plan.id)
+const deletingResource = ref<{ id: number; name: string } | null>(null)
+const deletingKind = ref<'plan' | 'plan-sku'>('plan')
+
+function removePlan(plan: PlanDetail) {
+  if (deleting.value) return
+  deletingKind.value = 'plan'
+  deletingResource.value = { id: plan.id, name: plan.name }
+}
+function removeSKU(sku: PlanSKU) {
+  if (deleting.value) return
+  deletingKind.value = 'plan-sku'
+  deletingResource.value = { id: sku.id, name: sku.name }
+}
+async function onCatalogDeleted() {
+  const kind = deletingKind.value
+  deletingResource.value = null
+  if (kind === 'plan') {
     await closeDetails()
     await refresh()
     notify('套餐已删除', '', 'success')
-  } catch (cause: any) {
-    notify('删除失败', cause?.response?.data?.message || '请稍后重试。', 'danger')
-  } finally { deleting.value = false }
-}
-async function removeSKU(sku: PlanSKU) {
-  if (deleting.value || !await confirmAction({ title: '删除销售规格？', message: `永久删除“${sku.name}”。如果仍有待履约订单或订阅引用，请停用规格。删除最后一个可新购规格时，套餐自动转为草稿。`, confirmText: '删除规格', tone: 'danger' })) return
-  deleting.value = true
-  try {
-    await deletePlanSKU(sku.id)
+  } else {
     skuOffset.value = 0
     await refreshAll()
     notify('销售规格已删除', '', 'success')
-  } catch (cause: any) {
-    notify('删除失败', cause?.response?.data?.message || '请稍后重试。', 'danger')
-  } finally { deleting.value = false }
+  }
 }
 
 async function toggleActive(plan: PlanDetail) {

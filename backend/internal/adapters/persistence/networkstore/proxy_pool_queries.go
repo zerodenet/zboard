@@ -54,15 +54,17 @@ func (q ProxyPoolQueries) ListProxyPools(ctx context.Context, actor, nodeID uint
 		}
 		type row struct {
 			model.NodeProxyPool
-			EntryCount int64 `gorm:"column:entry_count"`
+			EntryCount    int64 `gorm:"column:entry_count"`
+			EndpointCount int64 `gorm:"column:endpoint_count"`
 		}
 		var rows []row
 		query := tx.Model(&model.NodeProxyPool{}).
-			Select("node_proxy_pools.*, COUNT(network_entries.id) AS entry_count").
-			Joins("LEFT JOIN network_entries ON network_entries.proxy_pool_id = node_proxy_pools.id").
-			Group("node_proxy_pools.id").Order("node_proxy_pools.id")
+			Select(`node_proxy_pools.*,
+				(SELECT COUNT(*) FROM network_entries WHERE network_entries.proxy_pool_id = node_proxy_pools.id) AS entry_count,
+				(SELECT COUNT(*) FROM protocol_endpoints WHERE protocol_endpoints.egress_proxy_pool_id = node_proxy_pools.id AND protocol_endpoints.deleted_at IS NULL) AS endpoint_count`).
+			Order("node_proxy_pools.id")
 		if nodeID > 0 {
-			query = query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM network_entries e WHERE e.proxy_pool_id=node_proxy_pools.id AND e.node_id=?)", nodeID, nodeID, nodeID)
+			query = query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM network_entries e WHERE e.proxy_pool_id=node_proxy_pools.id AND e.node_id=?) OR EXISTS (SELECT 1 FROM protocol_endpoints pe WHERE pe.egress_proxy_pool_id=node_proxy_pools.id AND pe.node_id=? AND pe.deleted_at IS NULL)", nodeID, nodeID, nodeID, nodeID)
 		}
 		if err := query.Scan(&rows).Error; err != nil {
 			return err
@@ -93,7 +95,7 @@ func (q ProxyPoolQueries) ListProxyPools(ctx context.Context, actor, nodeID uint
 			if record.Nodes == nil {
 				record.Nodes = []network.ProxyPoolNode{}
 			}
-			result = append(result, network.ProxyPool{ProxyPoolRecord: record, EntryCount: item.EntryCount, SubscriptionConfigured: pool.SubscriptionURL != ""})
+			result = append(result, network.ProxyPool{ProxyPoolRecord: record, EntryCount: item.EntryCount, EndpointCount: item.EndpointCount, SubscriptionConfigured: pool.SubscriptionURL != ""})
 		}
 		return nil
 	})

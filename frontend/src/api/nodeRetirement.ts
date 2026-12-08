@@ -1,4 +1,4 @@
-import { authenticatedAPI as api } from './client'
+import { authenticatedAPI as api, type ResourceDeletionCheck } from './client'
 
 export type RetirementMode = 'delete' | 'retire' | 'detach'
 export interface NodeRetirement {
@@ -10,6 +10,9 @@ export interface NodeRetirement {
   attempt: number
   last_error?: string
   steps: { kind: string; id: number; label: string; state: string; message?: string }[]
+}
+export async function checkNodeDeletion(id: number, signal?: AbortSignal): Promise<ResourceDeletionCheck> {
+  return (await api.get(`/admin/nodes/${id}/deletion-check`, { signal })).data.data
 }
 export async function fetchNodeRetirement(id: number, signal?: AbortSignal): Promise<NodeRetirement | null> {
   try { return (await api.get(`/admin/nodes/${id}/deletion`, { signal })).data.data }

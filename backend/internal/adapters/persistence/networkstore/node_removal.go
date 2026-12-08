@@ -49,7 +49,7 @@ func (s NodeRemoval) RemoveNode(ctx context.Context, actor, id uint) (out networ
 		if err := tx.Unscoped().Model(&model.ProtocolEndpoint{}).Where("node_id = ?", id).Pluck("id", &endpoints).Error; err != nil {
 			return err
 		}
-		blockers, err := nodeRemovalBlockers(tx, id, endpoints)
+		blockers, _, err := nodeRemovalBlockersWithOptions(tx, id, endpoints, !s.hardDelete, true)
 		if err != nil {
 			return err
 		}

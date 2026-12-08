@@ -10,7 +10,7 @@ import (
 
 func (h *handlers) deviceLoadJobs() []application.PeriodicJob {
 	return []application.PeriodicJob{
-		{ID: "node_device_load_discovery", Name: "检查节点负载上报", Interval: 30 * time.Second, Timeout: 20 * time.Second,
+		{ID: "node_device_load_discovery", Name: "检查节点负载上报", Interval: 5 * time.Minute, Timeout: 20 * time.Second,
 			Immediate: true, ReconcileAfterLoss: true, CompactHistory: true, Run: h.discoverNodeDeviceLoad},
 		{ID: "node_device_load_retention", Name: "节点负载数据保留", Interval: time.Minute, Timeout: 15 * time.Second,
 			ReconcileAfterLoss: true, CompactHistory: true, RetryFailures: true, Run: h.pruneNodeDeviceLoad},
@@ -39,8 +39,8 @@ func (h *handlers) discoverNodeDeviceLoad(ctx context.Context) error {
 	defer cancel()
 	probe, probeErr := h.probeNodeKernelContext(probeCtx, node)
 	if probeErr != nil || !probe.Installed || probe.ControlStatus != "healthy" || !probe.DeviceLoadKnown {
-		// Back off unreachable nodes without hiding previously confirmed support.
-		return store.SetCapability(ctx, node, old.BinarySHA256, old.Supported, now.Add(-23*time.Hour))
+		// Back off unreachable nodes for 6 hours without hiding previously confirmed support.
+		return store.SetCapability(ctx, node, old.BinarySHA256, old.Supported, now.Add(-18*time.Hour))
 	}
 	publish := probe.DeviceLoad && (!old.Supported || old.BinarySHA256 != probe.BinarySHA256)
 	return store.CompleteProbe(ctx, node, probe.BinarySHA256, probe.DeviceLoad, publish, now)

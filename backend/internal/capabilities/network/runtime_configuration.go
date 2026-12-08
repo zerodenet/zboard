@@ -45,6 +45,9 @@ type RuntimeConfigurationEndpoint struct {
 	MieruPrincipalReady     bool
 	ServerConfig            string
 	EgressConfig            string
+	EgressProxyPoolID       *uint
+	EgressPoolSelector      string
+	EgressProxyPool         *RuntimeConfigurationProxyPool
 	ActiveSubscriptionCount int64
 	Credentials             []RuntimeConfigurationCredential
 	Certificate             *RuntimeConfigurationCertificate
@@ -76,9 +79,10 @@ type RuntimeConfigurationNetworkEntry struct {
 	NodeID        uint
 	EndpointID    uint
 	Network       string
-	Port          int
-	ProxyPoolID   *uint
-	PathConfig    string
+	Port              int
+	ProxyPoolID       *uint
+	ProxyPoolSelector string
+	PathConfig        string
 	Landing       RuntimeConfigurationLanding
 	ProxyPool     *RuntimeConfigurationProxyPool
 }

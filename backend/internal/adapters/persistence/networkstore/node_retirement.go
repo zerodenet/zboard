@@ -166,23 +166,36 @@ func (s NodeRetirement) start(ctx context.Context, actor, id uint, mode string, 
 				return err
 			}
 		}
-		var sharedCertificates int64
-		if err := tx.Table("certificate_protocol_endpoints AS c").Joins("JOIN managed_certificates AS m ON m.id = c.managed_certificate_id").Joins("JOIN protocol_endpoints AS p ON p.id = c.protocol_endpoint_id").Where("m.node_id = ? AND p.node_id <> ?", id, id).Count(&sharedCertificates).Error; err != nil {
-			return err
-		}
-		if sharedCertificates > 0 {
-			return retirementBlocked("证书仍被其他节点引用，请先处理共享关联；证书与节点均已保留")
-		}
-		var endpoints []uint
-		if err := tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ?", id).Pluck("id", &endpoints).Error; err != nil {
-			return err
-		}
-		blockers, err := nodeRemovalBlockers(tx, id, endpoints)
-		if err != nil {
-			return err
-		}
-		if len(blockers) > 0 {
-			return &network.ResourceRemovalBlocked{Blockers: blockers}
+		if mode == "delete" {
+			check, err := buildNodeDeletionCheck(tx, node, true)
+			if err != nil {
+				return err
+			}
+			if len(check.Blockers) > 0 {
+				return &network.DeletionBlocked{Check: check}
+			}
+			if err := tx.Model(&model.NodeConfigPublish{}).Where("node_id = ? AND lease_token <> '' AND lease_until <= ?", id, time.Now().UTC()).Update("lease_token", "").Error; err != nil {
+				return err
+			}
+		} else {
+			var sharedCertificates int64
+			if err := tx.Table("certificate_protocol_endpoints AS c").Joins("JOIN managed_certificates AS m ON m.id = c.managed_certificate_id").Joins("JOIN protocol_endpoints AS p ON p.id = c.protocol_endpoint_id").Where("m.node_id = ? AND p.node_id <> ?", id, id).Count(&sharedCertificates).Error; err != nil {
+				return err
+			}
+			if sharedCertificates > 0 {
+				return retirementBlocked("证书仍被其他节点引用，请先处理共享关联；证书与节点均已保留")
+			}
+			var endpoints []uint
+			if err := tx.Model(&model.ProtocolEndpoint{}).Where("node_id = ?", id).Pluck("id", &endpoints).Error; err != nil {
+				return err
+			}
+			blockers, err := nodeRemovalBlockers(tx, id, endpoints)
+			if err != nil {
+				return err
+			}
+			if len(blockers) > 0 {
+				return &network.ResourceRemovalBlocked{Blockers: blockers}
+			}
 		}
 		if found.Error != nil || upgradeDelete {
 			steps := []network.RetirementStep{}

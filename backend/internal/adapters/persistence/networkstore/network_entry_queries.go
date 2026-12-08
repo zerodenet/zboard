@@ -20,6 +20,7 @@ type networkEntryQueryRow struct {
 	DeploymentMode    string
 	ID                uint
 	ProxyPoolID       *uint
+	ProxyPoolSelector string
 	DeliverySortOrder *int
 	Network           string
 	Name              string
@@ -72,7 +73,7 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 	err = q.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		rows := make([]networkEntryQueryRow, 0)
 		rowsQuery := tx.Table("network_entries").
-			Select(`network_entries.deployment_mode, network_entries.id, network_entries.proxy_pool_id, network_entries.delivery_sort_order,
+			Select(`network_entries.deployment_mode, network_entries.id, network_entries.proxy_pool_id, network_entries.proxy_pool_selector, network_entries.delivery_sort_order,
 				network_entries.network, network_entries.name, network_entries.node_id, network_entries.endpoint_id,
 				network_entries.address, network_entries.listen_address, network_entries.port, network_entries.public_port, network_entries.enabled,
 				network_entries.revision, network_entries.created_at, network_entries.updated_at,
@@ -132,10 +133,45 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 			namesByEntry[membership.NetworkEntryID] = append(namesByEntry[membership.NetworkEntryID], networkEntryGroupName{ID: membership.NodeGroupID, Name: membership.Name})
 		}
 
+		type entryTrafficRow struct {
+			NetworkEntryID uint
+			BytesUp        int64
+			BytesDown      int64
+		}
+		totalTraffic := make([]entryTrafficRow, 0)
+		if tx.Migrator().HasTable("network_entry_hours") {
+			if err := tx.Model(&model.NetworkEntryHour{}).
+				Select("network_entry_id, SUM(bytes_up) AS bytes_up, SUM(bytes_down) AS bytes_down").
+				Where("network_entry_id IN ?", entryIDs).
+				Group("network_entry_id").Scan(&totalTraffic).Error; err != nil {
+				return err
+			}
+		}
+		todayStart := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+		todayTraffic := make([]entryTrafficRow, 0)
+		if tx.Migrator().HasTable("network_entry_hours") {
+			if err := tx.Model(&model.NetworkEntryHour{}).
+				Select("network_entry_id, SUM(bytes_up) AS bytes_up, SUM(bytes_down) AS bytes_down").
+				Where("network_entry_id IN ? AND hour >= ?", entryIDs, todayStart).
+				Group("network_entry_id").Scan(&todayTraffic).Error; err != nil {
+				return err
+			}
+		}
+		totalByEntry := make(map[uint]entryTrafficRow, len(totalTraffic))
+		for _, row := range totalTraffic {
+			totalByEntry[row.NetworkEntryID] = row
+		}
+		todayByEntry := make(map[uint]entryTrafficRow, len(todayTraffic))
+		for _, row := range todayTraffic {
+			todayByEntry[row.NetworkEntryID] = row
+		}
+
 		for _, row := range rows {
+			totalUsage, observed := totalByEntry[row.ID]
+			todayUsage := todayByEntry[row.ID]
 			item := network.NetworkEntryListItem{
 				NetworkEntryRecord: network.NetworkEntryRecord{
-					DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, DeliverySortOrder: row.DeliverySortOrder,
+					DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, DeliverySortOrder: row.DeliverySortOrder,
 					Network: row.Network, Name: row.Name, NodeID: row.NodeID, EndpointID: row.EndpointID,
 					Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.Enabled,
 					Revision: row.Revision, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -144,6 +180,10 @@ func (q NetworkEntryQueries) loadEntries(ctx context.Context, ids []uint) (resul
 				LandingNodeID: row.LandingNodeID, HasPath: row.HasPath,
 				NodeEnabled: row.NodeEnabled, NodeOnline: row.NodeEnabled && row.NodeLastSeenAt != nil && !row.NodeLastSeenAt.Before(time.Now().UTC().Add(-2*time.Minute)), NodeLastSeenAt: row.NodeLastSeenAt, NodeName: row.NodeName, EndpointName: row.EndpointName,
 				Memberships: make([]network.NetworkEntryMembership, 0), NodeGroupNames: make([]string, 0),
+				TunnelBytesUp: totalUsage.BytesUp, TunnelBytesDown: totalUsage.BytesDown,
+				TunnelBytesTotal: totalUsage.BytesUp + totalUsage.BytesDown,
+				TunnelBytesToday: todayUsage.BytesUp + todayUsage.BytesDown,
+				TunnelObserved:   observed,
 			}
 			item.Memberships = append(item.Memberships, membershipsByEntry[row.ID]...)
 			names := namesByEntry[row.ID]

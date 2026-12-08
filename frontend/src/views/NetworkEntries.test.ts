@@ -1,14 +1,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NetworkEntries from './NetworkEntries.vue'
-const mocks = vi.hoisted(() => ({list: vi.fn(), save: vi.fn(), remove: vi.fn(), endpoints: vi.fn(), confirm: vi.fn(), pools: vi.fn(), check: vi.fn()}))
-vi.mock('../api/client', () => ({checkResourceDeletion: mocks.check, fetchNetworkEntries: mocks.list, saveNetworkEntry: mocks.save, deleteNetworkEntry: mocks.remove, fetchProtocolEndpoints: mocks.endpoints, fetchNodeProxyPools: mocks.pools, fetchNodeGroupsPage: vi.fn(async()=>({items:[],total:0}))}))
+const mocks = vi.hoisted(() => ({list: vi.fn(), save: vi.fn(), remove: vi.fn(), endpoints: vi.fn(), confirm: vi.fn(), pools: vi.fn(), members: vi.fn(), check: vi.fn()}))
+vi.mock('../api/client', () => ({checkResourceDeletion: mocks.check, fetchNetworkEntries: mocks.list, saveNetworkEntry: mocks.save, deleteNetworkEntry: mocks.remove, fetchProtocolEndpoints: mocks.endpoints, fetchNodeProxyPools: mocks.pools, fetchNodeProxyPoolMembers: mocks.members, fetchNodeGroupsPage: vi.fn(async()=>({items:[],total:0}))}))
 vi.mock('../utils/feedback', () => ({confirmAction: mocks.confirm, notify: vi.fn()}))
 const entry = {id: 7, name: '香港入口', node_id: 1, node_name: '香港 A', landing_node_id: 2, endpoint_id: 3, endpoint_name: '日本 B SS', address: 'entry.example.com', port: 10000, public_port: 20000, enabled: true, has_path: true, revision: 4, pending: false, last_error: ''}
-function render() { return mount(NetworkEntries, {global: {plugins: [], stubs: {teleport: true, ModalDialog: {props: ['open', 'title'], template: '<div v-if="open"><h2>{{ title }}</h2><slot/><slot name="footer"/></div>'}, NodeLookup: {name: 'NodeLookup', props: ['modelValue'], emits: ['update:modelValue', 'select'], template: '<input class="node-lookup-test" type="number" :value="modelValue" @input="$emit(\'update:modelValue\', Number($event.target.value))" />'}, RowActions: {template: '<div><slot /></div>'}}}}) }
+function render() { return mount(NetworkEntries, {global: {plugins: [], stubs: {teleport: true, RouterLink: { template: '<a><slot /></a>' }, ModalDialog: {props: ['open', 'title'], template: '<div v-if="open"><h2>{{ title }}</h2><slot/><slot name="footer"/></div>'}, NodeLookup: {name: 'NodeLookup', props: ['modelValue'], emits: ['update:modelValue', 'select'], template: '<input class="node-lookup-test" type="number" :value="modelValue" @input="$emit(\'update:modelValue\', Number($event.target.value))" />'}, RowActions: {template: '<div><slot /></div>'}}}}) }
 async function click(wrapper: ReturnType<typeof render>, text: string) { await wrapper.findAll('button').find(button => button.text() === text)!.trigger('click'); await flushPromises() }
 describe('Network entry management', () => {
- beforeEach(() => {vi.clearAllMocks();mocks.check.mockResolvedValue({id:7,name:entry.name,already_deleted:false,blockers:[],effects:["父协议及单独授权的直连线路保留"]});mocks.pools.mockResolvedValue([{id: 8, name: "A 的共享池"}]);mocks.list.mockResolvedValue([entry]);mocks.save.mockResolvedValue(entry);mocks.endpoints.mockResolvedValue([{id: 3, name: '日本 B SS', is_active: true}]);mocks.confirm.mockResolvedValue(true)})
+ beforeEach(() => {vi.clearAllMocks();mocks.check.mockResolvedValue({id:7,name:entry.name,already_deleted:false,blockers:[],effects:["父协议及单独授权的直连线路保留"]});mocks.pools.mockResolvedValue([{id: 8, name: "A 的共享池"}]);mocks.members.mockResolvedValue({pool_id: 8, pool_name: "A 的共享池", default_target: "auto", outbounds: [{tag: "hk-1", protocol: "shadowsocks", supports_udp: true}], groups: [{tag: "auto", type: "url_test", member_count: 1}]});mocks.list.mockResolvedValue([entry]);mocks.save.mockResolvedValue(entry);mocks.endpoints.mockResolvedValue([{id: 3, name: '日本 B SS', is_active: true}]);mocks.confirm.mockResolvedValue(true)})
  it('preserves managed IPv6 listening independently of the public address', async () => {
   mocks.list.mockResolvedValue([{...entry, deployment_mode: 'managed', listen_address: '::'}])
   const wrapper=render();await flushPromises();await click(wrapper,'编辑')
@@ -77,10 +77,11 @@ describe('Network entry management', () => {
  it('saves a shared pool as an optional A route while keeping B as parent', async () => {
   mocks.list.mockResolvedValue([{...entry, proxy_pool_id: 8, has_path: false}])
   const wrapper = render(); await flushPromises(); await click(wrapper, '编辑')
-  expect(mocks.pools).toHaveBeenCalledWith(1)
+  expect(mocks.pools).toHaveBeenCalledWith(0)
+  expect(mocks.members).toHaveBeenCalledWith(8)
   expect(wrapper.text()).toContain('A 的共享池')
   await click(wrapper, '保存并发布')
-  expect(mocks.save).toHaveBeenCalledWith(7, expect.objectContaining({node_id: 1, parent_protocol_id: 3, proxy_pool_id: 8, path_config: {}, node_group_membership_changes: []}))
+  expect(mocks.save).toHaveBeenCalledWith(7, expect.objectContaining({node_id: 1, parent_protocol_id: 3, proxy_pool_id: 8, proxy_pool_selector: '', path_config: {}, node_group_membership_changes: []}))
   wrapper.unmount()
  })
  it('explicitly clears proxy routing for a direct entry', async () => {

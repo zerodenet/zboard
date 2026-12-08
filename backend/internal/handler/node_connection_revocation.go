@@ -14,6 +14,8 @@ func (h *handlers) revokeNodeConnections(parent context.Context, nodeID uint, ex
 	// this phase cannot compile, apply or create another configuration deployment.
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
+	ctx, releaseSSH := withSharedNodeSSH(ctx, nodeID)
+	defer releaseSSH()
 	pending := func(reason string) error { return fmt.Errorf("%w: %s", network.ErrConnectionRevocationPending, reason) }
 	if len(expectedSHA) != 64 {
 		return pending("applied configuration identity missing")

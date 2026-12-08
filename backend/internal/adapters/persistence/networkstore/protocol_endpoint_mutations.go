@@ -93,6 +93,15 @@ func (s ProtocolEndpointMutations) CommitProtocolEndpointMutation(ctx context.Co
 		if err := validateProtocolEndpointCertificate(tx, change.ManagedCertificateID, change.Endpoint.NodeID, change.Endpoint.Protocol, change.Now); err != nil {
 			return err
 		}
+		if change.Endpoint.EgressProxyPoolID != nil {
+			var pool model.NodeProxyPool
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&pool, *change.Endpoint.EgressProxyPoolID).Error; err != nil {
+				return &network.ProtocolEndpointMutationValidation{Message: "协议出口校验失败。", Fields: map[string]string{"egress_proxy_pool_id": "请选择存在的共享代理池。"}}
+			}
+			if err := bindSharedProxyPool(tx, change.Endpoint.NodeID, pool.ID); err != nil {
+				return err
+			}
+		}
 
 		row := protocolEndpointMutationModel(change.Endpoint)
 		if before == nil {
@@ -127,7 +136,7 @@ func (s ProtocolEndpointMutations) CommitProtocolEndpointMutation(ctx context.Co
 				return err
 			}
 			update := tx.Model(&model.ProtocolEndpoint{}).Where("id = ?", previous.ID).
-				Select("delivery_revision", "node_id", "name", "runtime_key", "protocol", "address", "listen_address", "port", "public_port", "cipher", "parent_protocol_id", "multiplier_milli", "managed_principal_ready", "mieru_principal_ready", "server_config", "egress_protocol", "egress_config", "client_config", "optional_config", "tags", "is_active").
+				Select("delivery_revision", "node_id", "name", "runtime_key", "protocol", "address", "listen_address", "port", "public_port", "cipher", "parent_protocol_id", "multiplier_milli", "managed_principal_ready", "mieru_principal_ready", "server_config", "egress_protocol", "egress_config", "egress_proxy_pool_id", "egress_pool_selector", "client_config", "optional_config", "tags", "is_active").
 				Updates(&row)
 			if update.Error != nil {
 				return update.Error
@@ -137,12 +146,6 @@ func (s ProtocolEndpointMutations) CommitProtocolEndpointMutation(ctx context.Co
 			}
 		}
 
-		removed := removedProtocolEndpointMemberships(change.MembershipChanges)
-		if !row.IsActive {
-			if err := validateProtocolEndpointDeactivation(tx, row.ID, removed); err != nil {
-				return err
-			}
-		}
 		membershipMutation, err := applyProtocolEndpointMembershipChanges(tx, admin, row, change, before == nil)
 		if err != nil {
 			return err
@@ -212,6 +215,7 @@ func protocolEndpointMutationRecord(row model.ProtocolEndpoint) network.Protocol
 		Cipher: row.Cipher, ParentProtocolID: row.ParentProtocolID, MultiplierMilli: row.MultiplierMilli,
 		ManagedPrincipalReady: row.ManagedPrincipalReady, MieruPrincipalReady: row.MieruPrincipalReady,
 		ServerCiphertext: row.ServerConfig, EgressProtocol: row.EgressProtocol, EgressCiphertext: row.EgressConfig,
+		EgressProxyPoolID: row.EgressProxyPoolID, EgressPoolSelector: row.EgressPoolSelector,
 		ClientConfig: row.ClientConfig, OptionalConfig: row.OptionalConfig,
 		Tags: row.Tags, IsActive: row.IsActive, SortOrder: row.SortOrder, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
@@ -224,6 +228,7 @@ func protocolEndpointMutationModel(row network.ProtocolEndpointRecord) model.Pro
 		Cipher: row.Cipher, ParentProtocolID: row.ParentProtocolID, MultiplierMilli: row.MultiplierMilli,
 		ManagedPrincipalReady: row.ManagedPrincipalReady, MieruPrincipalReady: row.MieruPrincipalReady,
 		ServerConfig: row.ServerCiphertext, EgressProtocol: row.EgressProtocol, EgressConfig: row.EgressCiphertext,
+		EgressProxyPoolID: row.EgressProxyPoolID, EgressPoolSelector: row.EgressPoolSelector,
 		ClientConfig: row.ClientConfig, OptionalConfig: row.OptionalConfig,
 		Tags: row.Tags, IsActive: row.IsActive, SortOrder: row.SortOrder, CreatedAt: row.CreatedAt,
 	}
@@ -386,52 +391,6 @@ func validateAndMigrateProtocolEndpointCredentials(tx *gorm.DB, previous, next m
 	return tx.Model(&model.ProtocolCredential{}).Where("protocol_endpoint_id = ?", next.ID).Updates(updates).Error
 }
 
-func removedProtocolEndpointMemberships(changes []network.ProtocolEndpointMembershipChange) map[uint]bool {
-	result := map[uint]bool{}
-	for _, change := range changes {
-		if !change.Member {
-			result[change.NodeGroupID] = true
-		}
-	}
-	return result
-}
-
-func validateProtocolEndpointDeactivation(tx *gorm.DB, endpointID uint, removed map[uint]bool) error {
-	var memberships []struct {
-		NodeGroupID uint
-		Name        string
-		IsEnabled   bool
-	}
-	query := tx.Table("node_group_endpoints AS membership").Select("membership.node_group_id, node_groups.name, node_groups.is_enabled").Joins("JOIN node_groups ON node_groups.id = membership.node_group_id").Where("membership.protocol_endpoint_id = ?", endpointID)
-	if len(removed) > 0 {
-		ids := make([]uint, 0, len(removed))
-		for id := range removed {
-			ids = append(ids, id)
-		}
-		query = query.Where("membership.node_group_id NOT IN ?", ids)
-	}
-	if err := query.Scan(&memberships).Error; err != nil {
-		return err
-	}
-	for _, membership := range memberships {
-		var otherActive int64
-		if err := tx.Table("node_group_endpoints").Joins("JOIN protocol_endpoints ON protocol_endpoints.id = node_group_endpoints.protocol_endpoint_id").Where("node_group_endpoints.node_group_id = ? AND protocol_endpoints.id <> ? AND protocol_endpoints.is_active = ?", membership.NodeGroupID, endpointID, true).Count(&otherActive).Error; err != nil {
-			return err
-		}
-		if otherActive > 0 {
-			continue
-		}
-		var activePlans int64
-		if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", membership.NodeGroupID, membership.NodeGroupID, true).Count(&activePlans).Error; err != nil {
-			return err
-		}
-		if membership.IsEnabled || activePlans > 0 {
-			return &network.ProtocolEndpointMutationValidation{Message: "协议服务校验失败。", Fields: map[string]string{"is_active": fmt.Sprintf("节点组“%s”仍依赖此服务；请同时移除该关联或先加入其他可用服务。", membership.Name)}}
-		}
-	}
-	return nil
-}
-
 func applyProtocolEndpointMembershipChanges(tx *gorm.DB, admin model.User, endpoint model.ProtocolEndpoint, change network.ProtocolEndpointMutationChange, creating bool) (*network.ProtocolEndpointMembershipMutation, error) {
 	if len(change.MembershipChanges) == 0 {
 		return nil, nil
@@ -497,9 +456,6 @@ func applyProtocolEndpointMembershipChanges(tx *gorm.DB, admin model.User, endpo
 			}
 			result.RemovedNodeGroupIDs = append(result.RemovedNodeGroupIDs, group.ID)
 		}
-		if err := validateProtocolEndpointGroupAvailability(tx, *group); err != nil {
-			return nil, err
-		}
 		group.Revision++
 		update := tx.Model(&model.NodeGroup{}).Where("id = ? AND revision = ?", group.ID, item.ExpectedRevision).Update("revision", group.Revision)
 		if update.Error != nil {
@@ -541,15 +497,6 @@ func applyProtocolEndpointMembershipChanges(tx *gorm.DB, admin model.User, endpo
 		result.PublishStatus = network.ProtocolEndpointPublishQueued
 	}
 	return result, nil
-}
-
-func validateProtocolEndpointGroupAvailability(tx *gorm.DB, group model.NodeGroup) error {
-	err := validateNodeGroupMutationAvailability(tx, group)
-	var validation *network.NodeGroupMutationValidation
-	if errors.As(err, &validation) {
-		return &network.ProtocolEndpointMutationValidation{Message: validation.Message, Fields: validation.Fields}
-	}
-	return err
 }
 
 func protocolEndpointReconcileNodeIDs(receipt jobs.BatchReceipt) []uint {

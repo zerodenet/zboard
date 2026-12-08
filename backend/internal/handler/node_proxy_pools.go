@@ -94,6 +94,31 @@ func (h *handlers) validateProxyPoolDocument(ctx context.Context, raw json.RawMe
 	return nil
 }
 
+func (h *handlers) NodeProxyPoolDeletionCheckHandler(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	id, err := parsePathID(strings.TrimSuffix(r.URL.Path, "/deletion-check"), "/api/v1/admin/node-proxy-pools/")
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	check, err := h.services.ProxyPoolMutations(h.credentialCipher, proxyPoolMutationInspector{h: h}).CheckDeletion(r.Context(), claims.UserID, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, networkcap.ErrProxyPoolNotFound):
+			NotFound(w)
+		case errors.Is(err, networkcap.ErrProxyPoolMutationPermission):
+			Forbidden(w, "管理员权限已失效。")
+		default:
+			ServerError(w, err)
+		}
+		return
+	}
+	OK(w, check)
+}
+
 func (h *handlers) NodeProxyPoolsHandler(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.requireAdmin(w, r)
 	if err != nil {
@@ -212,8 +237,11 @@ func (h *handlers) NodeProxyPoolsHandler(w http.ResponseWriter, r *http.Request)
 	}
 	row, err := h.services.ProxyPoolMutations(h.credentialCipher, proxyPoolMutationInspector{h: h}).Save(r.Context(), claims.UserID, command)
 	if err != nil {
+		var blocked *networkcap.DeletionBlocked
 		var validation *networkcap.ProxyPoolMutationValidation
 		switch {
+		case errors.As(err, &blocked):
+			writeJSON(w, http.StatusConflict, blocked.Error(), blocked.Check)
 		case errors.As(err, &validation):
 			BadRequest(w, validation.Error())
 		case errors.Is(err, networkcap.ErrProxyPoolConflict):

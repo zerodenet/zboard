@@ -38,6 +38,11 @@ type NetworkEntryListItem struct {
 	EndpointName     string                   `json:"endpoint_name"`
 	Pending          bool                     `json:"pending"`
 	LastError        string                   `json:"last_error"`
+	TunnelBytesUp    int64                    `json:"tunnel_bytes_up"`
+	TunnelBytesDown  int64                    `json:"tunnel_bytes_down"`
+	TunnelBytesToday int64                    `json:"tunnel_bytes_today"`
+	TunnelBytesTotal int64                    `json:"tunnel_bytes_total"`
+	TunnelObserved   bool                     `json:"tunnel_observed"`
 }
 
 type NetworkEntryQueryRepository interface {

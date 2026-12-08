@@ -99,16 +99,21 @@ func writePortForwardError(w http.ResponseWriter, err error) {
 }
 
 func portForwardSample(nodeID uint, event zeroEventEnvelope, flow zeroFlowProjection) (network.PortForwardSample, bool) {
+	kind := network.TunnelKindPortForward
 	id, ok := network.ParsePortForwardTag(flow.InboundTag)
 	if !ok {
-		return network.PortForwardSample{}, false
+		id, ok = network.ParseNetworkEntryTag(flow.InboundTag)
+		if !ok {
+			return network.PortForwardSample{}, false
+		}
+		kind = network.TunnelKindNetworkEntry
 	}
 	core := strings.TrimSpace(event.CoreInstanceID)
 	if core == "" {
 		core = strings.TrimSpace(event.SourceID)
 	}
 	return network.PortForwardSample{
-		NodeID: nodeID, ForwardID: id, CoreID: core, FlowID: flow.FlowID,
+		Kind: kind, NodeID: nodeID, ForwardID: id, CoreID: core, FlowID: flow.FlowID,
 		BytesUp: flow.BytesUp, BytesDown: flow.BytesDown, At: zeroEventTime(event, time.Now().UTC()),
 	}, true
 }

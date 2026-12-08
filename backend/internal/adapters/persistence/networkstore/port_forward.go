@@ -168,12 +168,48 @@ func (s PortForwards) RecordTraffic(ctx context.Context, samples []network.PortF
 	}
 	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, sample := range samples {
+			if sample.Kind == network.TunnelKindNetworkEntry {
+				if err := recordNetworkEntrySample(tx, sample); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := recordPortForwardSample(tx, sample); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func recordNetworkEntrySample(tx *gorm.DB, sample network.PortForwardSample) error {
+	var count int64
+	if err := tx.Model(&model.NetworkEntry{}).Where("id = ? AND node_id = ?", sample.ForwardID, sample.NodeID).Count(&count).Error; err != nil || count == 0 {
+		return err
+	}
+	digest := sha256.Sum256([]byte(fmt.Sprintf("entry/%d/%d/%q/%q", sample.NodeID, sample.ForwardID, sample.CoreID, sample.FlowID)))
+	cursor := model.NetworkEntryFlowCursor{ID: hex.EncodeToString(digest[:])}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&cursor).Error; err != nil {
+		return err
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&cursor, "id = ?", cursor.ID).Error; err != nil {
+		return err
+	}
+	up := max(sample.BytesUp-cursor.BytesUp, 0)
+	down := max(sample.BytesDown-cursor.BytesDown, 0)
+	if up != 0 || down != 0 {
+		if err := tx.Model(&cursor).Updates(map[string]any{"bytes_up": cursor.BytesUp + up, "bytes_down": cursor.BytesDown + down}).Error; err != nil {
+			return err
+		}
+	}
+	hour := model.NetworkEntryHour{NetworkEntryID: sample.ForwardID, Hour: sample.At.UTC().Truncate(time.Hour).Unix(), BytesUp: up, BytesDown: down}
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "network_entry_id"}, {Name: "hour"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"bytes_up":   gorm.Expr("bytes_up + ?", up),
+			"bytes_down": gorm.Expr("bytes_down + ?", down),
+		}),
+	}).Create(&hour).Error
 }
 
 func recordPortForwardSample(tx *gorm.DB, sample network.PortForwardSample) error {

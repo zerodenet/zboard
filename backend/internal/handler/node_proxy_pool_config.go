@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	networkcap "github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/observability"
 	"github.com/zerodenet/zboard/backend/internal/model"
@@ -82,6 +83,48 @@ func (h *handlers) NodeProxyPoolConfigHandler(w http.ResponseWriter, r *http.Req
 		Compiled     map[string]interface{}        `json:"compiled"`
 		Subscription proxyPoolSubscriptionSettings `json:"subscription"`
 	}{record, json.RawMessage(raw), compiled, subscription})
+}
+
+// NodeProxyPoolMembersHandler returns a credential-free catalog of outbounds
+// and outbound groups inside a shared proxy pool so protocol endpoints and
+// forwarding entries can pick an explicit target or rule-based filter.
+func (h *handlers) NodeProxyPoolMembersHandler(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeJSON(w, http.StatusMethodNotAllowed, "method not allowed", nil)
+		return
+	}
+	path := strings.TrimSuffix(r.URL.Path, "/members")
+	id, err := parsePathID(path, "/api/v1/admin/node-proxy-pools/")
+	if err != nil {
+		BadRequest(w, "无效的代理池")
+		return
+	}
+	record, err := h.services.ProxyPoolQueries.Get(r.Context(), claims.UserID, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			NotFound(w)
+		} else {
+			ServerError(w, err)
+		}
+		return
+	}
+	pool := proxyPoolQueryModel(record)
+	raw, err := h.credentialCipher.Decrypt(pool.Config)
+	if err != nil {
+		ServerError(w, fmt.Errorf("代理池配置无法解密"))
+		return
+	}
+	catalog, err := zeroadapter.InspectProxyPoolMembers(pool.ID, pool.Name, raw)
+	if err != nil {
+		ServerError(w, err)
+		return
+	}
+	OK(w, catalog)
 }
 
 const poolRuntimeBegin = "__ZBOARD_POOL_CONFIG_BEGIN__\n"

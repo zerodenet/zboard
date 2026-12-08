@@ -62,6 +62,24 @@ type RetirementRepository interface {
 	Material(context.Context, uint, string, RetirementStep) (RetirementMaterial, error)
 }
 
+type NodeDeletionCheckRepository interface {
+	CheckNodeDeletion(context.Context, uint, uint) (DeletionCheck, error)
+}
+
+func (s NodeRetirement) CheckDeletion(ctx context.Context, actor, id uint) (DeletionCheck, error) {
+	if actor == 0 {
+		return DeletionCheck{}, ErrResourcePermission
+	}
+	if id == 0 {
+		return DeletionCheck{}, ErrResourceNotFound
+	}
+	checker, ok := s.Repository.(NodeDeletionCheckRepository)
+	if !ok {
+		return DeletionCheck{}, errors.New("node deletion check unavailable")
+	}
+	return checker.CheckNodeDeletion(ctx, actor, id)
+}
+
 // Execution-only facts. SSH ciphertext is never serialized into progress APIs.
 type RetirementMaterial struct {
 	SSH                   NodeCleanupSnapshot `json:"-"`

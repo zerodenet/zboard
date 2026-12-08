@@ -153,7 +153,7 @@ func (h *handlers) appendBufferedZeroEvent(ctx context.Context, node network.Eve
 		if err != nil {
 			return true, &zeroEventRequestError{status: http.StatusBadRequest, message: err.Error()}
 		}
-		_, isForward := network.ParsePortForwardTag(flow.InboundTag)
+		isForward := network.IsTunnelForwardTag(flow.InboundTag)
 		if forwardCompletion && !isForward {
 			return false, nil
 		}

@@ -33,7 +33,7 @@ async function open(path: string, component: typeof Nodes | typeof NodeGroups) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/nodes', component: Nodes }, { path: '/admin/node-groups', component: NodeGroups }] })
   await router.push(path); await router.isReady()
   view = shallowMount(component, { global: { plugins: [router], renderStubDefaultSlot: true, components: { UiInput: input, UiTextarea: input, UiCheckbox: checkbox, UiButton: defineComponent({ template: '<button><slot /></button>' }), FormField },
-    stubs: { UiInput: false, UiTextarea: false, UiCheckbox: false, UiButton: false, FormField: false, ModalDialog: modal, DetailDrawer: modal, DataTable: table, PageHeader: { template: '<header><slot /><slot name="actions" /></header>' }, PageAlert: { template: '<aside><slot /><slot name="actions" /></aside>' }, TableText: true, TimeBadge: true, PageRefreshButton: true, EndpointMultiLookup: true, NetworkEntryMultiLookup: true },
+    stubs: { UiInput: false, UiTextarea: false, UiCheckbox: false, UiButton: false, FormField: false, ModalDialog: modal, DetailDrawer: modal, DataTable: table, PageHeader: { template: '<header><slot /><slot name="actions" /></header>' }, PageAlert: { template: '<aside><slot /><slot name="actions" /></aside>' }, TableText: true, TimeBadge: true, PageRefreshButton: true, EndpointMultiLookup: true, NetworkEntryMultiLookup: true, UnifiedServiceMultiLookup: true },
   } })
   await flushPromises()
   return router

@@ -8,10 +8,10 @@ import TableText from '../components/TableText.vue'
 import UiCheckbox from '../components/UiCheckbox.vue'
 import FormField from '../components/FormField.vue'
 import NodeGroupLookup from '../components/NodeGroupLookup.vue'
-import { fetchPlanDetail, fetchPlanSKU, fetchPlanSKUs, fetchPlansPage, updatePlan, updatePlanSKU, deletePlan, deletePlanSKU } from '../api/client'
+import { checkResourceDeletion, fetchPlanDetail, fetchPlanSKU, fetchPlanSKUs, fetchPlansPage, updatePlan, updatePlanSKU, deletePlan, deletePlanSKU } from '../api/client'
 import { confirmAction } from '../utils/feedback'
 
-vi.mock('../api/client', () => ({ createPlan: vi.fn(), createPlanSKU: vi.fn(), fetchPlanDetail: vi.fn(), fetchPlanSKU: vi.fn(), fetchPlanSKUs: vi.fn(), fetchPlansPage: vi.fn(), updatePlan: vi.fn(), updatePlanSKU: vi.fn(), deletePlan: vi.fn(), deletePlanSKU: vi.fn() }))
+vi.mock('../api/client', () => ({ checkResourceDeletion: vi.fn(), createPlan: vi.fn(), createPlanSKU: vi.fn(), fetchPlanDetail: vi.fn(), fetchPlanSKU: vi.fn(), fetchPlanSKUs: vi.fn(), fetchPlansPage: vi.fn(), updatePlan: vi.fn(), updatePlanSKU: vi.fn(), deletePlan: vi.fn(), deletePlanSKU: vi.fn() }))
 const currencyState = vi.hoisted(() => ({ configs: [] as { config_key: string; value: string }[] }))
 vi.mock('../stores/app', () => ({ useAppStore: () => ({ isAdmin: true, publicConfigs: currencyState.configs }) }))
 vi.mock('../utils/feedback', () => ({ notify: vi.fn(), confirmAction: vi.fn() }))
@@ -30,6 +30,7 @@ beforeEach(() => {
   vi.mocked(fetchPlanSKU).mockResolvedValue(structuredClone(sku) as any)
   vi.mocked(fetchPlanSKUs).mockResolvedValue({ items: [structuredClone(sku)], total: 1 } as any)
   vi.mocked(fetchPlansPage).mockResolvedValue({ items: [structuredClone(plan)], total: 1 } as any)
+  vi.mocked(checkResourceDeletion).mockResolvedValue({ id: 1, name: 'Starter', already_deleted: false, blockers: [], warnings: [], effects: ['删除资源'] })
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
 async function open(query: string) {
@@ -38,7 +39,7 @@ async function open(query: string) {
   wrapper = shallowMount(Plans, { global: {
     plugins: [router], renderStubDefaultSlot: true,
     components: { UiCheckbox, UiButton: button },
-    stubs: { PlanNodeGroupsLookup: false, SKUCycleFields: false, UiCheckbox: false, CheckboxRoot: false, UiButton: false, UiInput: true, UiTextarea: true, UiSelect: true, PageRefreshButton: true, UiNumberInput: false, FormField, ModalDialog: modal, DetailDrawer: modal },
+    stubs: { PlanNodeGroupsLookup: false, ResourceDeletionDialog: false, SKUCycleFields: false, UiCheckbox: false, CheckboxRoot: false, UiButton: button, UiInput: true, UiTextarea: true, UiSelect: true, PageRefreshButton: true, UiNumberInput: false, FormField, ModalDialog: modal, DetailDrawer: modal },
   } })
   await flushPromises()
   return wrapper
@@ -161,19 +162,23 @@ it('deletes an inactive SKU and reloads the counts', async () => {
   vi.mocked(fetchPlanSKUs).mockResolvedValue({ items: [{ ...sku, is_active: false }], total: 1 } as any)
   const view = await open('')
   await view.findAll('button').find(button => button.text() === '删除')!.trigger('click'); await flushPromises()
+  expect(checkResourceDeletion).toHaveBeenCalledWith('plan-sku', 1)
+  await view.findAll('button').find(button => button.text() === '确认删除')!.trigger('click'); await flushPromises()
   expect(deletePlanSKU).toHaveBeenCalledWith(1)
   expect(fetchPlanDetail).toHaveBeenCalledTimes(2)
 })
 it('removes a product and closes its detail after confirmation', async () => {
   const view = await open('')
   await view.findAll('button').find(button => button.text() === '删除套餐')!.trigger('click'); await flushPromises()
+  expect(checkResourceDeletion).toHaveBeenCalledWith('plan', 1)
+  await view.findAll('button').find(button => button.text() === '确认删除')!.trigger('click'); await flushPromises()
   expect(deletePlan).toHaveBeenCalledWith(1)
   expect(view.find('.detail-toolbar').exists()).toBe(false)
 })
 it('leaves catalog data intact when deletion confirmation is cancelled', async () => {
-  vi.mocked(confirmAction).mockResolvedValue(false)
   const view = await open('')
   await view.findAll('button').find(button => button.text() === '删除套餐')!.trigger('click'); await flushPromises()
+  await view.findAll('button').find(button => button.text() === '取消')!.trigger('click'); await flushPromises()
   expect(deletePlan).not.toHaveBeenCalled()
 })
 

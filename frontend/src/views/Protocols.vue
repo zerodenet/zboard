@@ -81,9 +81,13 @@
               <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部维护转发' : `内部端口 ${endpoint.port}` }}</span></div></td>
               <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small></div></div></td>
               <td>
-                <div class="protocol-load" :title="endpoint.forward ? '父协议汇总，包含所有共享入口' : undefined">
+                <div class="protocol-load" :title="endpoint.forward ? (endpoint.forward.tunnel_observed ? '隧道独立观测流量（入站口字节），订阅计费仍由落地协议规则控制' : '父协议汇总，包含所有共享入口') : undefined">
                   <strong><span><UiIcon name="users" />{{ formatNumber(endpoint.usage?.active_users) }}</span><span><UiIcon name="link" />{{ formatNumber(endpoint.usage?.active_flows) }}</span></strong>
-                  <span v-if="endpoint.usage?.traffic_projection_pending" class="protocol-load-traffic">统计更新中</span>
+                  <template v-if="endpoint.forward && endpoint.forward.deployment_mode !== 'external' && endpoint.forward.tunnel_observed">
+                    <span class="protocol-load-traffic">隧道今日 {{ formatCompactBytes(endpoint.forward.tunnel_bytes_today) }}</span>
+                    <span class="protocol-load-traffic">隧道累计 {{ formatCompactBytes(endpoint.forward.tunnel_bytes_total) }}</span>
+                  </template>
+                  <span v-else-if="endpoint.usage?.traffic_projection_pending" class="protocol-load-traffic">统计更新中</span>
                   <template v-else>
                     <span class="protocol-load-traffic">今日 {{ formatCompactBytes(endpoint.usage?.used_bytes_today) }}</span>
                     <span class="protocol-load-traffic">{{ endpoint.forward ? '落地累计' : '累计' }} {{ formatCompactBytes(endpoint.usage?.used_bytes_total) }}</span>
@@ -272,8 +276,16 @@
               </FormField>
               <PageAlert v-if="editorErrors.fields.egress_config" tone="danger" :title="editorErrors.fields.egress_config" />
               <div v-if="egress.enabled" class="endpoint-egress-body">
-                <UiTabs v-model="egress.mode" :items="[{ value: 'manual', label: '逐项填写' }, { value: 'import', label: '解析分享链接' }]" label="出口配置方式" />
-                <template v-if="egress.mode === 'import'">
+                <UiTabs v-model="egress.mode" :items="[{ value: 'manual', label: '独立单出口' }, { value: 'pool', label: '共享代理池' }, { value: 'import', label: '解析分享链接' }]" label="出口配置方式" />
+                <ProxyPoolSelectorField
+                  v-if="egress.mode === 'pool'"
+                  v-model:pool-id="form.egress_proxy_pool_id"
+                  v-model:selector="form.egress_pool_selector"
+                  :error="editorErrors.fields.egress_proxy_pool_id"
+                  :selector-error="editorErrors.fields.egress_pool_selector"
+                  id-prefix="protocol-egress"
+                />
+                <template v-else-if="egress.mode === 'import'">
                   <PageAlert v-if="egressImportError" tone="danger" title="无法解析出口">{{ egressImportError }}</PageAlert>
                   <FormField v-slot="{ controlAttrs }" label="分享链接或 Zero 出口 JSON" name="protocol-egress-import" hint="支持 SOCKS5、SS、VLESS、VMess、Trojan、Hysteria2 分享链接，也可粘贴单个 Zero protocol/outbound JSON。" full>
                     <UiTextarea v-model="egress.import_text" v-bind="controlAttrs" rows="5" spellcheck="false" placeholder="socks5://user:pass@proxy.example:1080" />
@@ -311,7 +323,7 @@
             <div><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
             <div>
               <dt>流量出口</dt>
-              <dd>{{ egress.enabled ? protocolLabel(egress.protocol) : 'Direct' }}<span v-if="egress.enabled && egress.protocol !== 'direct' && egress.server"> · {{ formatHost(egress.server) }}:{{ egress.port }}</span></dd>
+              <dd>{{ egress.enabled ? (egress.mode === 'pool' ? `共享代理池 #${form.egress_proxy_pool_id || '未选择'}` : protocolLabel(egress.protocol)) : 'Direct' }}<span v-if="egress.enabled && egress.mode !== 'pool' && egress.protocol !== 'direct' && egress.server"> · {{ formatHost(egress.server) }}:{{ egress.port }}</span></dd>
             </div>
             <div><dt>流量倍率</dt><dd>{{ formatMultiplier(form.multiplier_milli) }}</dd></div>
           </dl>
@@ -336,7 +348,7 @@
               </div>
               <div class="config-grid">
                 <FormField v-slot="{ controlAttrs }" label="服务端配置 JSON" name="protocol-server-config" :error="editorErrors.fields.config" required><UiTextarea v-model="form.config" v-bind="controlAttrs" rows="10" spellcheck="false"></UiTextarea></FormField>
-                <FormField v-if="egress.enabled" v-slot="{ controlAttrs }" label="出口配置 JSON" name="protocol-egress-config" :error="editorErrors.fields.egress_config"><UiTextarea v-model="form.egress_config" v-bind="controlAttrs" rows="10" spellcheck="false" @change="readEgressConfig"></UiTextarea></FormField>
+                <FormField v-if="egress.enabled && egress.mode !== 'pool'" v-slot="{ controlAttrs }" label="出口配置 JSON" name="protocol-egress-config" :error="editorErrors.fields.egress_config"><UiTextarea v-model="form.egress_config" v-bind="controlAttrs" rows="10" spellcheck="false" @change="readEgressConfig"></UiTextarea></FormField>
                 <FormField v-slot="{ controlAttrs }" label="客户端配置 JSON" name="protocol-client-config" :error="editorErrors.fields.client_config" required><UiTextarea v-model="form.client_config" v-bind="controlAttrs" rows="10" spellcheck="false"></UiTextarea></FormField>
                 <FormField v-slot="{ controlAttrs }" label="可选配置 JSON" name="protocol-optional-config" :error="editorErrors.fields.optional_config"><UiTextarea v-model="form.optional_config" v-bind="controlAttrs" rows="5" spellcheck="false"></UiTextarea></FormField>
                 <FormField v-slot="{ controlAttrs }" label="标签 JSON 数组" name="protocol-tags" :error="editorErrors.fields.tags"><UiTextarea v-model="form.tags" v-bind="controlAttrs" rows="5" spellcheck="false"></UiTextarea></FormField>
@@ -361,6 +373,7 @@ import { vOverflowTitle } from '../directives/overflowTitle'
 import ProtocolMultiplierCell from '../components/ProtocolMultiplierCell.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
+import ProxyPoolSelectorField from '../components/ProxyPoolSelectorField.vue'
 import NodeSetupGuide from '../components/NodeSetupGuide.vue'
 import TableText from '../components/TableText.vue'
 import NetworkEntries from './NetworkEntries.vue'
@@ -513,7 +526,7 @@ const toggleTaskIDs = reactive<Record<number, number>>({})
 const message = ref(''), editorError = ref(''), deferredMessage = ref('')
 const protocolUsageRefreshIntervalMS = 15_000
 let protocolUsageRefreshTimer: number | undefined
-const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
+const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
 const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
 const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', server_name: '', insecure: false, base: {} as Record<string, any> })
 const form = reactive<any>(emptyForm())
@@ -530,7 +543,7 @@ const editorErrors = useFormErrors()
 const protocolFieldMap: Record<string, string> = {
   node_id: 'node_id', name: 'name', protocol: 'protocol', address: 'address', listen_address: 'listen_address', port: 'port', public_port: 'public_port',
   multiplier_milli: 'multiplier_milli', sort_order: 'sort_order', parent_protocol_id: 'parent_protocol_id', managed_certificate_id: 'managed_certificate_id',
-  config: 'config', egress_config: 'egress_config', client_config: 'client_config', optional_config: 'optional_config', tags: 'tags', is_active: 'is_active',
+  config: 'config', egress_config: 'egress_config', egress_proxy_pool_id: 'egress_proxy_pool_id', egress_pool_selector: 'egress_pool_selector', client_config: 'client_config', optional_config: 'optional_config', tags: 'tags', is_active: 'is_active',
   node_group_membership_changes: 'node_group_membership_changes',
 }
 const editorState = useDirtyForm(() => ({ form, structured, egress }))
@@ -704,7 +717,7 @@ watch(() => structured.security, value => {
 })
 const effectiveSortField = computed(() => groupedByNode.value ? 'node_id' : sortField.value)
 const effectiveSortDirection = computed<'asc' | 'desc'>(() => groupedByNode.value ? 'asc' : sortDirection.value)
-function protocolLabel(protocol: string) { return ({ socks5: 'SOCKS5', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
+function protocolLabel(protocol: string) { return ({ proxy_pool: '共享代理池', socks5: 'SOCKS5', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
 function formatMultiplier(value: number) { return `${Number(value || 1000) / 1000}×` }
 function formatMultiplierNumber(value: number) { return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(Number(value || 1000) / 1000) }
 function multiplierEndpointID(endpoint: ProtocolEndpointListItem) {
@@ -783,6 +796,10 @@ function randomUUID() { if (globalThis.crypto?.randomUUID) return globalThis.cry
 function randomSecret(length = 24) { const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; const values = new Uint8Array(length); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(values); else for (let index = 0; index < length; index++) values[index] = Math.floor(Math.random() * 256); return Array.from(values, value => chars[value % chars.length]).join('') }
 function parseObject(value: string) { try { const parsed = JSON.parse(value || '{}'); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {} } catch { return {} } }
 function readEgressConfig() {
+  if (Number(form.egress_proxy_pool_id) > 0) {
+    Object.assign(egress, emptyEgress(), { enabled: true, mode: 'pool' })
+    return
+  }
   const config: any = parseObject(form.egress_config)
   const protocol = String(config.type || '').toLowerCase()
   if (!protocol) {
@@ -811,8 +828,16 @@ function readEgressConfig() {
 function buildEgressConfig() {
   if (!egress.enabled) {
     form.egress_config = ''
+    form.egress_proxy_pool_id = 0
+    form.egress_pool_selector = ''
     return
   }
+  if (egress.mode === 'pool') {
+    form.egress_config = ''
+    return
+  }
+  form.egress_proxy_pool_id = 0
+  form.egress_pool_selector = ''
   if (egress.protocol === 'direct') {
     const dial: Record<string, string> = { address_family: egress.address_family || 'auto' }
     if (String(egress.interface || '').trim()) dial.interface = String(egress.interface).trim()
@@ -1181,6 +1206,8 @@ async function openEdit(endpoint: any) {
       listen_address: detail.listen_address || '0.0.0.0',
       config: detail.config || '{}',
       egress_config: detail.egress_config || '',
+      egress_proxy_pool_id: detail.egress_proxy_pool_id || 0,
+      egress_pool_selector: detail.egress_pool_selector || '',
       client_config: detail.client_config || '{}',
       optional_config: detail.optional_config || '{}',
       tags: detail.tags || '[]',
@@ -1228,6 +1255,8 @@ async function openCopy(endpoint: ProtocolEndpointListItem) {
       listen_address: detail.listen_address || '0.0.0.0',
       config: detail.config || '{}',
       egress_config: detail.egress_config || '',
+      egress_proxy_pool_id: detail.egress_proxy_pool_id || 0,
+      egress_pool_selector: detail.egress_pool_selector || '',
       client_config: detail.client_config || '{}',
       optional_config: detail.optional_config || '{}',
       tags: detail.tags || '[]',
@@ -1348,7 +1377,9 @@ async function validateStep(step: number) {
       if (!/^[0-9a-fA-F]{2,16}$/.test(structured.reality_short_id) || structured.reality_short_id.length % 2 !== 0) fields['structured.reality_short_id'] = 'Short ID 必须是 2–16 位偶数长度十六进制字符串。'
       if (!structured.reality_server_name.trim()) fields['structured.reality_server_name'] = '请输入 Reality 伪装域名。'
     }
-    if (egress.enabled && egress.protocol !== 'direct') {
+    if (egress.enabled && egress.mode === 'pool') {
+      if (!Number(form.egress_proxy_pool_id)) fields.egress_proxy_pool_id = '请选择共享代理池。'
+    } else if (egress.enabled && egress.protocol !== 'direct') {
       if (!String(egress.server || '').trim()) fields['egress.server'] = '请输入出口服务器地址。'
       if (!isIntegerInRange(egress.port, 1, 65535)) fields['egress.port'] = '出口端口必须为 1–65535 之间的整数。'
       if (['shadowsocks', 'trojan', 'hysteria2', 'mieru'].includes(egress.protocol) && !String(egress.password || '')) fields['egress.password'] = '请输入出口密码。'
@@ -1364,7 +1395,7 @@ function goToStep(step: number) { if (step === editorStep.value) return; if (!fo
 function validateJSONFields() {
   const fields: Record<string, string> = {}
   try { const server = JSON.parse(form.config); if (!server || Array.isArray(server) || typeof server !== 'object') fields.config = '服务端配置必须是 JSON 对象。'; else if (String(server.type || '').toLowerCase() !== form.protocol) fields.config = '服务端配置的 type 必须与协议一致。' } catch { fields.config = '服务端配置必须是有效 JSON 对象。' }
-  if (egress.enabled) {
+  if (egress.enabled && egress.mode !== 'pool') {
     try { const outbound = JSON.parse(form.egress_config); if (!outbound || Array.isArray(outbound) || typeof outbound !== 'object') fields.egress_config = '出口配置必须是 JSON 对象。'; else if (String(outbound.type || '').toLowerCase() !== egress.protocol) fields.egress_config = '出口配置的 type 必须与所选出口协议一致。' } catch { fields.egress_config = '出口配置必须是有效 JSON 对象。' }
   }
   for (const [field, label, value, array] of [['client_config', '客户端配置', form.client_config, false], ['optional_config', '可选配置', form.optional_config || '{}', false], ['tags', '标签', form.tags || '[]', true]] as const) {
@@ -1428,7 +1459,7 @@ async function save() {
   const saveStartedAt = performance.now()
   try {
     const creatingCopy = Boolean(copySourceID.value)
-    const payload = { node_id: form.node_id, name: form.name, protocol: form.protocol, address: form.address, listen_address: form.listen_address, port: form.port, public_port: form.public_port, multiplier_milli: form.multiplier_milli, sort_order: form.sort_order, parent_protocol_id: form.parent_protocol_id || null, managed_certificate_id: form.managed_certificate_id || null, is_active: Boolean(form.is_active), config: form.config, egress_config: form.egress_config || '', client_config: form.client_config, optional_config: form.optional_config || '{}', tags: form.tags || '[]', node_group_membership_changes: membershipChanges }
+    const payload = { node_id: form.node_id, name: form.name, protocol: form.protocol, address: form.address, listen_address: form.listen_address, port: form.port, public_port: form.public_port, multiplier_milli: form.multiplier_milli, sort_order: form.sort_order, parent_protocol_id: form.parent_protocol_id || null, managed_certificate_id: form.managed_certificate_id || null, is_active: Boolean(form.is_active), config: form.config, egress_config: form.egress_config || '', egress_proxy_pool_id: egress.enabled && egress.mode === 'pool' ? (Number(form.egress_proxy_pool_id) || null) : null, egress_pool_selector: egress.enabled && egress.mode === 'pool' ? (form.egress_pool_selector || '') : '', client_config: form.client_config, optional_config: form.optional_config || '{}', tags: form.tags || '[]', node_group_membership_changes: membershipChanges }
     const requestStartedAt = performance.now()
     const result = form.id ? await updateProtocolEndpoint(form.id, payload) : await createProtocolEndpoint(payload)
     const requestMS = performance.now() - requestStartedAt
@@ -1453,7 +1484,7 @@ async function save() {
       const normalized = await editorErrors.applyApiError(e, '协议服务未能保存，请稍后重试；如持续失败，请检查服务端日志。', null, protocolFieldMap)
       const fields = Object.keys(normalized.fields)
       if (fields.some(field => ['node_id', 'protocol', 'name', 'address', 'listen_address', 'port', 'public_port'].includes(field))) editorStep.value = 1
-      else if (fields.includes('managed_certificate_id') || fields.includes('egress_config')) editorStep.value = 2
+      else if (fields.includes('managed_certificate_id') || fields.includes('egress_config') || fields.includes('egress_proxy_pool_id') || fields.includes('egress_pool_selector')) editorStep.value = 2
       else editorStep.value = 3
       await editorErrors.focusFirst(protocolFormElement)
     } else editorError.value = e?.message || '协议服务保存失败。'

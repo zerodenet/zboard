@@ -37,7 +37,7 @@ func databaseModels() []interface{} {
 		&model.Task{}, &model.TaskItem{}, &model.MailDeliveryAttempt{}, &model.SubscriptionAlert{}, &model.SubscriptionAlertScan{}, &model.ProtocolDeployment{}, &model.QuotaEvent{},
 		&model.NodeKernelState{}, &model.NodeOperation{}, &model.NodeRetirement{}, &model.ProviderAccount{}, &model.ManagedDNSRecord{},
 		&model.ProviderOperation{}, &model.ManagedCertificate{}, &model.CertificateProtocolEndpoint{},
-		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.NodeGroupNetworkEntry{}, &model.PortForward{}, &model.PortForwardFlowCursor{}, &model.PortForwardHour{},
+		&model.CertificateOperation{}, &model.NodeConfigPublish{}, &model.NodeProxyPool{}, &model.NodeProxyPoolBinding{}, &model.NetworkEntry{}, &model.NetworkEntryFlowCursor{}, &model.NetworkEntryHour{}, &model.NodeGroupNetworkEntry{}, &model.PortForward{}, &model.PortForwardFlowCursor{}, &model.PortForwardHour{},
 	}
 }
 
@@ -69,6 +69,15 @@ func runSQLiteMigrations(db *gorm.DB) error {
 		return err
 	}
 	if err := reconcileOrderCatalogHistorySchema(db); err != nil {
+		return err
+	}
+	if err := reconcileFlexibleCatalogGroupDeletionSchema(db); err != nil {
+		return err
+	}
+	if err := reconcileUniversalEgressSchema(db); err != nil {
+		return err
+	}
+	if err := reconcileNetworkEntryTrafficSchema(db); err != nil {
 		return err
 	}
 	if err := reconcileNetworkHardDeleteSchema(db); err != nil {

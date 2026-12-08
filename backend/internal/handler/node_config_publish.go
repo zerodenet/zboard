@@ -73,6 +73,8 @@ func (h *handlers) publishNodeConfigForNode(ctx context.Context, nodeID, trigger
 }
 
 func (h *handlers) publishNodeConfigForNodeLocked(ctx context.Context, nodeID, triggerEndpointID, requestedBy uint, suppressMieruFallback bool, started time.Time) (model.ProtocolDeployment, time.Duration, error) {
+	ctx, releaseSSH := withSharedNodeSSH(ctx, nodeID)
+	defer releaseSSH()
 	return h.publishNodeConfigWithOwnerLocked(ctx, nodeID, triggerEndpointID, requestedBy, 0, suppressMieruFallback, started)
 }
 

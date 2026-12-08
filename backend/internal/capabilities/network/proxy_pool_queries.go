@@ -39,6 +39,7 @@ type ProxyPoolNode struct {
 type ProxyPool struct {
 	ProxyPoolRecord
 	EntryCount             int64 `json:"entry_count"`
+	EndpointCount          int64 `json:"endpoint_count,omitempty"`
 	SubscriptionConfigured bool  `json:"subscription_configured"`
 }
 

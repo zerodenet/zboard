@@ -9,6 +9,7 @@ type NetworkEntry struct {
 	DeploymentMode    string            `json:"deployment_mode" gorm:"size:16;not null;default:managed"`
 	DeliverySortOrder *int              `json:"delivery_sort_order,omitempty"`
 	ProxyPoolID       *uint             `json:"proxy_pool_id" gorm:"index"`
+	ProxyPoolSelector string            `json:"proxy_pool_selector,omitempty" gorm:"type:text"`
 	ProxyPool         *NodeProxyPool    `json:"-" gorm:"foreignKey:ProxyPoolID;constraint:OnDelete:RESTRICT"`
 	EntryNode         *Node             `json:"-" gorm:"foreignKey:NodeID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`
 	LandingEndpoint   *ProtocolEndpoint `json:"-" gorm:"foreignKey:EndpointID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`
@@ -25,4 +26,21 @@ type NetworkEntry struct {
 	Revision          uint64            `json:"revision" gorm:"not null;default:1"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+// NetworkEntryFlowCursor tracks monotonic per-flow byte totals reported by Zero
+// for managed L4 forwarding tunnels (`entry-<id>`), mirroring PortForwardFlowCursor.
+type NetworkEntryFlowCursor struct {
+	ID        string `gorm:"size:64;primaryKey"`
+	BytesUp   int64  `gorm:"not null"`
+	BytesDown int64  `gorm:"not null"`
+}
+
+// NetworkEntryHour stores hourly ingress/egress byte totals observed on managed
+// L4 forwarding tunnels (`entry-<id>`) independently of landing user billing.
+type NetworkEntryHour struct {
+	NetworkEntryID uint  `gorm:"primaryKey;autoIncrement:false"`
+	Hour           int64 `gorm:"primaryKey;autoIncrement:false;index:idx_network_entry_hour"`
+	BytesUp        int64 `gorm:"not null"`
+	BytesDown      int64 `gorm:"not null"`
 }

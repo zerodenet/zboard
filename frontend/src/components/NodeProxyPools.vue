@@ -40,11 +40,12 @@
    </div>
    <template #footer><UiButton variant="secondary" @click="close">取消</UiButton><UiButton :loading="saving" :disabled="configLoading || !configReady" @click="save">{{maintenanceMode === 'manual' ? '保存代理池' : '保存订阅设置'}}</UiButton></template>
   </ModalDialog>
+  <ResourceDeletionDialog :target="deletingPool" kind="proxy-pool" @close="deletingPool = null" @deleted="onPoolDeleted" />
  </section>
 </template>
 <script setup lang="ts">
 import {ref,watch,onBeforeUnmount} from 'vue'
-import {setNodeProxyPoolReference,fetchNodeProxyPools,fetchNodeProxyPoolConfig,fetchNodeProxyPoolRuntime,saveNodeProxyPool,syncNodeProxyPool,deleteNodeProxyPool,type NodeProxyPool,type NodeProxyPoolRuntime,type NodeProxyPoolSubscription} from '../api/client'
+import {setNodeProxyPoolReference,fetchNodeProxyPools,fetchNodeProxyPoolConfig,fetchNodeProxyPoolRuntime,saveNodeProxyPool,syncNodeProxyPool,type NodeProxyPool,type NodeProxyPoolRuntime,type NodeProxyPoolSubscription} from '../api/client'
 import {confirmAction} from '../utils/feedback'
 import FormField from './FormField.vue'
 import TimeBadge from './TimeBadge.vue'
@@ -57,6 +58,7 @@ import UiNumberInput from './UiNumberInput.vue'
 import { equalJSON, type ProxyPoolGraph } from '../utils/proxyPoolGraph'
 import PageAlert from './PageAlert.vue'
 import ModalDialog from './ModalDialog.vue'
+import ResourceDeletionDialog from './ResourceDeletionDialog.vue'
 import ProxyPoolEditor from './ProxyPoolEditor.vue'
 import SubscriptionUserAgent from './SubscriptionUserAgent.vue'
 const props=withDefaults(defineProps<{nodeId?:number;showList?:boolean}>(),{nodeId:0,showList:true})
@@ -124,7 +126,18 @@ function subscriptionPayload(){return {subscription_url:subscription.value.url,s
 async function sync(pool:NodeProxyPool){if(syncingID.value)return;syncingID.value=pool.id;error.value='';try{await syncNodeProxyPool(pool.id,pool.revision);await load()}catch(e){const message=failure(e);await load();error.value=message}finally{syncingID.value=0}}
 async function syncEditing(){if(!editing.value||syncingID.value)return;if(!subscription.value.url){formError.value='请填写订阅地址。';return}const id=editing.value.id;syncingID.value=id;formError.value='';try{const saved=await saveNodeProxyPool(id,{node_id:props.nodeId,name:name.value,revision:editing.value.revision,...subscriptionPayload()});await syncNodeProxyPool(id,saved.revision);const detail=await fetchNodeProxyPoolConfig(id);editing.value={...editing.value,...detail.pool};initialConfig.value=detail.config;currentSubscription.value=detail.subscription||null;editorKey.value++;await load()}catch(e){formError.value=failure(e)}finally{syncingID.value=0}}
 async function detachSubscription(){if(!editing.value)return;if(!await confirmAction({title:'移除订阅维护',message:'保留当前代理池配置，但不再保存或自动更新此订阅地址。',confirmText:'移除'}))return;saving.value=true;formError.value='';try{const saved=await saveNodeProxyPool(editing.value.id,{node_id:props.nodeId,name:name.value,revision:editing.value.revision,subscription_url:'',auto_sync:false});editing.value={...editing.value,...saved};resetSubscription();maintenanceMode.value='manual';await load()}catch(e){formError.value=failure(e)}finally{saving.value=false}}
-async function remove(pool:NodeProxyPool) { if(!await confirmAction({title:props.nodeId?'取消引用代理池':'删除共享代理池',message:props.nodeId?`从这台服务器取消引用「${pool.name}」？其他服务器不受影响。`:`删除「${pool.name}」？仍被前置服务使用时不能删除。`,confirmText:props.nodeId?'取消引用':'删除',tone:props.nodeId?'primary':'danger'}))return;try{props.nodeId ? await setNodeProxyPoolReference(pool.id,props.nodeId,false) : await deleteNodeProxyPool(pool.id);await load()}catch(e){error.value=failure(e)} }
+const deletingPool = ref<{ id: number; name: string } | null>(null)
+async function onPoolDeleted() {
+  const removedID = deletingPool.value?.id
+  deletingPool.value = null
+  if (removedID && editing.value?.id === removedID) close()
+  await load()
+}
+async function remove(pool:NodeProxyPool) {
+  if (!props.nodeId) { deletingPool.value = { id: pool.id, name: pool.name }; return }
+  if (!await confirmAction({ title: '取消引用代理池', message: `从这台服务器取消引用「${pool.name}」？其他服务器不受影响。`, confirmText: '取消引用', tone: 'primary' })) return
+  try { await setNodeProxyPoolReference(pool.id, props.nodeId, false); await load() } catch (e) { error.value = failure(e) }
+}
 watch(()=>props.nodeId,()=>{close();referenceOpen.value=false;referenceID.value=0;availablePools.value=[];pools.value=[];if(props.showList)void load()},{immediate:true})
 
 defineExpose({openCreate:()=>edit()})

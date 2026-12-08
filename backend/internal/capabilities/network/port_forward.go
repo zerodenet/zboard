@@ -8,7 +8,13 @@ import (
 	"time"
 )
 
-const portForwardTagPrefix = "port-forward-"
+const (
+	portForwardTagPrefix  = "port-forward-"
+	networkEntryTagPrefix = "entry-"
+
+	TunnelKindPortForward  = "port_forward"
+	TunnelKindNetworkEntry = "network_entry"
+)
 
 func PortForwardTag(id uint) string { return portForwardTagPrefix + strconv.FormatUint(uint64(id), 10) }
 
@@ -19,6 +25,27 @@ func ParsePortForwardTag(tag string) (uint, bool) {
 	}
 	id, err := strconv.ParseUint(value, 10, strconv.IntSize)
 	return uint(id), err == nil && id != 0 && tag == PortForwardTag(uint(id))
+}
+
+func NetworkEntryTag(id uint) string { return networkEntryTagPrefix + strconv.FormatUint(uint64(id), 10) }
+
+func ParseNetworkEntryTag(tag string) (uint, bool) {
+	value, ok := strings.CutPrefix(tag, networkEntryTagPrefix)
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(value, 10, strconv.IntSize)
+	return uint(id), err == nil && id != 0 && tag == NetworkEntryTag(uint(id))
+}
+
+// IsTunnelForwardTag reports whether a Zero inbound tag belongs to an
+// unauthenticated L4 forwarding tunnel (`port-forward-<id>` or `entry-<id>`).
+func IsTunnelForwardTag(tag string) bool {
+	if _, ok := ParsePortForwardTag(tag); ok {
+		return true
+	}
+	_, ok := ParseNetworkEntryTag(tag)
+	return ok
 }
 
 type PortForwardMapping struct {
@@ -62,6 +89,7 @@ func (b *PortForwardBatch) Normalize() error {
 }
 
 type PortForwardSample struct {
+	Kind               string
 	NodeID, ForwardID  uint
 	CoreID, FlowID     string
 	BytesUp, BytesDown int64

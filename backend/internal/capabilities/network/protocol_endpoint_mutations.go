@@ -45,6 +45,8 @@ type ProtocolEndpointRecord struct {
 	EgressProtocol        string    `json:"egress_protocol,omitempty"`
 	EgressConfig          string    `json:"-"`
 	EgressCiphertext      string    `json:"-"`
+	EgressProxyPoolID     *uint     `json:"egress_proxy_pool_id,omitempty"`
+	EgressPoolSelector    string    `json:"egress_pool_selector,omitempty"`
 	ClientConfig          string    `json:"client_config"`
 	OptionalConfig        string    `json:"optional_config"`
 	Tags                  string    `json:"tags"`
@@ -135,6 +137,8 @@ type ProtocolEndpointMutationRequest struct {
 	IsActive             *bool
 	ServerConfig         string
 	EgressConfig         string
+	EgressProxyPoolID    *uint
+	EgressPoolSelector   string
 	ClientConfig         string
 	OptionalConfig       string
 	Tags                 string
@@ -229,9 +233,30 @@ func (s ProtocolEndpointMutations) Save(ctx context.Context, actor uint, before 
 	if err != nil {
 		return ProtocolEndpointMutationResult{}, err
 	}
+	if request.EgressProxyPoolID != nil && *request.EgressProxyPoolID == 0 {
+		request.EgressProxyPoolID = nil
+	}
 	egressProtocol, egressConfig, err := NormalizeProtocolEndpointEgressConfig(request.EgressConfig)
 	if err != nil {
 		return ProtocolEndpointMutationResult{}, err
+	}
+	egressPoolSelector := ""
+	if request.EgressProxyPoolID != nil {
+		if egressConfig != "" {
+			return ProtocolEndpointMutationResult{}, &ProtocolEndpointMutationValidation{
+				Message: "协议出口校验失败。",
+				Fields:  map[string]string{"egress_proxy_pool_id": "共享代理池出口与独立单出口配置只能选择一个。"},
+			}
+		}
+		_, normalizedSelector, err := NormalizeProxyPoolSelectorJSON(request.EgressPoolSelector)
+		if err != nil {
+			return ProtocolEndpointMutationResult{}, &ProtocolEndpointMutationValidation{
+				Message: "协议出口校验失败。",
+				Fields:  map[string]string{"egress_pool_selector": err.Error()},
+			}
+		}
+		egressPoolSelector = normalizedSelector
+		egressProtocol = "proxy_pool"
 	}
 	changes, err := normalizeProtocolEndpointMembershipChanges(request.MembershipChanges, before == nil)
 	if err != nil {
@@ -279,6 +304,7 @@ func (s ProtocolEndpointMutations) Save(ctx context.Context, actor uint, before 
 		ParentProtocolID: request.ParentProtocolID, MultiplierMilli: request.MultiplierMilli,
 		ServerConfig: request.ServerConfig, ServerCiphertext: ciphertext,
 		EgressProtocol: egressProtocol, EgressConfig: egressConfig, EgressCiphertext: egressCiphertext,
+		EgressProxyPoolID: request.EgressProxyPoolID, EgressPoolSelector: egressPoolSelector,
 		ClientConfig:   request.ClientConfig,
 		OptionalConfig: normalizedEndpointJSON(request.OptionalConfig, "{}"), Tags: normalizedEndpointJSON(request.Tags, "[]"),
 	}
@@ -374,7 +400,7 @@ func ClassifyProtocolEndpointChange(before *ProtocolEndpointRecord, after Protoc
 	if strings.TrimSpace(before.Name) != strings.TrimSpace(after.Name) || strings.TrimSpace(before.Address) != strings.TrimSpace(after.Address) || before.PublicPort != after.PublicPort || canonicalEndpointJSON(before.ClientConfig, "{}") != canonicalEndpointJSON(after.ClientConfig, "{}") || before.SortOrder != after.SortOrder {
 		changed[ProtocolEndpointEffectDelivery] = true
 	}
-	if !strings.EqualFold(strings.TrimSpace(before.Protocol), strings.TrimSpace(after.Protocol)) || before.Port != after.Port || before.Cipher != after.Cipher || !sameEndpointOptionalUint(before.ParentProtocolID, after.ParentProtocolID) || before.IsActive != after.IsActive || canonicalEndpointJSON(before.ServerConfig, "{}") != canonicalEndpointJSON(after.ServerConfig, "{}") || canonicalEndpointJSON(before.EgressConfig, "{}") != canonicalEndpointJSON(after.EgressConfig, "{}") || canonicalEndpointJSON(before.OptionalConfig, "{}") != canonicalEndpointJSON(after.OptionalConfig, "{}") || beforeCertificateID != afterCertificateID {
+	if !strings.EqualFold(strings.TrimSpace(before.Protocol), strings.TrimSpace(after.Protocol)) || before.Port != after.Port || before.Cipher != after.Cipher || !sameEndpointOptionalUint(before.ParentProtocolID, after.ParentProtocolID) || before.IsActive != after.IsActive || canonicalEndpointJSON(before.ServerConfig, "{}") != canonicalEndpointJSON(after.ServerConfig, "{}") || canonicalEndpointJSON(before.EgressConfig, "{}") != canonicalEndpointJSON(after.EgressConfig, "{}") || !sameEndpointOptionalUint(before.EgressProxyPoolID, after.EgressProxyPoolID) || canonicalEndpointJSON(before.EgressPoolSelector, "{}") != canonicalEndpointJSON(after.EgressPoolSelector, "{}") || canonicalEndpointJSON(before.OptionalConfig, "{}") != canonicalEndpointJSON(after.OptionalConfig, "{}") || beforeCertificateID != afterCertificateID {
 		changed[ProtocolEndpointEffectRuntime] = true
 	}
 	if before.NodeID != after.NodeID {

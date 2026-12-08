@@ -143,34 +143,64 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			})
 		}
 
+		var entries []model.NetworkEntry
+		if err := tx.Where("node_id = ? AND enabled = ? AND deployment_mode = ?", nodeID, true, "managed").Order("id asc").Find(&entries).Error; err != nil {
+			return err
+		}
+		landingIDs := make([]uint, 0, len(entries))
+		poolIDs := make([]uint, 0, len(entries)+len(endpoints))
+		seenPools := make(map[uint]struct{}, len(entries)+len(endpoints))
+		addPoolID := func(id *uint) {
+			if id == nil || *id == 0 {
+				return
+			}
+			if _, exists := seenPools[*id]; exists {
+				return
+			}
+			seenPools[*id] = struct{}{}
+			poolIDs = append(poolIDs, *id)
+		}
+		for _, endpoint := range endpoints {
+			addPoolID(endpoint.EgressProxyPoolID)
+		}
+		for _, entry := range entries {
+			landingIDs = append(landingIDs, entry.EndpointID)
+			addPoolID(entry.ProxyPoolID)
+		}
+		var pools []model.NodeProxyPool
+		if len(poolIDs) > 0 {
+			if err := tx.Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
+				return err
+			}
+		}
+		poolByID := make(map[uint]model.NodeProxyPool, len(pools))
+		for _, pool := range pools {
+			poolByID[pool.ID] = pool
+		}
+
 		for _, endpoint := range endpoints {
 			item := network.RuntimeConfigurationEndpoint{
 				DeliveryRevision: endpoint.DeliveryRevision,
 				ID:               endpoint.ID, NodeID: endpoint.NodeID, Protocol: endpoint.Protocol, Address: endpoint.Address,
 				ListenAddress: endpoint.ListenAddress,
 				Port:          endpoint.Port, PublicPort: endpoint.PublicPort, MieruPrincipalReady: endpoint.MieruPrincipalReady,
-				ServerConfig: endpoint.ServerConfig, ClientConfig: endpoint.ClientConfig, EgressConfig: endpoint.EgressConfig, ActiveSubscriptionCount: activeSubscriptionCount[endpoint.ID],
-				Credentials: credentialsByEndpoint[endpoint.ID],
+				ServerConfig: endpoint.ServerConfig, ClientConfig: endpoint.ClientConfig, EgressConfig: endpoint.EgressConfig,
+				EgressProxyPoolID: endpoint.EgressProxyPoolID, EgressPoolSelector: endpoint.EgressPoolSelector,
+				ActiveSubscriptionCount: activeSubscriptionCount[endpoint.ID],
+				Credentials:             credentialsByEndpoint[endpoint.ID],
 			}
 			if certificate, exists := certificateByEndpoint[endpoint.ID]; exists {
 				copy := certificate
 				item.Certificate = &copy
 			}
+			if endpoint.EgressProxyPoolID != nil {
+				if pool, exists := poolByID[*endpoint.EgressProxyPoolID]; exists {
+					item.EgressProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Config: pool.Config}
+				}
+			}
 			result.Endpoints = append(result.Endpoints, item)
 		}
 
-		var entries []model.NetworkEntry
-		if err := tx.Where("node_id = ? AND enabled = ? AND deployment_mode = ?", nodeID, true, "managed").Order("id asc").Find(&entries).Error; err != nil {
-			return err
-		}
-		landingIDs := make([]uint, 0, len(entries))
-		poolIDs := make([]uint, 0, len(entries))
-		for _, entry := range entries {
-			landingIDs = append(landingIDs, entry.EndpointID)
-			if entry.ProxyPoolID != nil {
-				poolIDs = append(poolIDs, *entry.ProxyPoolID)
-			}
-		}
 		var landings []model.ProtocolEndpoint
 		if len(landingIDs) > 0 {
 			if err := tx.Where("id IN ?", landingIDs).Find(&landings).Error; err != nil {
@@ -193,21 +223,11 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		for _, landingNode := range landingNodes {
 			landingNodeByID[landingNode.ID] = landingNode
 		}
-		var pools []model.NodeProxyPool
-		if len(poolIDs) > 0 {
-			if err := tx.Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
-				return err
-			}
-		}
-		poolByID := make(map[uint]model.NodeProxyPool, len(pools))
-		for _, pool := range pools {
-			poolByID[pool.ID] = pool
-		}
 		result.NetworkEntries = make([]network.RuntimeConfigurationNetworkEntry, 0, len(entries))
 		for _, entry := range entries {
 			item := network.RuntimeConfigurationNetworkEntry{
 				Address: entry.Address, PublicPort: entry.PublicPort, ID: entry.ID, NodeID: entry.NodeID, EndpointID: entry.EndpointID, Network: entry.Network, ListenAddress: entry.ListenAddress,
-				Port: entry.Port, ProxyPoolID: entry.ProxyPoolID, PathConfig: entry.PathConfig,
+				Port: entry.Port, ProxyPoolID: entry.ProxyPoolID, ProxyPoolSelector: entry.ProxyPoolSelector, PathConfig: entry.PathConfig,
 			}
 			if landing, exists := landingByID[entry.EndpointID]; exists {
 				item.Landing.EndpointExists = true

@@ -17,6 +17,118 @@ type ProxyPoolMutations struct {
 	DB *gorm.DB
 }
 
+func (s ProxyPoolMutations) CheckProxyPoolDeletion(ctx context.Context, actor, id uint) (out network.DeletionCheck, err error) {
+	if s.DB == nil {
+		return out, network.ErrProxyPoolMutationUnavailable
+	}
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := proxyPoolAdministrator(tx, actor); err != nil {
+			return err
+		}
+		var row model.NodeProxyPool
+		if err := tx.First(&row, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return network.ErrProxyPoolNotFound
+			}
+			return err
+		}
+		out, err = proxyPoolDeletionCheck(tx, row)
+		return err
+	})
+	return
+}
+
+func proxyPoolDeletionCheck(tx *gorm.DB, row model.NodeProxyPool) (network.DeletionCheck, error) {
+	check := network.DeletionCheck{
+		ID:       row.ID,
+		Name:     row.Name,
+		Blockers: []network.DeletionBlocker{},
+		Warnings: []network.DeletionBlocker{},
+		Effects:  []string{},
+	}
+	if row.NodeID > 0 {
+		var node model.Node
+		if err := tx.First(&node, row.NodeID).Error; err == nil && network.NodeManagementClosed(node.LifecycleStatus) {
+			check.Blockers = append(check.Blockers, network.DeletionBlocker{
+				Code:    "node_deleting",
+				Message: fmt.Sprintf("关联服务器 #%d 正在删除或已删除，请先查看服务器删除结果。", node.ID),
+				Href:    fmt.Sprintf("/admin/nodes?deletion=%d", node.ID),
+			})
+		}
+	}
+	var entries []model.NetworkEntry
+	if err := tx.Where("proxy_pool_id = ?", row.ID).Order("id ASC").Find(&entries).Error; err != nil {
+		return check, err
+	}
+	var enabledNames []string
+	var disabledCount int
+	for _, entry := range entries {
+		if entry.Enabled {
+			enabledNames = append(enabledNames, entry.Name)
+		} else {
+			disabledCount++
+		}
+	}
+	if len(enabledNames) > 0 {
+		preview := strings.Join(enabledNames[:min(len(enabledNames), 3)], "、")
+		if len(enabledNames) > 3 {
+			preview += fmt.Sprintf(" 等 %d 条", len(enabledNames))
+		}
+		check.Blockers = append(check.Blockers, network.DeletionBlocker{
+			Code:    "enabled_network_entries",
+			Message: fmt.Sprintf("仍有 %d 条已启用的前置入口（%s）正在通过此代理池转发，请先停用或切换它们的转发路径。", len(enabledNames), preview),
+			Href:    "/admin/protocols?kind=forward",
+		})
+	}
+	if disabledCount > 0 {
+		check.Warnings = append(check.Warnings, network.DeletionBlocker{
+			Code:    "disabled_network_entries",
+			Message: fmt.Sprintf("有 %d 条已停用的前置入口仍指向此代理池；删除时将自动解除这些入口的代理池引用。", disabledCount),
+			Href:    "/admin/protocols?kind=forward",
+		})
+	}
+	var endpoints []model.ProtocolEndpoint
+	if err := tx.Where("egress_proxy_pool_id = ?", row.ID).Order("id ASC").Find(&endpoints).Error; err != nil {
+		return check, err
+	}
+	var activeEndpointNames []string
+	var inactiveEndpointCount int
+	for _, endpoint := range endpoints {
+		if endpoint.IsActive {
+			activeEndpointNames = append(activeEndpointNames, endpoint.Name)
+		} else {
+			inactiveEndpointCount++
+		}
+	}
+	if len(activeEndpointNames) > 0 {
+		preview := strings.Join(activeEndpointNames[:min(len(activeEndpointNames), 3)], "、")
+		if len(activeEndpointNames) > 3 {
+			preview += fmt.Sprintf(" 等 %d 条", len(activeEndpointNames))
+		}
+		check.Blockers = append(check.Blockers, network.DeletionBlocker{
+			Code:    "active_protocol_endpoints",
+			Message: fmt.Sprintf("仍有 %d 条已启用的协议服务（%s）正在使用此代理池作为出站，请先停用或切换它们的出口。", len(activeEndpointNames), preview),
+			Href:    "/admin/protocols",
+		})
+	}
+	if inactiveEndpointCount > 0 {
+		check.Warnings = append(check.Warnings, network.DeletionBlocker{
+			Code:    "inactive_protocol_endpoints",
+			Message: fmt.Sprintf("有 %d 条已停用的协议服务仍指向此代理池；删除时将自动解除这些协议服务的出站引用。", inactiveEndpointCount),
+			Href:    "/admin/protocols",
+		})
+	}
+	var bindings int64
+	if err := tx.Model(&model.NodeProxyPoolBinding{}).Where("proxy_pool_id = ?", row.ID).Count(&bindings).Error; err != nil {
+		return check, err
+	}
+	check.Effects = append(check.Effects,
+		fmt.Sprintf("删除此共享代理池及 %d 个服务器绑定关系。", bindings),
+		"受影响服务器将排队同步配置，撤除该代理池出站组。",
+	)
+	return check, nil
+}
+
 func (s ProxyPoolMutations) LoadProxyPoolMutation(ctx context.Context, actor, id uint) (out network.ProxyPoolMutationSnapshot, err error) {
 	if s.DB == nil {
 		return out, network.ErrProxyPoolMutationUnavailable
@@ -77,12 +189,18 @@ func (s ProxyPoolMutations) CommitProxyPoolMutation(ctx context.Context, actor u
 		}
 
 		if change.Delete {
-			var count int64
-			if err := tx.Model(&model.NetworkEntry{}).Where("proxy_pool_id = ?", row.ID).Count(&count).Error; err != nil {
+			check, checkErr := proxyPoolDeletionCheck(tx, row)
+			if checkErr != nil {
+				return checkErr
+			}
+			if len(check.Blockers) > 0 {
+				return &network.DeletionBlocked{Check: check}
+			}
+			if err := tx.Model(&model.NetworkEntry{}).Where("proxy_pool_id = ? AND enabled = ?", row.ID, false).Updates(map[string]interface{}{"proxy_pool_id": nil, "proxy_pool_selector": ""}).Error; err != nil {
 				return err
 			}
-			if count > 0 {
-				return &network.ProxyPoolMutationValidation{Message: fmt.Sprintf("仍有 %d 条前置服务引用该池，请先切换转发路径", count)}
+			if err := tx.Model(&model.ProtocolEndpoint{}).Where("egress_proxy_pool_id = ? AND is_active = ?", row.ID, false).Updates(map[string]interface{}{"egress_proxy_pool_id": nil, "egress_pool_selector": "", "egress_protocol": ""}).Error; err != nil {
+				return err
 			}
 			if e := publishSharedProxyPool(tx, row.ID, actor); e != nil {
 				return e

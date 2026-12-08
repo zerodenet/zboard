@@ -38,6 +38,9 @@ func finalizeManagedNodeDeletion(tx *gorm.DB, id uint) error {
 	if err := tx.Where("node_id = ?", id).Delete(&model.PortForward{}).Error; err != nil {
 		return err
 	}
+	if err := tx.Model(&model.Node{}).Where("ssh_jump_node_id = ?", id).Update("ssh_jump_node_id", nil).Error; err != nil {
+		return err
+	}
 	return tx.Delete(&model.Node{}, id).Error
 }
 

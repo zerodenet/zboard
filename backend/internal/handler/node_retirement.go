@@ -13,6 +13,25 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 )
 
+func (h *handlers) NodeDeletionCheckHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	actor, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	id, err := parsePathID(strings.TrimSuffix(r.URL.Path, "/deletion-check"), "/api/v1/admin/nodes/")
+	if err != nil {
+		BadRequest(w, "节点编号无效")
+		return
+	}
+	check, err := h.services.NodeRetirement(h).CheckDeletion(r.Context(), actor.UserID, id)
+	if err != nil {
+		resourceRemovalError(w, err)
+		return
+	}
+	OK(w, check)
+}
+
 func (h *handlers) NodeRetirementHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, err := h.requireAdmin(w, r)
@@ -70,7 +89,10 @@ func (h *handlers) NodeRetirementHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		var blocked *network.RetirementBlocked
-		if errors.As(err, &blocked) {
+		var deletionBlocked *network.DeletionBlocked
+		if errors.As(err, &deletionBlocked) {
+			writeJSON(w, http.StatusConflict, deletionBlocked.Error(), deletionBlocked.Check)
+		} else if errors.As(err, &blocked) {
 			writeJSON(w, http.StatusConflict, blocked.Reason, nil)
 		} else if errors.Is(err, jobs.ErrInvalid) {
 			BadRequest(w, "删除请求的处理方式无效")

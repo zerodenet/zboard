@@ -16,6 +16,7 @@ type networkEntryRequest struct {
 	ListenAddress     *string                                     `json:"listen_address"`
 	DeploymentMode    string                                      `json:"deployment_mode"`
 	ProxyPoolID       *uint                                       `json:"proxy_pool_id"`
+	ProxyPoolSelector *json.RawMessage                            `json:"proxy_pool_selector"`
 	ParentProtocolID  uint                                        `json:"parent_protocol_id"`
 	MembershipChanges []protocolEndpointNodeGroupMembershipChange `json:"node_group_membership_changes"`
 	Network           string                                      `json:"network"`
@@ -174,6 +175,11 @@ func (h *handlers) NetworkEntriesHandler(w http.ResponseWriter, r *http.Request)
 		BadRequest(w, "共享代理池和独立代理路径只能选择一个")
 		return
 	}
+	poolSelector, err := decodeOptionalJSONText(request.ProxyPoolSelector)
+	if err != nil {
+		BadRequestFields(w, "网络前置配置错误。", map[string]string{"proxy_pool_selector": "代理池选路规则格式无效。"})
+		return
+	}
 	membershipChanges := make([]networkcap.NetworkEntryMembershipChange, 0, len(changes))
 	for _, change := range changes {
 		membershipChanges = append(membershipChanges, networkcap.NetworkEntryMembershipChange{
@@ -184,7 +190,8 @@ func (h *handlers) NetworkEntriesHandler(w http.ResponseWriter, r *http.Request)
 		DeploymentMode: request.DeploymentMode, ID: id, ExpectedRevision: request.Revision, NodeID: request.NodeID, EndpointID: request.EndpointID,
 		Name: request.Name, Network: request.Network, Address: request.Address, ListenAddress: request.ListenAddress, Port: request.Port,
 		PublicPort: request.PublicPort, Enabled: request.Enabled, ReplaceProxyPool: request.ProxyPoolID != nil,
-		ProxyPoolID: poolID, ReplacePath: request.PathConfig != nil, Path: pathConfig,
+		ProxyPoolID: poolID, ReplaceProxyPoolSelector: request.ProxyPoolSelector != nil, ProxyPoolSelector: poolSelector,
+		ReplacePath: request.PathConfig != nil, Path: pathConfig,
 		MembershipChanges: membershipChanges, CredentialProtocols: h.storedSubscriptionCredentialProtocols(),
 	})
 	if err != nil {

@@ -809,6 +809,9 @@ export interface ProtocolEndpointListItem {
 	node_name: string
 	name: string
 	protocol: string
+	egress_protocol?: string
+	egress_proxy_pool_id?: number | null
+	egress_pool_selector?: string
 	address: string
 	listen_address?: string
 	port: number
@@ -2677,10 +2680,11 @@ export interface NetworkEntry {
  deployment_mode?: 'managed' | 'external'
  node_online?: boolean
  node_last_seen_at?: string
-  service_kind?: 'forward'; parent_protocol_id?: number; proxy_pool_id?: number | null; node_group_memberships?: ProtocolEndpointNodeGroupMembership[]
+  service_kind?: 'forward'; parent_protocol_id?: number; proxy_pool_id?: number | null; proxy_pool_selector?: string; node_group_memberships?: ProtocolEndpointNodeGroupMembership[]
   id: number; name: string; node_id: number; node_name: string; landing_node_id: number; endpoint_id: number; endpoint_name: string
   address: string; port: number; public_port: number; enabled: boolean; has_path: boolean; revision: number
   node_group_names?: string[]; pending: boolean; last_error: string; network: 'tcp' | 'tcp_udp'
+  tunnel_bytes_up?: number; tunnel_bytes_down?: number; tunnel_bytes_today?: number; tunnel_bytes_total?: number; tunnel_observed?: boolean
 }
 export async function fetchNetworkEntries(): Promise<NetworkEntry[]> { return unwrap(await api.get('/admin/network-entries')) || [] }
 export async function saveNetworkEntry(id: number, data: Record<string, unknown>): Promise<NetworkEntry> {
@@ -2704,8 +2708,29 @@ export async function createNetworkEntriesBatch(data: {
 }
 export async function deleteNetworkEntry(id: number) { return unwrap(await api.delete(`/admin/network-entries/${id}`)) }
 
-export interface NodeProxyPool { nodes?: {id: number; name: string}[]; id: number; node_id: number; name: string; revision: number; entry_count: number; subscription_configured?: boolean; subscription_format?: string; auto_sync?: boolean; sync_interval_seconds?: number; subscription_node_count?: number; last_sync_at?: string; next_sync_at?: string; last_sync_error?: string }
+export interface ProxyPoolSelector {
+  mode: 'default' | 'target' | 'filter'
+  target?: string
+  include_patterns?: string[]
+  exclude_patterns?: string[]
+  protocols?: string[]
+  group_type?: 'url_test' | 'fallback' | 'selector'
+  probe_url?: string
+  interval_seconds?: number
+  tolerance_ms?: number
+}
+export interface ProxyPoolMemberNode { tag: string; protocol: string; supports_udp: boolean }
+export interface ProxyPoolMemberGroup { tag: string; type: string; member_count: number }
+export interface ProxyPoolMemberCatalog {
+  pool_id: number
+  pool_name: string
+  default_target: string
+  outbounds: ProxyPoolMemberNode[]
+  groups: ProxyPoolMemberGroup[]
+}
+export interface NodeProxyPool { nodes?: {id: number; name: string}[]; id: number; node_id: number; name: string; revision: number; entry_count: number; endpoint_count?: number; subscription_configured?: boolean; subscription_format?: string; auto_sync?: boolean; sync_interval_seconds?: number; subscription_node_count?: number; last_sync_at?: string; next_sync_at?: string; last_sync_error?: string }
 export async function fetchNodeProxyPools(nodeID = 0): Promise<NodeProxyPool[]> { return unwrap(await api.get(`/admin/node-proxy-pools?node_id=${nodeID}`)) || [] }
+export async function fetchNodeProxyPoolMembers(id: number): Promise<ProxyPoolMemberCatalog> { return unwrap(await api.get(`/admin/node-proxy-pools/${id}/members`)) }
 export interface NodeProxyPoolSubscription { configured: boolean; url?: string; format: 'auto'|'zero'|'zero-json'|'clash'|'sing-box'|'links'; user_agent: string; auto_sync: boolean; sync_interval_seconds: number; node_count: number; last_sync_at?: string; next_sync_at?: string; last_sync_error?: string }
 export interface NodeProxyPoolConfig { pool: NodeProxyPool; config: import('../utils/proxyPoolGraph').ProxyPoolGraph; compiled: Record<string, unknown>; subscription?: NodeProxyPoolSubscription }
 export interface NodeProxyPoolRuntime { source: string; node_id: number; sha256: string; read_at: string; present: boolean; config: Record<string, unknown> }
@@ -2767,6 +2792,11 @@ export async function deletePlan(id: number): Promise<void> {
 export async function deletePlanSKU(id: number): Promise<void> {
   await api.delete(`/admin/plan-skus/${id}`)
 }
+export async function deleteNodeGroup(id: number): Promise<void> {
+  await api.delete(`/admin/node-groups/${id}`)
+}
+
+export type ResourceDeletionKind = 'protocol' | 'entry' | 'node-group' | 'plan' | 'plan-sku' | 'proxy-pool'
 
 export interface ResourceDeletionCheck {
   id: number
@@ -2776,9 +2806,16 @@ export interface ResourceDeletionCheck {
   warnings?: { code: string; message: string; href?: string }[]
   effects: string[]
 }
-export async function checkResourceDeletion(kind: 'protocol' | 'entry', id: number): Promise<ResourceDeletionCheck> {
-  const resource = kind === 'protocol' ? 'protocol-endpoints' : 'network-entries'
-  return unwrap(await api.get(`/admin/${resource}/${id}/deletion-check`))
+export async function checkResourceDeletion(kind: ResourceDeletionKind, id: number): Promise<ResourceDeletionCheck> {
+  const resources: Record<ResourceDeletionKind, string> = {
+    protocol: 'protocol-endpoints',
+    entry: 'network-entries',
+    'node-group': 'node-groups',
+    plan: 'plans',
+    'plan-sku': 'plan-skus',
+    'proxy-pool': 'node-proxy-pools',
+  }
+  return unwrap(await api.get(`/admin/${resources[kind]}/${id}/deletion-check`))
 }
 
 export type UserDeletionPreview = { user_id: number; allowed: boolean; blockers: string[]; history_retained: boolean }

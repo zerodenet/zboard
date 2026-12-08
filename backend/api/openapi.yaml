@@ -1498,6 +1498,27 @@ paths:
         "200": { description: "pool, config and compiled" }
         "403": { description: Administrator required }
         "404": { description: Pool not found }
+  /api/v1/admin/node-proxy-pools/{id}/members:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      tags: [admin, nodes]
+      summary: List credential-free outbound nodes and strategy groups inside a shared proxy pool
+      description: Returns pool_id, pool_name, default_target, outbounds (tag, protocol, supports_udp), and groups (tag, type, member_count) for granular egress target selection and rule filtering without exposing pool credentials.
+      responses:
+        "200": { description: Credential-free proxy pool member catalog }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/node-proxy-pools/{id}/deletion-check:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      tags: [admin, nodes]
+      summary: Inspect shared proxy pool deletion effects and blocking dependencies
+      responses:
+        "200": { description: Current deletion assessment }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/admin/node-proxy-pools/{id}/runtime:
     parameters:
       - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
@@ -3029,6 +3050,16 @@ paths:
                   - properties:
                       data: { $ref: "#/components/schemas/NodeRetirement" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/nodes/{id}/deletion-check:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+    get:
+      tags: [admin, nodes]
+      summary: Inspect node deletion effects, warnings and blocking dependencies
+      responses:
+        "200": { description: Current deletion assessment }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/admin/nodes/{id}/deletion:
     parameters:
       - { name: id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
@@ -3678,6 +3709,16 @@ paths:
                   - $ref: "#/components/schemas/ApiResponse"
                   - properties:
                       data: { $ref: "#/components/schemas/PlanSKUPage" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/plans/{id}/deletion-check:
+    get:
+      tags: [plans, admin]
+      summary: Inspect plan deletion effects and blocking dependencies
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Current deletion assessment }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/admin/plans/{id}:
     delete:
@@ -5728,6 +5769,36 @@ paths:
                       data: { $ref: "#/components/schemas/NodeGroupMutationResponse" }
         "409": { $ref: "#/components/responses/Error" }
         "428": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [plans, admin]
+      summary: Delete a node group and automatically unlink bound plans, subscriptions and endpoints
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Node group deleted }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/node-groups/{id}/deletion-check:
+    get:
+      tags: [plans, admin]
+      summary: Inspect node group deletion effects and warnings
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Current deletion assessment }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/plan-skus/{id}/deletion-check:
+    get:
+      tags: [plans, admin]
+      summary: Inspect plan SKU deletion effects and blocking dependencies
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Current deletion assessment }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/admin/plan-skus/{id}:
     delete:
       tags: [plans, admin]

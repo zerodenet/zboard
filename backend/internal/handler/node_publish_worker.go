@@ -31,6 +31,8 @@ func (h *handlers) publishQueuedNode(ctx context.Context, item model.NodeConfigP
 		}
 		return nil
 	}
+	ctx, releaseSSH := withSharedNodeSSH(ctx, target.NodeID)
+	defer releaseSSH()
 	sha := item.AppliedConfigSHA256
 	if item.Phase != "connections" {
 		deployment, _, publishErr := h.publishNodeConfigForNode(ctx, target.NodeID, target.EndpointID, target.RequestedBy)

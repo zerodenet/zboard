@@ -24,7 +24,9 @@ func kernelActivationProbeHealthy(probe kernelProbe, expectedBinarySHA string) b
 }
 
 func (h *handlers) verifyNodeKernelStable(parent context.Context, node model.Node, expectedBinarySHA string) (kernelProbe, error) {
-	return verifyKernelActivation(parent, expectedBinarySHA, zeroActivationVerificationTimeout, zeroActivationVerificationInterval,
+	sharedCtx, releaseSSH := withSharedNodeSSH(parent, node.ID)
+	defer releaseSSH()
+	return verifyKernelActivation(sharedCtx, expectedBinarySHA, zeroActivationVerificationTimeout, zeroActivationVerificationInterval,
 		func(ctx context.Context) (kernelProbe, error) { return h.probeNodeKernelContext(ctx, node) },
 		func() string { return h.captureZeroActivationFailure(node) })
 }

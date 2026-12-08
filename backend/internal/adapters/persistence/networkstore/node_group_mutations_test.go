@@ -38,9 +38,12 @@ func TestNodeGroupMutationsCreateEmptyDisabledGroupAndEnableLater(t *testing.T) 
 	enabled := true
 	revision := stored.Group.Revision
 	request := network.NodeGroupUpdateRequest{ID: stored.Group.ID, ExpectedRevision: &revision, IsEnabled: &enabled}
-	if _, err := service.Update(t.Context(), 1, request); err == nil {
-		t.Fatal("enabled an empty group")
+	enabledEmpty, err := service.Update(t.Context(), 1, request)
+	if err != nil || !enabledEmpty.NodeGroup.IsEnabled {
+		t.Fatalf("flexible binding should allow enabling an empty group: %+v %v", enabledEmpty, err)
 	}
+	nextRevision := enabledEmpty.NodeGroup.Revision
+	request.ExpectedRevision = &nextRevision
 	request.ProtocolEndpointIDs = &[]uint{endpoint.ID}
 	updated, err := service.Update(t.Context(), 1, request)
 	if err != nil || !updated.NodeGroup.IsEnabled || len(updated.NodeGroup.ProtocolEndpointIDs) != 1 || updated.ReconcileTask == nil {

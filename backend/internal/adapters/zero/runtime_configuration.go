@@ -49,8 +49,13 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 	}
 	now := request.Now.UTC()
 	inbounds := make([]map[string]interface{}, 0, len(request.Snapshot.Endpoints))
-	outbounds := make([]interface{}, 0)
-	routeRules := make([]interface{}, 0)
+	config := map[string]interface{}{
+		"inbounds":  inbounds,
+		"outbounds": make([]interface{}, 0),
+		"mode":      map[string]interface{}{"type": "rule"},
+		"route":     map[string]interface{}{"rules": make([]interface{}, 0), "final": map[string]interface{}{"type": "direct"}},
+	}
+	loadedPools := map[uint]*loadedPoolGraph{}
 	for _, endpoint := range request.Snapshot.Endpoints {
 		if !supportedRuntimeProtocol(endpoint.Protocol) {
 			return nil, "", fmt.Errorf("protocol endpoint %d cannot be published: 面板无法识别该协议。", endpoint.ID)
@@ -82,7 +87,18 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		if endpointTargets != nil && endpoint.DeliveryRevision != 0 && len(endpointInbounds) > 0 {
 			endpointTargets[endpoint.ID] = endpoint.DeliveryRevision
 		}
-		if len(endpointInbounds) > 0 && strings.TrimSpace(endpoint.EgressConfig) != "" {
+		if len(endpointInbounds) > 0 && endpoint.EgressProxyPoolID != nil {
+			poolState, err := r.loadOrAppendPoolGraph(config, loadedPools, endpoint.EgressProxyPool)
+			if err != nil {
+				return nil, "", fmt.Errorf("protocol endpoint %d egress proxy pool: %w", endpoint.ID, err)
+			}
+			ownerTag := fmt.Sprintf("endpoint-%d", endpoint.ID)
+			target, err := poolState.resolveSelector(config, ownerTag, endpoint.EgressPoolSelector, false)
+			if err != nil {
+				return nil, "", fmt.Errorf("protocol endpoint %d egress proxy pool selector: %w", endpoint.ID, err)
+			}
+			appendInboundRoute(config, ownerTag, map[string]interface{}{"type": "route", "outbound": target})
+		} else if len(endpointInbounds) > 0 && strings.TrimSpace(endpoint.EgressConfig) != "" {
 			rawEgress, err := r.Cipher.Decrypt(endpoint.EgressConfig)
 			if err != nil {
 				return nil, "", fmt.Errorf("decrypt protocol endpoint %d egress config: %w", endpoint.ID, err)
@@ -104,21 +120,13 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 				delete(egressProtocol, "dial")
 				outbound["dial"] = dial
 			}
-			outbounds = append(outbounds, outbound)
-			routeRules = append(routeRules, map[string]interface{}{
-				"condition": map[string]interface{}{"type": "inbound", "values": []string{fmt.Sprintf("endpoint-%d", endpoint.ID)}},
-				"action":    map[string]interface{}{"type": "route", "outbound": tag},
-			})
+			config["outbounds"] = append(config["outbounds"].([]interface{}), outbound)
+			appendInboundRoute(config, fmt.Sprintf("endpoint-%d", endpoint.ID), map[string]interface{}{"type": "route", "outbound": tag})
 		}
 	}
 
-	config := map[string]interface{}{
-		"inbounds":  inbounds,
-		"outbounds": outbounds,
-		"mode":      map[string]interface{}{"type": "rule"},
-		"route":     map[string]interface{}{"rules": routeRules, "final": map[string]interface{}{"type": "direct"}},
-	}
-	if err := r.appendNetworkEntries(config, request.Snapshot.NetworkEntries); err != nil {
+	config["inbounds"] = inbounds
+	if err := r.appendNetworkEntries(config, request.Snapshot.NetworkEntries, loadedPools); err != nil {
 		return nil, "", err
 	}
 	inbounds = config["inbounds"].([]map[string]interface{})
@@ -446,10 +454,14 @@ type runtimeNetworkPath struct {
 
 func networkEntryTag(id uint) string { return fmt.Sprintf("entry-%d", id) }
 
-func appendEntryRoute(config map[string]interface{}, entryID uint, action map[string]interface{}) {
+func appendInboundRoute(config map[string]interface{}, inboundTag string, action map[string]interface{}) {
 	route := config["route"].(map[string]interface{})
 	rules, _ := route["rules"].([]interface{})
-	route["rules"] = append(rules, map[string]interface{}{"condition": map[string]interface{}{"type": "inbound", "values": []string{networkEntryTag(entryID)}}, "action": action})
+	route["rules"] = append(rules, map[string]interface{}{"condition": map[string]interface{}{"type": "inbound", "values": []string{inboundTag}}, "action": action})
+}
+
+func appendEntryRoute(config map[string]interface{}, entryID uint, action map[string]interface{}) {
+	appendInboundRoute(config, networkEntryTag(entryID), action)
 }
 
 func (path runtimeNetworkPath) appendTo(config map[string]interface{}, entryID uint, networkKind string) error {
@@ -526,6 +538,10 @@ func (path runtimeNetworkPath) appendGraph(config map[string]interface{}, prefix
 }
 
 func (path runtimeNetworkPath) validateDatagram() error {
+	return path.validateDatagramFrom(path.Target)
+}
+
+func (path runtimeNetworkPath) validateDatagramFrom(startTag string) error {
 	nodes := map[string]map[string]interface{}{}
 	for _, list := range [][]map[string]interface{}{path.Outbounds, path.Groups} {
 		for _, item := range list {
@@ -544,6 +560,11 @@ func (path runtimeNetworkPath) validateDatagram() error {
 		item := nodes[tag]
 		if item == nil {
 			return nil
+		}
+		if udpMap, ok := item["udp"].(map[string]interface{}); ok {
+			if enabled, ok := udpMap["enabled"].(bool); ok && !enabled {
+				return fmt.Errorf("出口 %s 禁用了 UDP，无法用于 UDP 转发", tag)
+			}
 		}
 		if protocol, ok := item["protocol"].(map[string]interface{}); ok {
 			kind, _ := protocol["type"].(string)
@@ -579,10 +600,10 @@ func (path runtimeNetworkPath) validateDatagram() error {
 		}
 		return nil
 	}
-	return visit(path.Target, false)
+	return visit(startTag, false)
 }
 
-func (r RuntimeConfigurationRenderer) appendNetworkEntries(config map[string]interface{}, entries []network.RuntimeConfigurationNetworkEntry) error {
+func (r RuntimeConfigurationRenderer) appendNetworkEntries(config map[string]interface{}, entries []network.RuntimeConfigurationNetworkEntry, loadedPools map[uint]*loadedPoolGraph) error {
 	inbounds := config["inbounds"].([]map[string]interface{})
 	ports := map[int]bool{}
 	for _, inbound := range inbounds {
@@ -590,7 +611,9 @@ func (r RuntimeConfigurationRenderer) appendNetworkEntries(config map[string]int
 		port, _ := listen["port"].(int)
 		ports[port] = true
 	}
-	poolTargets := map[uint]string{}
+	if loadedPools == nil {
+		loadedPools = map[uint]*loadedPoolGraph{}
+	}
 	for _, entry := range entries {
 		if !entry.Landing.EndpointExists {
 			return fmt.Errorf("入口 %d 的落地协议不存在", entry.ID)
@@ -622,25 +645,13 @@ func (r RuntimeConfigurationRenderer) appendNetworkEntries(config map[string]int
 			"protocol": map[string]interface{}{"type": "direct", "target": entry.Landing.Address, "port": port},
 		})
 		if entry.ProxyPoolID != nil {
-			if entry.ProxyPool == nil {
-				return errors.New("请选择存在的共享代理池")
-			}
-			path, err := r.decryptNetworkPath(entry.ProxyPool.Config, "代理池配置无法解密", "代理池配置无效")
+			poolState, err := r.loadOrAppendPoolGraph(config, loadedPools, entry.ProxyPool)
 			if err != nil {
 				return err
 			}
-			if entry.Network != "tcp" {
-				if err := path.validateDatagram(); err != nil {
-					return err
-				}
-			}
-			target := poolTargets[*entry.ProxyPoolID]
-			if target == "" {
-				target, err = path.appendGraph(config, fmt.Sprintf("pool-%d/", *entry.ProxyPoolID))
-				if err != nil {
-					return err
-				}
-				poolTargets[*entry.ProxyPoolID] = target
+			target, err := poolState.resolveSelector(config, networkEntryTag(entry.ID), entry.ProxyPoolSelector, entry.Network != "tcp")
+			if err != nil {
+				return err
 			}
 			appendEntryRoute(config, entry.ID, map[string]interface{}{"type": "route", "outbound": target})
 		} else if entry.PathConfig != "" {

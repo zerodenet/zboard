@@ -25,6 +25,7 @@ type NetworkEntryRecord struct {
 	DeploymentMode    string    `json:"deployment_mode"`
 	ID                uint      `json:"id"`
 	ProxyPoolID       *uint     `json:"proxy_pool_id"`
+	ProxyPoolSelector string    `json:"proxy_pool_selector,omitempty"`
 	DeliverySortOrder *int      `json:"delivery_sort_order,omitempty"`
 	Network           string    `json:"network"`
 	Name              string    `json:"name"`
@@ -70,9 +71,11 @@ type NetworkEntryMutationRequest struct {
 	Port                int
 	PublicPort          int
 	Enabled             bool
-	ReplaceProxyPool    bool
-	ProxyPoolID         *uint
-	ReplacePath         bool
+	ReplaceProxyPool         bool
+	ProxyPoolID              *uint
+	ReplaceProxyPoolSelector bool
+	ProxyPoolSelector        string
+	ReplacePath              bool
 	Path                string
 	MembershipChanges   []NetworkEntryMembershipChange
 	CredentialProtocols []string
@@ -167,10 +170,18 @@ func (s NetworkEntryMutations) Save(ctx context.Context, actor uint, request Net
 		}
 	}
 	poolID := request.ProxyPoolID
+	poolSelector := request.ProxyPoolSelector
 	pathCiphertext := ""
 	if before != nil {
 		if !request.ReplaceProxyPool {
 			poolID = before.Entry.ProxyPoolID
+		}
+		if !request.ReplaceProxyPoolSelector {
+			if !request.ReplaceProxyPool || sameOptionalUint(poolID, before.Entry.ProxyPoolID) {
+				poolSelector = before.Entry.ProxyPoolSelector
+			} else {
+				poolSelector = ""
+			}
 		}
 		pathCiphertext = before.PathCiphertext
 	}
@@ -196,15 +207,23 @@ func (s NetworkEntryMutations) Save(ctx context.Context, actor uint, request Net
 			return NetworkEntryMutationResult{}, &NetworkEntryMutationValidation{Message: "共享代理池和独立代理路径只能选择一个"}
 		}
 		pathCiphertext = ""
+		_, normalizedSelector, err := NormalizeProxyPoolSelectorJSON(poolSelector)
+		if err != nil {
+			return NetworkEntryMutationResult{}, &NetworkEntryMutationValidation{Message: err.Error()}
+		}
+		poolSelector = normalizedSelector
+	} else {
+		poolSelector = ""
 	}
 
 	if request.DeploymentMode == "external" {
 		poolID = nil
+		poolSelector = ""
 		pathCiphertext = ""
 	}
 	change := NetworkEntryMutationChange{
 		Entry: NetworkEntryRecord{
-			DeploymentMode: request.DeploymentMode, ID: request.ID, ProxyPoolID: poolID, Network: request.Network, Name: request.Name,
+			DeploymentMode: request.DeploymentMode, ID: request.ID, ProxyPoolID: poolID, ProxyPoolSelector: poolSelector, Network: request.Network, Name: request.Name,
 			NodeID: request.NodeID, EndpointID: request.EndpointID, Address: request.Address, ListenAddress: listen,
 			Port: request.Port, PublicPort: request.PublicPort, Enabled: request.Enabled,
 		},
@@ -325,6 +344,13 @@ func normalizedProtocolSet(values []string) []string {
 	}
 	sort.Strings(result)
 	return result
+}
+
+func sameOptionalUint(a, b *uint) bool {
+	if a == nil || *a == 0 {
+		return b == nil || *b == 0
+	}
+	return b != nil && *a == *b
 }
 
 func (s NetworkEntryMutations) now() time.Time {

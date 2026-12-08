@@ -52,7 +52,7 @@ type Plan struct {
 	SortOrder              int        `json:"sort_order" gorm:"default:0"`
 	Revision               uint64     `json:"revision" gorm:"not null;default:1"`
 	SKUs                   []PlanSKU  `json:"skus,omitempty" gorm:"foreignKey:PlanID"`
-	NodeGroup              *NodeGroup `json:"node_group,omitempty" gorm:"foreignKey:NodeGroupID"`
+	NodeGroup              *NodeGroup `json:"node_group,omitempty" gorm:"-"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 	ArchivedAt             *time.Time `json:"-" gorm:"-:migration"`
@@ -414,6 +414,8 @@ type ProtocolEndpoint struct {
 	ServerConfig          string         `json:"-" gorm:"type:text"`
 	EgressProtocol        string         `json:"egress_protocol,omitempty" gorm:"size:32;not null;default:''"`
 	EgressConfig          string         `json:"-" gorm:"type:text"`
+	EgressProxyPoolID     *uint          `json:"egress_proxy_pool_id,omitempty" gorm:"index"`
+	EgressPoolSelector    string         `json:"egress_pool_selector,omitempty" gorm:"type:text"`
 	ClientConfig          string         `json:"client_config" gorm:"type:text"`
 	OptionalConfig        string         `json:"optional_config" gorm:"type:json"`
 	Tags                  string         `json:"tags" gorm:"type:json"`

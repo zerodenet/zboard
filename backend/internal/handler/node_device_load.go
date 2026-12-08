@@ -104,7 +104,13 @@ func (h *handlers) recordDeviceLoad(ctx context.Context, node network.EventNode,
 		return err
 	}
 	row := model.NodeDeviceLoadMinute{NodeID: node.ID, AssetTag: node.AssetTag, Minute: sample.At / deviceLoadMinuteMS, SampledAtMS: sample.At, Payload: payload}
-	return h.services.NodeDeviceLoad.Record(ctx, row)
+	if err := h.services.NodeDeviceLoad.Record(ctx, row); err != nil {
+		return err
+	}
+	if err := h.services.NodeDeviceLoad.RefreshConfirmedCapability(ctx, node.ID, node.AssetTag, now, now.Add(-6*time.Hour)); err != nil && ctx.Err() == nil {
+		log.Printf("refresh confirmed load capability for node %d: %v", node.ID, err)
+	}
+	return nil
 }
 
 func (h *handlers) NodeDeviceLoadHandler(w http.ResponseWriter, r *http.Request) {

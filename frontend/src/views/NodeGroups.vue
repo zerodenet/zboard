@@ -18,7 +18,12 @@
         <template #cell-protocol_endpoint_count="{ row: group }"><RouterLink :to="withAdminReturnTo('/admin/protocols', route.fullPath, { group: String(group.id) })">{{ group.protocol_endpoint_count || 0 }} 直连 / {{ group.network_entry_count || 0 }} 前置</RouterLink></template>
         <template #cell-plan_count="{ row: group }">{{ group.plan_count || 0 }}</template>
         <template #cell-updated_at="{ row: group }"><TimeBadge :value="group.updated_at" /></template>
-        <template #cell-actions="{ row: group }"><UiButton variant="secondary" size="sm" type="button" :loading="editingID === group.id" :disabled="Boolean(editingID)" @click="openEdit(group)"><UiIcon name="edit" />编辑</UiButton></template>
+        <template #cell-actions="{ row: group }">
+          <div class="group-row-actions">
+            <UiButton variant="secondary" size="sm" type="button" :loading="editingID === group.id" :disabled="Boolean(editingID)" @click="openEdit(group)"><UiIcon name="edit" />编辑</UiButton>
+            <UiButton variant="danger" size="sm" type="button" :disabled="Boolean(editingID)" @click="deletingGroup = { id: group.id, name: group.name }">删除</UiButton>
+          </div>
+        </template>
       </DataTable>
       <EmptyState v-else-if="!error" icon="nodes" title="没有匹配的权限组" description="调整筛选条件，或创建第一个权限组。"><template #actions><UiButton  type="button" @click="openCreate"><UiIcon name="plus" />创建权限组</UiButton></template></EmptyState>
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
@@ -38,17 +43,30 @@
             <FormField v-slot="{ controlAttrs }" label="代码" name="node-group-code" :error="editorErrors.fields.code" :hint="form.id ? '' : '留空自动生成。'"><UiInput v-model.trim="form.code" v-bind="controlAttrs" :readonly="Boolean(form.id)" placeholder="hong-kong-standard" /></FormField>
             <FormField v-slot="{ controlAttrs }" label="用途说明" name="node-group-description" :error="editorErrors.fields.description"><UiTextarea v-model.trim="form.description" v-bind="controlAttrs" rows="3" maxlength="255" /></FormField>
           </div>
-          <FormField v-if="form.id" v-slot="{ controlAttrs }" label="启用权限组" name="node-group-enabled" :error="editorErrors.fields.is_enabled" :hint="!hasMembers ? '添加至少一个服务后可启用。' : ''">
-            <UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" :disabled="!hasMembers && !form.is_enabled" />
+          <FormField v-if="form.id" v-slot="{ controlAttrs }" label="启用权限组" name="node-group-enabled" :error="editorErrors.fields.is_enabled">
+            <UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" />
           </FormField>
         </section>
         <section v-if="form.id" class="group-members">
-          <FormField v-slot="{ controlAttrs }" label="直连协议服务" name="node-group-endpoints" :error="editorErrors.fields.protocol_endpoint_ids" full><EndpointMultiLookup v-model="form.protocol_endpoint_ids" v-bind="controlAttrs" /></FormField>
-          <FormField v-slot="{ controlAttrs }" label="前置线路" name="node-group-network-entries" :error="editorErrors.fields.network_entry_ids" full hint="只选入口即可使用。"><NetworkEntryMultiLookup v-model="form.network_entry_ids" v-bind="controlAttrs" /></FormField>
+          <FormField
+            v-slot="{ controlAttrs }"
+            label="协议节点与转发线路"
+            name="node-group-endpoints"
+            :error="editorErrors.fields.protocol_endpoint_ids || editorErrors.fields.network_entry_ids"
+            hint="直连协议与前置转发服务在此统一选择；勾选前置入口即可直接向订阅交付。"
+            full
+          >
+            <UnifiedServiceMultiLookup
+              v-model:endpoint-ids="form.protocol_endpoint_ids"
+              v-model:entry-ids="form.network_entry_ids"
+              v-bind="controlAttrs"
+            />
+          </FormField>
         </section>
       </form>
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="saving" @click="requestClose">取消</UiButton><UiButton form="node-group-form" type="submit" :loading="saving" :disabled="revisionConflict">{{ form.id ? '保存权限组' : '创建权限组' }}</UiButton></template>
     </ModalDialog>
+    <ResourceDeletionDialog :target="deletingGroup" kind="node-group" @close="deletingGroup = null" @deleted="onGroupDeleted" />
   </section>
 </template>
 
@@ -62,11 +80,11 @@ import type { DataTableColumn } from '../components/DataTable.vue'
 import TableSkeleton from '../components/TableSkeleton.vue'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EmptyState from '../components/EmptyState.vue'
-import EndpointMultiLookup from '../components/EndpointMultiLookup.vue'
-import NetworkEntryMultiLookup from '../components/NetworkEntryMultiLookup.vue'
+import UnifiedServiceMultiLookup from '../components/UnifiedServiceMultiLookup.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageAlert from '../components/PageAlert.vue'
+import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import TablePager from '../components/TablePager.vue'
 import TransientFeedback from '../components/TransientFeedback.vue'
@@ -103,6 +121,7 @@ const limit = ref(allowedPageSizes.includes(initialLimit) ? initialLimit : 50)
 const offset = ref((Math.max(1, Number(route.query.page) || 1) - 1) * limit.value)
 const saving = ref(false), editorOpen = ref(false)
 const editingID = ref(0)
+const deletingGroup = ref<{ id: number; name: string } | null>(null)
 const message = ref('')
 const formElement = ref<HTMLElement | null>(null)
 const originalEndpointIDs = ref<number[]>([])
@@ -239,7 +258,6 @@ async function save() {
 		name: !form.name ? '请输入权限组名称。' : !isUtf8LengthInRange(form.name, 1, 80, true) && '权限组名称太长，请缩短后保存。',
 		code: !isBlank(form.code) && !isSlug(form.code, 80) && '代码只能包含小写字母、数字和单个连字符，且不能超过 80 个 UTF-8 字节。',
 		description: !isUtf8LengthInRange(form.description, 0, 255) && '用途说明不能超过 255 个 UTF-8 字节。',
-		is_enabled: Boolean(form.id) && form.is_enabled && !hasMembers.value && '请保留至少一个服务，或取消启用权限组。',
 	}), formElement, '')
 	if (!valid) return
 	const nextEndpointIDs = new Set(form.protocol_endpoint_ids)
@@ -273,11 +291,19 @@ async function save() {
 	}
   finally { saving.value = false }
 }
+async function onGroupDeleted() {
+  const removedID = deletingGroup.value?.id
+  deletingGroup.value = null
+  if (removedID && form.id === removedID) editorOpen.value = false
+  message.value = '权限组已删除，关联套餐与节点配置已自动解绑并排队同步。'
+  await refresh()
+}
 watch(() => route.fullPath, async () => { const nextSearch = String(route.query.q || ''), nextEnabled = String(route.query.enabled || ''); const rawLimit = Number(route.query.limit), nextLimit = allowedPageSizes.includes(rawLimit) ? rawLimit : 50, nextOffset = (Math.max(1, Number(route.query.page) || 1) - 1) * nextLimit; if (nextSearch !== search.value || nextEnabled !== enabledFilter.value || nextLimit !== limit.value || nextOffset !== offset.value) { search.value = nextSearch; enabledFilter.value = nextEnabled; limit.value = nextLimit; offset.value = nextOffset; await refresh() } })
 onMounted(refresh)
 </script>
 
 <style scoped>
+.group-row-actions { display: inline-flex; align-items: center; gap: 6px; }
 :deep(.group-table code) { color: var(--code-text); background: var(--code-soft); padding: 3px 6px; border-radius: 5px; }
 .group-editor { display: grid; grid-template-columns: minmax(280px,.7fr) minmax(0,1.3fr); gap: 20px; }
 .group-fields, .group-optional-fields, .group-members { display: grid; align-content: start; gap: 14px; min-width: 0; }

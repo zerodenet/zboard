@@ -561,6 +561,24 @@ func runMigrations(db *gorm.DB) error {
 			}
 			continue
 		}
+		if version == flexibleCatalogGroupDeletionVersion {
+			if err := reconcileFlexibleCatalogGroupDeletionSchema(db); err != nil {
+				return err
+			}
+			continue
+		}
+		if version == universalEgressPoolSelectorVersion {
+			if err := reconcileUniversalEgressSchema(db); err != nil {
+				return err
+			}
+			continue
+		}
+		if version == networkEntryTrafficMeteringVersion {
+			if err := reconcileNetworkEntryTrafficSchema(db); err != nil {
+				return err
+			}
+			continue
+		}
 		if version == networkHardDeleteVersion {
 			if err := reconcileNetworkHardDeleteSchema(db); err != nil {
 				return err

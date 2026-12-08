@@ -140,7 +140,7 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 		if e := bindSharedProxyPool(tx, change.Entry.NodeID, pool.ID); e != nil {
 			return e
 		}
-		if change.Entry.Network != "tcp" && !change.PoolSupportsDatagram {
+		if change.Entry.Network != "tcp" && change.Entry.ProxyPoolSelector == "" && !change.PoolSupportsDatagram {
 			message := strings.TrimSpace(change.PoolDatagramError)
 			if message == "" {
 				message = "代理池不支持 UDP 转发"
@@ -282,7 +282,7 @@ func networkEntryMutationSnapshot(row model.NetworkEntry) network.NetworkEntryMu
 
 func networkEntryRecordView(row model.NetworkEntry) network.NetworkEntryRecord {
 	return network.NetworkEntryRecord{
-		DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, DeliverySortOrder: row.DeliverySortOrder,
+		DeploymentMode: row.DeploymentMode, ID: row.ID, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, DeliverySortOrder: row.DeliverySortOrder,
 		Network: row.Network, Name: row.Name, NodeID: row.NodeID, EndpointID: row.EndpointID,
 		Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.Enabled,
 		Revision: row.Revision, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
@@ -291,7 +291,7 @@ func networkEntryRecordView(row model.NetworkEntry) network.NetworkEntryRecord {
 
 func networkEntryMutationModel(row network.NetworkEntryRecord, path string) model.NetworkEntry {
 	return model.NetworkEntry{
-		DeploymentMode: row.DeploymentMode, DeliverySortOrder: row.DeliverySortOrder, ProxyPoolID: row.ProxyPoolID, ID: row.ID,
+		DeploymentMode: row.DeploymentMode, DeliverySortOrder: row.DeliverySortOrder, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, ID: row.ID,
 		Network: row.Network, Name: row.Name, NodeID: row.NodeID, EndpointID: row.EndpointID,
 		Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, Enabled: row.Enabled,
 		PathConfig: path, Revision: row.Revision, CreatedAt: row.CreatedAt,
@@ -355,9 +355,6 @@ func applyNetworkEntryMembershipMutations(tx *gorm.DB, admin model.User, entry m
 		if err := replaceNetworkEntryGroupMembership(tx, group.ID, entry, item.Member); err != nil {
 			return nil, err
 		}
-		if err := validateNetworkEntryGroupAvailability(tx, group); err != nil {
-			return nil, err
-		}
 		group.Revision++
 		if err := tx.Model(&model.NodeGroup{}).Where("id = ? AND revision = ?", group.ID, item.ExpectedRevision).Update("revision", group.Revision).Error; err != nil {
 			return nil, err
@@ -406,36 +403,6 @@ func replaceNetworkEntryGroupMembership(tx *gorm.DB, groupID uint, entry model.N
 		return err
 	}
 	return EnqueueNodePublication(tx, endpoint.NodeID, endpoint.ID, 0)
-}
-
-func validateNetworkEntryGroupAvailability(tx *gorm.DB, group model.NodeGroup) error {
-	var activeEndpoints int64
-	if err := tx.Table("node_group_endpoints").Joins("JOIN protocol_endpoints ON protocol_endpoints.id = node_group_endpoints.protocol_endpoint_id").
-		Where("node_group_endpoints.node_group_id = ? AND protocol_endpoints.is_active = ?", group.ID, true).Count(&activeEndpoints).Error; err != nil {
-		return err
-	}
-	if activeEndpoints > 0 {
-		return nil
-	}
-	var activeEntries int64
-	if err := tx.Model(&model.NodeGroupNetworkEntry{}).Joins("JOIN network_entries ON network_entries.id = node_group_network_entries.network_entry_id").
-		Where("node_group_id = ? AND network_entries.enabled = ?", group.ID, true).Count(&activeEntries).Error; err != nil {
-		return err
-	}
-	if activeEntries > 0 {
-		return nil
-	}
-	if group.IsEnabled {
-		return &network.NetworkEntryMutationValidation{Message: fmt.Sprintf("节点组“%s”已启用，必须至少保留一个可用协议服务", group.Name)}
-	}
-	var activePlans int64
-	if err := tx.Model(&model.Plan{}).Where(credentialstore.PlanGroupMatch("plans", "?")+" AND plans.is_active = ?", group.ID, group.ID, true).Count(&activePlans).Error; err != nil {
-		return err
-	}
-	if activePlans > 0 {
-		return &network.NetworkEntryMutationValidation{Message: fmt.Sprintf("节点组“%s”仍被已发布套餐使用，必须至少保留一个可用协议服务", group.Name)}
-	}
-	return nil
 }
 
 func persistNetworkEntryReconcileTask(tx *gorm.DB, admin model.User, group model.NodeGroup, endpointID uint, supported []string, now time.Time) (uint, error) {

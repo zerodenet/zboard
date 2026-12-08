@@ -160,6 +160,9 @@ func TestMigrationInventoryRetainsBaselineAndAddsPlugins(t *testing.T) {
 		"0102_protocol_endpoint_usage_carryover.up.sql",
 		"0103_node_traffic_usage.up.sql",
 		"0104_node_device_load.up.sql",
+		"0105_flexible_catalog_group_deletion.up.sql",
+		"0106_universal_egress_pool_selector.up.sql",
+		"0107_network_entry_traffic_metering.up.sql",
 	}
 	if !slices.Equal(up, expectedUp) {
 		t.Fatalf("up migrations = %v, want baseline and plugin migration after %s", up, preReleaseBaselineVersion)
@@ -254,6 +257,9 @@ func TestMigrationInventoryRetainsBaselineAndAddsPlugins(t *testing.T) {
 		"0102_protocol_endpoint_usage_carryover.down.sql",
 		"0103_node_traffic_usage.down.sql",
 		"0104_node_device_load.down.sql",
+		"0105_flexible_catalog_group_deletion.down.sql",
+		"0106_universal_egress_pool_selector.down.sql",
+		"0107_network_entry_traffic_metering.down.sql",
 	}
 	if !slices.Equal(down, expectedDown) {
 		t.Fatalf("down migrations = %v, want matching baseline and plugin down migrations", down)

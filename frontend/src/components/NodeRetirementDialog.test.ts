@@ -1,12 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodeRetirementDialog from './NodeRetirementDialog.vue'
-const api = vi.hoisted(() => ({ read: vi.fn(), start: vi.fn() }))
-vi.mock('../api/nodeRetirement', () => ({ fetchNodeRetirement: api.read, startNodeRetirement: api.start }))
+const api = vi.hoisted(() => ({ check: vi.fn(), read: vi.fn(), start: vi.fn() }))
+vi.mock('../api/nodeRetirement', () => ({ checkNodeDeletion: api.check, fetchNodeRetirement: api.read, startNodeRetirement: api.start }))
 const value = (state: string, mode = 'delete') => ({ node_id: 7, node_name: 'test-node', mode, state, attempt: 1, run_id: 'run-7', steps: [{ id: 1, kind: 'dns', label: '删除 DNS：node.example.test', state: state === 'failed' ? 'failed' : state === 'succeeded' ? 'succeeded' : 'pending' }] })
-function open() { return mount(NodeRetirementDialog, { props: { open: true, nodeId: 7, nodeName: 'test-node' }, global: { stubs: { ModalDialog: { props: ['open', 'title'], template: '<section v-if="open"><h2>{{ title }}</h2><slot/><slot name="footer"/></section>' } } } }) }
+function open() { return mount(NodeRetirementDialog, { props: { open: true, nodeId: 7, nodeName: 'test-node' }, global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="String(to)"><slot/></a>' }, ModalDialog: { props: ['open', 'title'], template: '<section v-if="open"><h2>{{ title }}</h2><slot/><slot name="footer"/></section>' } } } }) }
 describe('node deletion progress', () => {
-  beforeEach(() => { vi.clearAllMocks(); api.read.mockResolvedValue(null); api.start.mockResolvedValue(value('queued')) })
+  beforeEach(() => { vi.clearAllMocks(); api.check.mockResolvedValue({ id: 7, name: 'test-node', already_deleted: false, blockers: [], warnings: [], effects: ['删除面板管理及节点关联'] }); api.read.mockResolvedValue(null); api.start.mockResolvedValue(value('queued')) })
   afterEach(() => vi.useRealTimers())
   it('has one delete action covering provider DNS and reports unavailable SSH separately', async () => {
     vi.useFakeTimers()
@@ -75,6 +75,23 @@ describe('node deletion progress', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(w.emitted('completed')).toBeUndefined()
     expect(api.read).toHaveBeenCalledOnce()
+    w.unmount()
+  })
+  it('surfaces pre-check blockers with remediation links and disables submission', async () => {
+    api.check.mockResolvedValueOnce({
+      id: 7, name: 'test-node', already_deleted: false,
+      blockers: [{ code: 'shared_certificate_references', message: '本节点托管证书仍被其他节点引用', href: '/admin/certificates' }],
+      warnings: [{ code: 'ssh_jump_dependents', message: '有 1 台服务器将此节点设为 SSH 跳板机', href: '/admin/nodes' }],
+      effects: ['删除该节点'],
+    })
+    const w = open(); await flushPromises()
+    expect(w.text()).toContain('本节点托管证书仍被其他节点引用')
+    expect(w.text()).toContain('有 1 台服务器将此节点设为 SSH 跳板机')
+    expect(w.get('a[href="/admin/certificates"]').text()).toContain('查看并处理')
+    const submit = w.findAll('button').find(b => b.text() === '确认删除节点')!
+    expect(submit.attributes('disabled')).toBeDefined()
+    await submit.trigger('click')
+    expect(api.start).not.toHaveBeenCalled()
     w.unmount()
   })
 })

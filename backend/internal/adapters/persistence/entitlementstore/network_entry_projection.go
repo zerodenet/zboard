@@ -30,9 +30,9 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 		}
 	}
 	type entryRow struct {
-		DeliveryRequired                      bool
-		ListenAddress, PathConfig             string
-		ProxyPoolID                           *uint
+		DeliveryRequired                               bool
+		ListenAddress, PathConfig, ProxyPoolSelector   string
+		ProxyPoolID                                    *uint
 		PoolConfig                            string
 		LandingProtocol, LandingAddress       string
 		LandingPort, LandingPublicPort        int
@@ -48,7 +48,7 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 	}
 	var entries []entryRow
 	if err := s.DB.WithContext(ctx).Table("node_group_network_entries AS membership").
-		Select("network_entries.delivery_required, network_entries.listen_address,network_entries.path_config,network_entries.proxy_pool_id,delivery_pool.config AS pool_config,delivery_landing.protocol AS landing_protocol,delivery_landing.address AS landing_address,delivery_landing.port AS landing_port,delivery_landing.public_port AS landing_public_port,entry_confirmation.node_id AS confirmation_node_id,entry_confirmation.material_sha256 AS confirmation_material,entry_confirmation.config_sha256 AS confirmation_sha,entry_state.node_id AS tracking_node_id,entry_state.config_sha256 AS tracking_sha,network_entries.deployment_mode, network_entries.id, membership.node_group_id, network_entries.node_id, network_entries.endpoint_id, network_entries.name, network_entries.address, network_entries.network, network_entries.port, network_entries.public_port").
+		Select("network_entries.delivery_required, network_entries.listen_address,network_entries.path_config,network_entries.proxy_pool_selector,network_entries.proxy_pool_id,delivery_pool.config AS pool_config,delivery_landing.protocol AS landing_protocol,delivery_landing.address AS landing_address,delivery_landing.port AS landing_port,delivery_landing.public_port AS landing_public_port,entry_confirmation.node_id AS confirmation_node_id,entry_confirmation.material_sha256 AS confirmation_material,entry_confirmation.config_sha256 AS confirmation_sha,entry_state.node_id AS tracking_node_id,entry_state.config_sha256 AS tracking_sha,network_entries.deployment_mode, network_entries.id, membership.node_group_id, network_entries.node_id, network_entries.endpoint_id, network_entries.name, network_entries.address, network_entries.network, network_entries.port, network_entries.public_port").
 		Joins("JOIN network_entries ON network_entries.id = membership.network_entry_id").
 		Joins("LEFT JOIN protocol_endpoints AS delivery_landing ON delivery_landing.id = network_entries.endpoint_id").
 		Joins("LEFT JOIN node_proxy_pools AS delivery_pool ON delivery_pool.id = network_entries.proxy_pool_id").
@@ -69,7 +69,7 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 			if row.DeliveryRequired || row.TrackingNodeID != nil {
 				status = "pending"
 			}
-			target := network.RuntimeConfigurationNetworkEntry{ID: row.ID, NodeID: row.NodeID, EndpointID: row.EndpointID, Network: row.Network, Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, PathConfig: row.PathConfig, ProxyPoolID: row.ProxyPoolID, Landing: network.RuntimeConfigurationLanding{Protocol: row.LandingProtocol, Address: row.LandingAddress, Port: row.LandingPort, PublicPort: row.LandingPublicPort}}
+			target := network.RuntimeConfigurationNetworkEntry{ID: row.ID, NodeID: row.NodeID, EndpointID: row.EndpointID, Network: row.Network, Address: row.Address, ListenAddress: row.ListenAddress, Port: row.Port, PublicPort: row.PublicPort, PathConfig: row.PathConfig, ProxyPoolID: row.ProxyPoolID, ProxyPoolSelector: row.ProxyPoolSelector, Landing: network.RuntimeConfigurationLanding{Protocol: row.LandingProtocol, Address: row.LandingAddress, Port: row.LandingPort, PublicPort: row.LandingPublicPort}}
 			if row.ProxyPoolID != nil {
 				target.ProxyPool = &network.RuntimeConfigurationProxyPool{ID: *row.ProxyPoolID, Config: row.PoolConfig}
 			}

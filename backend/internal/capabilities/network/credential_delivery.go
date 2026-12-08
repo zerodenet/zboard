@@ -127,12 +127,19 @@ func DecodeConfigurationDeliveryManifest(body string) (CredentialDeliveryManifes
 // CredentialEndpointFingerprint includes the saved server and client binding
 // inputs as opaque values. It does not parse a kernel-private configuration.
 func CredentialEndpointFingerprint(endpoint RuntimeConfigurationEndpoint) string {
+	poolConfig := ""
+	if endpoint.EgressProxyPool != nil {
+		poolConfig = endpoint.EgressProxyPool.Config
+	}
 	body, _ := json.Marshal(struct {
 		NodeID, ID                               uint
 		Protocol, Address, ListenAddress         string
 		Port, PublicPort                         int
 		ServerConfig, EgressConfig, ClientConfig string
-	}{endpoint.NodeID, endpoint.ID, endpoint.Protocol, endpoint.Address, endpoint.ListenAddress, endpoint.Port, endpoint.PublicPort, endpoint.ServerConfig, endpoint.EgressConfig, endpoint.ClientConfig})
+		EgressProxyPoolID                        *uint  `json:",omitempty"`
+		EgressPoolSelector                       string `json:",omitempty"`
+		EgressProxyPoolConfig                    string `json:",omitempty"`
+	}{endpoint.NodeID, endpoint.ID, endpoint.Protocol, endpoint.Address, endpoint.ListenAddress, endpoint.Port, endpoint.PublicPort, endpoint.ServerConfig, endpoint.EgressConfig, endpoint.ClientConfig, endpoint.EgressProxyPoolID, endpoint.EgressPoolSelector, poolConfig})
 	digest := sha256.Sum256(append([]byte("zboard-credential-endpoint-v1\x00"), body...))
 	return hex.EncodeToString(digest[:])
 }
@@ -148,10 +155,11 @@ func NetworkEntryDeliveryFingerprint(entry RuntimeConfigurationNetworkEntry) str
 		Port, PublicPort                int
 		PathConfig                      string
 		ProxyPoolID                     *uint
+		ProxyPoolSelector               string `json:",omitempty"`
 		ProxyPoolConfig                 string
 		LandingProtocol, LandingAddress string
 		LandingPort, LandingPublicPort  int
-	}{entry.ID, entry.NodeID, entry.EndpointID, entry.Network, entry.Address, entry.ListenAddress, entry.Port, entry.PublicPort, entry.PathConfig, entry.ProxyPoolID, poolConfig, entry.Landing.Protocol, entry.Landing.Address, entry.Landing.Port, entry.Landing.PublicPort})
+	}{entry.ID, entry.NodeID, entry.EndpointID, entry.Network, entry.Address, entry.ListenAddress, entry.Port, entry.PublicPort, entry.PathConfig, entry.ProxyPoolID, entry.ProxyPoolSelector, poolConfig, entry.Landing.Protocol, entry.Landing.Address, entry.Landing.Port, entry.Landing.PublicPort})
 	digest := sha256.Sum256(append([]byte("zboard-network-entry-delivery-v1\x00"), body...))
 	return hex.EncodeToString(digest[:])
 }

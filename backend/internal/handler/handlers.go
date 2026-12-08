@@ -279,6 +279,8 @@ type protocolEndpointWriteReq struct {
 	SortOrder                  int                                         `json:"sort_order"`
 	Config                     string                                      `json:"config"`
 	EgressConfig               string                                      `json:"egress_config"`
+	EgressProxyPoolID          *uint                                       `json:"egress_proxy_pool_id"`
+	EgressPoolSelector         *json.RawMessage                            `json:"egress_pool_selector"`
 	ClientConfig               string                                      `json:"client_config"`
 	OptionalConfig             string                                      `json:"optional_config"`
 	Tags                       string                                      `json:"tags"`
@@ -1612,6 +1614,18 @@ func (h *handlers) saveProtocolEndpoint(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+	egressPoolSelector, err := decodeOptionalJSONText(req.EgressPoolSelector)
+	if err != nil {
+		BadRequestFields(w, "协议出口校验失败。", map[string]string{"egress_pool_selector": "代理池选路规则格式无效。"})
+		return
+	}
+	if req.EgressProxyPoolID != nil && *req.EgressProxyPoolID == 0 {
+		req.EgressProxyPoolID = nil
+	}
+	if req.EgressProxyPoolID != nil && req.EgressConfig != "" {
+		BadRequestFields(w, "协议出口校验失败。", map[string]string{"egress_proxy_pool_id": "共享代理池出口与独立单出口配置只能选择一个。"})
+		return
+	}
 
 	if supported, reason := h.protocolKernelSupport(protocol); !supported {
 		// Existing records on an unsupported selected kernel remain recoverable:
@@ -1638,7 +1652,7 @@ func (h *handlers) saveProtocolEndpoint(w http.ResponseWriter, r *http.Request, 
 		ID: endpointID, NodeID: req.NodeID, Name: req.Name, Protocol: protocol, Address: req.Address, ListenAddress: req.ListenAddress,
 		Port: req.Port, PublicPort: req.PublicPort, Cipher: req.Cipher, ParentProtocolID: req.ParentProtocolID,
 		ManagedCertificateID: req.ManagedCertificateID, MultiplierMilli: req.MultiplierMilli, IsActive: req.IsActive,
-		ServerConfig: req.Config, EgressConfig: req.EgressConfig, ClientConfig: req.ClientConfig, OptionalConfig: req.OptionalConfig, Tags: req.Tags,
+		ServerConfig: req.Config, EgressConfig: req.EgressConfig, EgressProxyPoolID: req.EgressProxyPoolID, EgressPoolSelector: egressPoolSelector, ClientConfig: req.ClientConfig, OptionalConfig: req.OptionalConfig, Tags: req.Tags,
 		MembershipChanges: capabilityMembershipChanges, CredentialProtocols: h.storedSubscriptionCredentialProtocols(),
 	})
 	transactionFinishedAt := time.Now()
@@ -1755,6 +1769,8 @@ type protocolEndpointListItem struct {
 	Name                    string                                  `json:"name"`
 	Protocol                string                                  `json:"protocol"`
 	EgressProtocol          string                                  `json:"egress_protocol,omitempty"`
+	EgressProxyPoolID       *uint                                   `json:"egress_proxy_pool_id,omitempty"`
+	EgressPoolSelector      string                                  `json:"egress_pool_selector,omitempty"`
 	Address                 string                                  `json:"address"`
 	ListenAddress           string                                  `json:"listen_address"`
 	Port                    int                                     `json:"port"`
@@ -1778,7 +1794,7 @@ type protocolEndpointListItem struct {
 func newProtocolEndpointListItem(endpoint model.ProtocolEndpoint, nodeName string, managedCertificateID *uint, deployment *model.ProtocolDeployment, usage protocolEndpointUsage, kernelSupported bool, kernelUnsupportedReason string) protocolEndpointListItem {
 	item := protocolEndpointListItem{
 		ID: endpoint.ID, NodeID: endpoint.NodeID, NodeName: nodeName, Name: endpoint.Name,
-		Protocol: endpoint.Protocol, EgressProtocol: endpoint.EgressProtocol, Address: endpoint.Address, ListenAddress: endpoint.ListenAddress, Port: endpoint.Port, PublicPort: endpoint.PublicPort,
+		Protocol: endpoint.Protocol, EgressProtocol: endpoint.EgressProtocol, EgressProxyPoolID: endpoint.EgressProxyPoolID, EgressPoolSelector: endpoint.EgressPoolSelector, Address: endpoint.Address, ListenAddress: endpoint.ListenAddress, Port: endpoint.Port, PublicPort: endpoint.PublicPort,
 		ParentProtocolID: endpoint.ParentProtocolID, ManagedCertificateID: managedCertificateID, MultiplierMilli: endpoint.MultiplierMilli,
 		ManagedPrincipalReady: endpoint.ManagedPrincipalReady, MieruPrincipalReady: endpoint.MieruPrincipalReady, IsActive: endpoint.IsActive, SortOrder: endpoint.SortOrder, Usage: usage,
 		KernelSupported: kernelSupported, KernelUnsupportedReason: kernelUnsupportedReason,
@@ -2179,8 +2195,29 @@ func (h *handlers) loadProtocolEndpointNodes(endpoints []model.ProtocolEndpoint)
 	return result, nil
 }
 
+func decodeOptionalJSONText(raw *json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(string(*raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var str string
+		if err := json.Unmarshal(*raw, &str); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(str), nil
+	}
+	if !json.Valid(*raw) {
+		return "", errors.New("invalid json")
+	}
+	return trimmed, nil
+}
+
 func protocolEndpointRecordModel(r networkcap.ProtocolEndpointRecord) model.ProtocolEndpoint {
-	return model.ProtocolEndpoint{ID: r.ID, NodeID: r.NodeID, Name: r.Name, RuntimeKey: r.RuntimeKey, Protocol: r.Protocol, Address: r.Address, ListenAddress: r.ListenAddress, Port: r.Port, PublicPort: r.PublicPort, Cipher: r.Cipher, ParentProtocolID: r.ParentProtocolID, MultiplierMilli: r.MultiplierMilli, ManagedPrincipalReady: r.ManagedPrincipalReady, MieruPrincipalReady: r.MieruPrincipalReady, ServerConfig: r.ServerCiphertext, EgressProtocol: r.EgressProtocol, EgressConfig: r.EgressCiphertext, ClientConfig: r.ClientConfig, OptionalConfig: r.OptionalConfig, Tags: r.Tags, IsActive: r.IsActive, SortOrder: r.SortOrder, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	return model.ProtocolEndpoint{ID: r.ID, NodeID: r.NodeID, Name: r.Name, RuntimeKey: r.RuntimeKey, Protocol: r.Protocol, Address: r.Address, ListenAddress: r.ListenAddress, Port: r.Port, PublicPort: r.PublicPort, Cipher: r.Cipher, ParentProtocolID: r.ParentProtocolID, MultiplierMilli: r.MultiplierMilli, ManagedPrincipalReady: r.ManagedPrincipalReady, MieruPrincipalReady: r.MieruPrincipalReady, ServerConfig: r.ServerCiphertext, EgressProtocol: r.EgressProtocol, EgressConfig: r.EgressCiphertext, EgressProxyPoolID: r.EgressProxyPoolID, EgressPoolSelector: r.EgressPoolSelector, ClientConfig: r.ClientConfig, OptionalConfig: r.OptionalConfig, Tags: r.Tags, IsActive: r.IsActive, SortOrder: r.SortOrder, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 func protocolDeploymentModel(r networkcap.ProtocolDeploymentRecord) model.ProtocolDeployment {
 	return model.ProtocolDeployment{ID: r.ID, NodeID: r.NodeID, ProtocolEndpointID: r.ProtocolEndpointID, ConfigRevision: r.ConfigRevision, DesiredConfigSHA256: r.DesiredConfigSHA256, AppliedConfigSHA256: r.AppliedConfigSHA256, Status: r.Status, RequestedBy: r.RequestedBy, Error: r.Error, Output: r.Output, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}

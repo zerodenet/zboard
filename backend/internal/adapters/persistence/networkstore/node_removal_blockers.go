@@ -3,6 +3,7 @@ package networkstore
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/jobstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
@@ -13,6 +14,11 @@ import (
 )
 
 func nodeRemovalBlockers(tx *gorm.DB, nodeID uint, endpointIDs []uint) (map[string]int64, error) {
+	blockers, _, err := nodeRemovalBlockersWithOptions(tx, nodeID, endpointIDs, true, true)
+	return blockers, err
+}
+
+func nodeRemovalBlockersWithOptions(tx *gorm.DB, nodeID uint, endpointIDs []uint, blockExpiredLease, lock bool) (map[string]int64, int64, error) {
 	blockers := map[string]int64{}
 	dnsIDs := tx.Model(&model.ManagedDNSRecord{}).Select("id").Where("node_id = ?", nodeID)
 	certIDs := tx.Model(&model.ManagedCertificate{}).Select("id").Where("node_id = ?", nodeID)
@@ -39,7 +45,7 @@ func nodeRemovalBlockers(tx *gorm.DB, nodeID uint, endpointIDs []uint) (map[stri
 	}{{&model.ManagedDNSRecord{}, []string{"dns:", "dns-inspection:"}}, {&model.ManagedCertificate{}, []string{"certificate:"}}} {
 		var ids []uint
 		if err := tx.Model(source.value).Where("node_id = ?", nodeID).Pluck("id", &ids).Error; err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, id := range ids {
 			for _, prefix := range source.prefixes {
@@ -51,22 +57,31 @@ func nodeRemovalBlockers(tx *gorm.DB, nodeID uint, endpointIDs []uint) (map[stri
 	for name, q := range queries {
 		var count int64
 		if err := q.Count(&count).Error; err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if count > 0 {
 			blockers[name] = count
 		}
 	}
-	// Freeze the durable publication lease until deletion commits. A nonempty
-	// token stays a blocker even after its deadline; expiry alone proves no result.
 	var publications []model.NodeConfigPublish
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("node_id = ?", nodeID).Find(&publications).Error; err != nil {
-		return nil, err
+	pubQuery := tx.Where("node_id = ?", nodeID)
+	if lock {
+		pubQuery = pubQuery.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
+	if err := pubQuery.Find(&publications).Error; err != nil {
+		return nil, 0, err
+	}
+	now := time.Now().UTC()
+	var expiredLeases int64
 	for _, publication := range publications {
-		if publication.LeaseToken != "" {
-			blockers["node_publication"]++
+		if publication.LeaseToken == "" {
+			continue
 		}
+		if !blockExpiredLease && !publication.LeaseUntil.After(now) {
+			expiredLeases++
+			continue
+		}
+		blockers["node_publication"]++
 	}
-	return blockers, nil
+	return blockers, expiredLeases, nil
 }

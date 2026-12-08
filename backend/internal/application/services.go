@@ -65,6 +65,7 @@ type Services struct {
 	ProxyPoolQueries                 network.ProxyPoolQueries
 	NetworkEntryQueries              network.NetworkEntryQueries
 	NodeGroupMutations               network.NodeGroupMutations
+	NodeGroupRemoval                 network.NodeGroupRemoval
 	NodeAdministration               network.NodeAdministration
 	NetworkInventory                 network.Inventory
 	NodeTraffic                      network.NodeTrafficResetter
@@ -166,6 +167,7 @@ func New(db *gorm.DB, secret string) *Services {
 	s.ProxyPoolQueries = network.ProxyPoolQueries{Repository: networkstore.ProxyPoolQueries{DB: db}, Details: networkstore.ProxyPoolQueries{DB: db}}
 	s.NetworkEntryQueries = network.NetworkEntryQueries{Repository: networkstore.NetworkEntryQueries{DB: db}}
 	s.NodeGroupMutations = network.NodeGroupMutations{Repository: networkstore.NodeGroupMutations{DB: db}}
+	s.NodeGroupRemoval = network.NodeGroupRemoval{Repository: networkstore.NodeGroupRemoval{DB: db}}
 	s.NodeAdministration = network.NodeAdministration{Repository: networkstore.NodeAdministration{DB: db}}
 	s.NodeTraffic = networkstore.NodeTraffic{DB: db}
 	s.NetworkInventory = network.Inventory{Repository: networkstore.Inventory{DB: db, ReadDatabase: s.trafficDatabase}}

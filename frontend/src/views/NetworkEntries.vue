@@ -6,12 +6,13 @@
     <TransientFeedback :success="message" :error="error" />
     <section v-if="!editorOnly" class="panel">
       <DataTable v-if="entries.length" caption="前置转发服务" :row-count="entries.length" :min-width="800">
-        <thead><tr><th class="table-primary-column">入口名称</th><th data-column-priority="2">A 入口节点</th><th data-column-priority="2">B 落地协议</th><th>对外入口</th><th data-column-priority="3">转发路径</th><th>分配范围</th><th>状态</th><th class="table-action-column">操作</th></tr></thead>
+        <thead><tr><th class="table-primary-column">入口名称</th><th data-column-priority="2">A 入口节点</th><th data-column-priority="2">B 落地协议</th><th>对外入口</th><th data-column-priority="3">转发路径</th><th data-column-priority="3">隧道流量</th><th>分配范围</th><th>状态</th><th class="table-action-column">操作</th></tr></thead>
         <tbody><tr v-for="entry in entries" :key="entry.id">
           <td class="table-primary-column"><strong>{{ entry.name }}</strong></td>
           <td data-column-priority="2"><TableText :value="entry.deployment_mode === 'external' ? '外部转发' : entry.node_name" /></td><td data-column-priority="2"><TableText :value="entry.endpoint_name" /></td>
           <td><EndpointAddress :address="entry.address" :port="entry.public_port" /></td>
           <td class="nowrap" data-column-priority="3">{{ entry.deployment_mode === 'external' ? '外部维护' : entry.proxy_pool_id ? '共享代理池' : entry.has_path ? '独立代理路径' : '直连落地' }}</td>
+          <td class="nowrap" data-column-priority="3">{{ entry.deployment_mode === 'external' ? '外部维护' : entry.tunnel_observed ? `今日 ${formatCompactBytes(entry.tunnel_bytes_today)} · 累计 ${formatCompactBytes(entry.tunnel_bytes_total)}` : '暂无采样' }}</td>
           <td><TableText :value="entry.node_group_names?.join('、') || '未分配，不下发'" /></td>
           <td><StatusBadge :tone="entry.last_error ? 'danger' : entry.pending ? 'warning' : entry.enabled ? 'success' : 'neutral'">{{ entry.last_error ? '发布失败，等待重试' : entry.pending ? '等待发布' : entry.enabled ? '已启用' : '已停用' }}</StatusBadge><small v-if="entry.last_error" class="entry-error">{{ entry.last_error }}</small></td>
           <td class="table-action-column"><RowActions :label="`${entry.name} 的操作`"><UiButton size="sm" variant="ghost" @click="edit(entry)">编辑</UiButton><UiButton size="sm" variant="danger" @click="remove(entry)">删除</UiButton></RowActions></td>
@@ -34,7 +35,15 @@
         <FormField label="传输" name="entry-network" :error="saveErrors.fields.network" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="form.network" :options="[{label: 'TCP 与 UDP', value: 'tcp_udp'}, {label: '仅 TCP', value: 'tcp'}]" /></FormField>
         <FormField label="服务状态" name="entry-enabled" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="form.enabled" :options="[{ label: '启用', value: true }, { label: '停用', value: false }]" /></FormField>
         <FormField v-if="form.deployment_mode === 'managed'" label="转发路径" name="entry-path" v-slot="{ controlAttrs }"><UiSelect v-bind="controlAttrs" v-model="pathMode" :options="pathOptions" /></FormField>
-        <FormField v-if="form.deployment_mode === 'managed' && pathMode === 'pool'" label="共享代理池" name="entry-pool" v-slot="{ controlAttrs }" :error="poolError || saveErrors.fields.proxy_pool_id" required full><UiSelect v-bind="controlAttrs" v-model="poolID" :options="poolOptions" :disabled="poolLoading" placeholder="选择入口节点的代理池" /><a v-if="form.node_id" :href="`/admin/nodes?node=${form.node_id}&tab=pools`">管理代理池</a></FormField>
+        <ProxyPoolSelectorField
+          v-if="form.deployment_mode === 'managed' && pathMode === 'pool'"
+          v-model:pool-id="poolID"
+          v-model:selector="poolSelector"
+          :require-udp="form.network !== 'tcp'"
+          :error="saveErrors.fields.proxy_pool_id"
+          :selector-error="saveErrors.fields.proxy_pool_selector"
+          id-prefix="entry-egress"
+        />
         <FormField label="关联节点组" full><NodeGroupMembershipEditor v-model="memberships" :can-add="form.enabled" /></FormField>
       </div>
       <template #footer><UiButton variant="secondary" @click="open = false">取消</UiButton><UiButton :loading="saving" @click="save">{{ form.deployment_mode === 'external' ? '保存入口' : '保存并发布' }}</UiButton></template>
@@ -45,8 +54,9 @@
 </template>
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { fetchNetworkEntries, saveNetworkEntry, deleteNetworkEntry, fetchProtocolEndpoints, fetchNodeProxyPools, type AdminNodeListItem, type NetworkEntry, type ProtocolEndpointNodeGroupMembership } from '../api/client'
+import { fetchNetworkEntries, saveNetworkEntry, deleteNetworkEntry, fetchProtocolEndpoints, type AdminNodeListItem, type NetworkEntry, type ProtocolEndpointNodeGroupMembership } from '../api/client'
 import NetworkEntryBatchDialog from '../components/NetworkEntryBatchDialog.vue'
+import ProxyPoolSelectorField from '../components/ProxyPoolSelectorField.vue'
 import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import PageRefreshButton from '../components/PageRefreshButton.vue'
 import DataTable from '../components/DataTable.vue'
@@ -66,6 +76,7 @@ import UiInput from '../components/UiInput.vue'
 import UiSelect from '../components/UiSelect.vue'
 import NodeGroupMembershipEditor from '../components/NodeGroupMembershipEditor.vue'
 import { useFormErrors } from '../composables/useFormState'
+import { formatCompactBytes } from '../utils/format'
 import {buildProtocolNodeGroupMembershipChanges} from '../utils/protocolNodeGroupMembership'
 const props=withDefaults(defineProps<{embedded?:boolean;editorOnly?:boolean}>(),{embedded:false,editorOnly:false})
 const emit=defineEmits<{saved:[]}>()
@@ -75,9 +86,9 @@ const editing = ref<NetworkEntry | null>(null), landingNode = ref(0), endpointOp
 const form = reactive({deployment_mode: 'external' as 'external' | 'managed', network: 'tcp_udp', name: '', node_id: 0, endpoint_id: 0, address: '', listen_address: '0.0.0.0', port: 10000, public_port: 10000, enabled: true})
 const formElement = ref<HTMLElement | null>(null)
 const saveErrors = useFormErrors()
-const entryFields = Object.fromEntries(['name', 'node_id', 'listen_address', 'endpoint_id', 'address', 'public_port', 'port', 'network', 'proxy_pool_id'].map(field => [field, field]))
+const entryFields = Object.fromEntries(['name', 'node_id', 'listen_address', 'endpoint_id', 'address', 'public_port', 'port', 'network', 'proxy_pool_id', 'proxy_pool_selector'].map(field => [field, field]))
 const pathMode = ref('direct')
-const poolID=ref(0),poolLoading=ref(false),poolError=ref(''),poolOptions=ref<{label:string;value:number}[]>([])
+const poolID=ref(0),poolSelector=ref('')
 const memberships=ref<ProtocolEndpointNodeGroupMembership[]>([]),originalMemberships=ref<ProtocolEndpointNodeGroupMembership[]>([])
 const pathOptions = computed(() => [...(editing.value?.has_path ? [{label: '保留现有代理路径', value: 'keep'}] : []), {label: '直连落地', value: 'direct'}, {label: '使用共享代理池', value: 'pool'}])
 
@@ -104,8 +115,9 @@ for (const field of ['name', 'node_id', 'listen_address', 'endpoint_id', 'addres
   watch(() => form[field], () => saveErrors.clear(field))
 }
 watch(poolID, () => saveErrors.clear('proxy_pool_id'))
+watch(poolSelector, () => saveErrors.clear('proxy_pool_selector'))
 function edit(entry?: NetworkEntry) {
-  editing.value = entry || null; landingNode.value = entry?.landing_node_id || 0; saveErrors.clear(); pathMode.value = entry?.proxy_pool_id ? 'pool' : entry?.has_path ? 'keep' : 'direct';poolID.value=entry?.proxy_pool_id||0;memberships.value=(entry?.node_group_memberships||[]).map(item=>({...item}));originalMemberships.value=memberships.value.map(item=>({...item}))
+  editing.value = entry || null; landingNode.value = entry?.landing_node_id || 0; saveErrors.clear(); pathMode.value = entry?.proxy_pool_id ? 'pool' : entry?.has_path ? 'keep' : 'direct';poolID.value=entry?.proxy_pool_id||0;poolSelector.value=entry?.proxy_pool_selector||'';memberships.value=(entry?.node_group_memberships||[]).map(item=>({...item}));originalMemberships.value=memberships.value.map(item=>({...item}))
   Object.assign(form, entry ? {deployment_mode: entry.deployment_mode || 'managed', network: entry.network || 'tcp_udp', name: entry.name, node_id: entry.node_id, endpoint_id: entry.endpoint_id, address: entry.address, listen_address: entry.listen_address || '0.0.0.0', port: entry.port, public_port: entry.public_port, enabled: entry.enabled} : {deployment_mode: 'external', network: 'tcp_udp', name: '', node_id: 0, endpoint_id: 0, address: '', listen_address: '0.0.0.0', port: 10000, public_port: 10000, enabled: true})
   open.value = true
 }
@@ -120,13 +132,13 @@ async function save() {
       node_group_membership_changes: buildProtocolNodeGroupMembershipChanges(originalMemberships.value, memberships.value),
     }
     if (shared.deployment_mode === 'external') {
-      Object.assign(payload, { node_id: 0, port: shared.public_port, proxy_pool_id: 0, path_config: {} })
+      Object.assign(payload, { node_id: 0, port: shared.public_port, proxy_pool_id: 0, proxy_pool_selector: '', path_config: {} })
     } else {
       Object.assign(payload, { node_id, port, listen_address })
-      if (pathMode.value === 'direct') Object.assign(payload, { path_config: {}, proxy_pool_id: 0 })
+      if (pathMode.value === 'direct') Object.assign(payload, { path_config: {}, proxy_pool_id: 0, proxy_pool_selector: '' })
       if (pathMode.value === 'pool') {
-        if (!poolID.value) throw new Error('请选择入口节点的共享代理池。')
-        Object.assign(payload, { path_config: {}, proxy_pool_id: poolID.value })
+        if (!poolID.value) throw new Error('请选择共享代理池。')
+        Object.assign(payload, { path_config: {}, proxy_pool_id: poolID.value, proxy_pool_selector: poolSelector.value || '' })
       }
     }
     await saveNetworkEntry(editing.value?.id || 0, payload); open.value = false; message.value = '已保存服务和节点组关联。'; emit('saved'); if(!props.editorOnly) await load()
@@ -151,8 +163,6 @@ async function entryDeleted() {
   emit('saved'); if (!props.editorOnly) await load()
 }
 
-let poolSequence=0
-watch(()=>form.node_id,async (id,previous)=>{const seq=++poolSequence;poolOptions.value=[];poolError.value='';if(previous && id !== editing.value?.node_id)poolID.value=0;poolLoading.value=Boolean(id);if(!id)return;try{const pools=await fetchNodeProxyPools(id);if(seq===poolSequence)poolOptions.value=pools.map(pool=>({label:pool.name,value:pool.id}))}catch(cause){if(seq===poolSequence)poolError.value=failure(cause)}finally{if(seq===poolSequence)poolLoading.value=false}})
 defineExpose({edit,load,remove})
 // The combined page loads a bounded forward projection itself.
 onMounted(()=>{if(!props.editorOnly) void load()})
