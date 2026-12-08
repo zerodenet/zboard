@@ -31,6 +31,17 @@ func (h *handlers) publishQueuedNode(ctx context.Context, item model.NodeConfigP
 		}
 		return nil
 	}
+	// If the node is actively managed by the zero-SSH Pull control plane (or is a
+	// pull-only node with no SSH configured), defer cleanly so the Pull agent
+	// handles config application & local UDS flow draining without SSH dialing.
+	if node, loadErr := h.loadNodeContext(ctx, target.NodeID); loadErr == nil {
+		if h.isNodePullControlActive(node, time.Now().UTC()) {
+			return network.ErrKernelOperationRunning
+		}
+		if node.ControlPullLastSeenAt != nil && h.validateNodeSSH(node) != nil {
+			return network.ErrKernelOperationRunning
+		}
+	}
 	ctx, releaseSSH := withSharedNodeSSH(ctx, target.NodeID)
 	defer releaseSSH()
 	sha := item.AppliedConfigSHA256

@@ -6129,6 +6129,49 @@ paths:
         "200": { description: "Event accepted, deduplicated and charged when attributable" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /api/zero/control/desired:
+    get:
+      tags: [nodes]
+      summary: Pull desired Zero runtime configuration without SSH
+      description: |
+        Authenticates with the node's Connector bearer credential (`zero.control.v1`) and returns either an
+        `up_to_date` heartbeat response or the compiled runtime configuration, deployment ID, and revoked
+        principals for local zero-SSH application.
+      security:
+        - NodeConnectorBearer: []
+      responses:
+        "200": { description: "Desired configuration or up-to-date status" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/zero/control/ack:
+    post:
+      tags: [nodes]
+      summary: Acknowledge Zero pull configuration application and local flow draining
+      description: |
+        Commits the canonical delivery confirmation state for a pull-applied deployment and optionally marks
+        local revoked-connection draining complete without requiring SSH.
+      security:
+        - NodeConnectorBearer: []
+      responses:
+        "200": { description: "Acknowledgement committed" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/nodes/{id}/pull-bootstrap:
+    get:
+      tags: [nodes]
+      summary: Issue or fetch zero-SSH Pull Agent bootstrap credentials and commands
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: "Bootstrap command, connector key and systemd unit" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/traffic/report:
     post:
       tags:

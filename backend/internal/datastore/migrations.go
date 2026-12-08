@@ -585,6 +585,12 @@ func runMigrations(db *gorm.DB) error {
 			}
 			continue
 		}
+		if version == nodePullControlPlaneVersion {
+			if err := reconcileNodePullControlPlaneSchema(db); err != nil {
+				return err
+			}
+			continue
+		}
 		if version == networkHardDeleteVersion {
 			if err := reconcileNetworkHardDeleteSchema(db); err != nil {
 				return err

@@ -45,7 +45,10 @@
               <td data-column-priority="3"><TableText :value="node.region" /></td>
               <td data-column-priority="2"><StatusBadge :tone="lifecycleTone(node)" :icon="node.lifecycle_status === 'maintenance' ? 'settings' : undefined">{{ !node.is_enabled && !['archived', 'deleting', 'maintenance'].includes(node.lifecycle_status) ? '已禁用' : lifecycleLabel(node.lifecycle_status) }}</StatusBadge></td>
               <td><StatusBadge :tone="node.connector_online ? 'success' : node.connector_last_seen_at ? 'warning' : 'neutral'" :icon="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'">{{ node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接' }}</StatusBadge></td>
-              <td data-column-priority="3"><StatusBadge :tone="node.ssh_verified_at ? 'success' : node.ssh_configured ? 'warning' : 'neutral'" icon="key">{{ node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置' }}</StatusBadge></td>
+              <td data-column-priority="3">
+                <StatusBadge v-if="node.control_pull_online" tone="success" icon="wifi">免 SSH 拉取</StatusBadge>
+                <StatusBadge v-else :tone="node.ssh_verified_at ? 'success' : node.ssh_configured ? 'warning' : 'neutral'" icon="key">{{ node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置' }}</StatusBadge>
+              </td>
               <td data-column-priority="2"><div class="kernel-list-cell"><StatusBadge v-if="node.kernel_state?.status !== 'healthy'" :tone="kernelListTone(node.kernel_state?.status)">{{ kernelListLabel(node.kernel_state?.status) }}</StatusBadge><span v-if="node.kernel_state?.installed_version" class="mono kernel-list-version" :title="node.kernel_state.installed_version">{{ compactZeroVersion(node.kernel_state.installed_version) }}</span></div></td>
               <td class="numeric-column" data-column-priority="3"><UiButton variant="ghost" size="sm" type="button" :aria-label="`查看 ${node.name} 的协议服务`" :disabled="detailLoadingID === node.id" @click="selectNode(node, 'protocols')">{{ formatNumber(node.enabled_protocol_count) }}<UiIcon name="chevron" /></UiButton></td>
               <td class="numeric-column" data-column-priority="2"><span :aria-label="node.traffic_usage ? undefined : '暂无流量采样'">{{ node.traffic_usage ? formatBytes(node.traffic_usage.used_bytes) : '—' }}</span></td>
@@ -67,10 +70,11 @@
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
             <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />免 SSH 接入</UiButton>
             <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
             <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at" @click="diagnosticsOpen = true"><UiIcon name="search" />运行诊断</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_pull_online" @click="diagnosticsOpen = true"><UiIcon name="search" />运行诊断</UiButton>
             <UiButton v-if="selectedNode.ssh_host_key_fingerprint" variant="danger" size="sm" type="button" @click="resetSSHHostKey(selectedNode)">重新信任主机</UiButton>
             <UiButton v-if="selectedNode.traffic_usage && selectedNode.lifecycle_status !== 'deleting'" variant="ghost" size="sm" type="button" :disabled="resettingTraffic" @click="resetTraffic(selectedNode)"><UiIcon name="refresh" />重置流量</UiButton>
             <UiButton variant="danger" size="sm" type="button" @click="removeNode(selectedNode)"><UiIcon name="trash" />删除节点</UiButton>
@@ -110,7 +114,8 @@
           </article>
           </SystemLoadPanel>
           <details class="node-technical-details node-connection-details"><summary>连接与验证</summary>
-          <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : '待验证'" />
+          <StatusOverviewItem icon="wifi" label="免 SSH 拉取" :description="selectedNode.control_pull_last_seen_at ? '主动拉取已启用，常规发布免 SSH' : '未启用（使用 SSH 发布）'" :tone="selectedNode.control_pull_online ? 'success' : selectedNode.control_pull_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.control_pull_online ? '在线' : selectedNode.control_pull_last_seen_at ? '离线' : '未启用'" />
+          <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_pull_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_pull_online ? '可选' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
           <StatusOverviewItem icon="nodes" label="资产状态" :tone="selectedNode.is_enabled ? 'success' : 'neutral'" :status="selectedNode.is_enabled ? '启用' : '停用'" />
             <UiButton variant="ghost" size="sm" @click="detailSection = 'credentials'">管理连接凭证</UiButton>
@@ -313,7 +318,26 @@
       <template #footer><UiButton type="button" @click="closeSecretModal">完成</UiButton></template>
     </ModalDialog>
 
-    <NodeRuntimeDiagnosticsModal :open="diagnosticsOpen" :node-id="selectedNode?.id || 0" :node-name="selectedNode?.name" :ssh-ready="Boolean(selectedNode?.ssh_verified_at)" @close="diagnosticsOpen = false" />
+    <ModalDialog :open="pullBootstrapOpen" title="免 SSH 主动拉取接入" description="在节点运行 zboard-agent 后，配置下发、连接吊销与状态同步将通过出站 HTTPS 自动完成，无需开放 SSH 端口。" size="lg" @close="pullBootstrapOpen = false">
+      <div v-if="pullBootstrap" class="stack">
+        <PageAlert :tone="pullBootstrap.pull_online ? 'success' : 'info'" :title="pullBootstrap.pull_online ? '免 SSH 拉取通道已在线' : '等待节点接入'">
+          节点标识 <code>{{ pullBootstrap.source_id }}</code> · 凭证前缀 <code>{{ pullBootstrap.connector_key_prefix }}…</code> · 面板地址 <code>{{ pullBootstrap.panel_url }}</code>
+        </PageAlert>
+        <div class="secret-card">
+          <strong>直接启动命令（单进程运行）</strong>
+          <UiTextarea :value="pullBootstrap.agent_command" rows="3" readonly />
+          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.agent_command, 'cmd')"><UiIcon name="copy" />{{ pullCopied === 'cmd' ? '已复制命令' : '复制启动命令' }}</UiButton>
+        </div>
+        <div class="secret-card">
+          <strong>systemd 服务单元（<code>/etc/systemd/system/zboard-agent.service</code>）</strong>
+          <UiTextarea :value="pullBootstrap.systemd_unit" rows="10" readonly />
+          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.systemd_unit, 'unit')"><UiIcon name="copy" />{{ pullCopied === 'unit' ? '已复制服务配置' : '复制 systemd 配置' }}</UiButton>
+        </div>
+      </div>
+      <template #footer><UiButton type="button" @click="pullBootstrapOpen = false">完成</UiButton></template>
+    </ModalDialog>
+
+    <NodeRuntimeDiagnosticsModal :open="diagnosticsOpen" :node-id="selectedNode?.id || 0" :node-name="selectedNode?.name" :ssh-ready="Boolean(selectedNode?.ssh_verified_at)" :control-ready="Boolean(selectedNode?.connector_online || selectedNode?.control_pull_online)" @close="diagnosticsOpen = false" />
     <NodeRetirementDialog :open="retirementOpen" :node-id="retirementTarget?.id || 0" :node-name="retirementTarget?.name || ''" @close="closeRetirement" @completed="retirementCompleted" />
     <SshTerminalDialog :open="terminalOpen" :node="terminalNode" @close="terminalOpen = false" />
   </section>
@@ -333,7 +357,7 @@ import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
+import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, fetchNodePullBootstrap, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type NodePullBootstrap, type ZeroReleaseOption } from '../api/client'
 import { enableNodeBBR, fetchNodeSystemActions, type NodeBBRState } from '../api/nodeSystemActions'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EndpointAddress from '../components/EndpointAddress.vue'
@@ -419,6 +443,10 @@ const loadResource = useRemoteResource<NodeLoadSnapshot | null>({ initial: () =>
 const { data: nodeLoad, loading: nodeLoadLoading, error: nodeLoadError } = loadResource
 const observationQueueOpen = ref(false)
 const diagnosticsOpen = ref(false)
+const pullBootstrapOpen = ref(false)
+const pullBootstrapLoading = ref(false)
+const pullBootstrap = ref<NodePullBootstrap | null>(null)
+const pullCopied = ref<'' | 'cmd' | 'unit'>('')
 const detailSection = ref<'overview' | 'kernel' | 'pools' | 'protocols' | 'credentials'>('overview')
 const nodeDetailTabs = [
   { value: 'overview', label: '概览' },
@@ -1025,6 +1053,23 @@ async function revokeConnector(node: any) { if (!await confirmAction({ title: '�
 async function rotateReport(node: any) { if (node.traffic_secret_prefix && !await confirmAction({ title: '轮换流量凭证', message: '轮换后旧流量上报凭证会立即失效。', confirmText: '确认轮换', tone: 'danger' })) return; detailError.value = ''; try { const result = await rotateNodeReportCredential(node.id); Object.assign(secretModal, { title: '流量上报凭证', value: result.secret, copied: false, nodeID: node.id }); await refreshSelectedNode(node.id, { traffic_secret_prefix: result.secret_prefix, traffic_secret_revoked_at: undefined }) } catch (e: any) { detailError.value = e?.response?.data?.message || '流量上报凭证操作失败。' } }
 async function revokeReport(node: any) { if (!await confirmAction({ title: '吊销流量凭证', message: '吊销后节点将无法继续提交可信流量记录。', confirmText: '确认吊销', tone: 'danger' })) return; detailError.value = ''; detailMessage.value = ''; try { await revokeNodeReportCredential(node.id); detailMessage.value = '流量上报凭证已吊销。'; await refreshSelectedNode(node.id, { traffic_secret_revoked_at: new Date().toISOString() }) } catch (e: any) { detailError.value = e?.response?.data?.message || '吊销失败。' } }
 async function copySecret() { try { await navigator.clipboard.writeText(secretModal.value); secretModal.copied = true } catch { secretModal.copied = false } }
+async function openPullBootstrap(node: any) {
+  detailError.value = ''
+  pullBootstrapLoading.value = true
+  pullCopied.value = ''
+  try {
+    pullBootstrap.value = await fetchNodePullBootstrap(node.id)
+    pullBootstrapOpen.value = true
+    await refreshSelectedNode(node.id, { node_credential_prefix: pullBootstrap.value.connector_key_prefix, node_credential_revoked_at: undefined })
+  } catch (e: any) {
+    detailError.value = e?.response?.data?.message || '获取免 SSH 接入配置失败。'
+  } finally {
+    pullBootstrapLoading.value = false
+  }
+}
+async function copyPullText(text: string, kind: 'cmd' | 'unit') {
+  try { await navigator.clipboard.writeText(text); pullCopied.value = kind } catch { pullCopied.value = '' }
+}
 
 watch([() => selectedNode.value?.id, detailSection, nodeProtocolOffset, nodeProtocolLimit], ([id, section], [previousID]) => {
   if (id !== previousID) {

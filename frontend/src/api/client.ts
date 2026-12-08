@@ -387,6 +387,8 @@ export interface AdminNodeListItem {
 	is_enabled: boolean
 	connector_last_seen_at?: string
 	connector_online: boolean
+	control_pull_last_seen_at?: string
+	control_pull_online?: boolean
 	ssh_configured: boolean
 	ssh_jump_node_id?: number
 	ssh_verified_at?: string
@@ -616,6 +618,23 @@ export async function fetchLatestZeroRelease(): Promise<ZeroRelease> {
 export async function fetchZeroReleases(options: ApiRequestOptions = {}): Promise<ZeroReleaseOption[]> {
   const response = await api.get('/admin/kernel/releases', { signal: options.signal })
   return unwrap(response)
+}
+
+export interface NodePullBootstrap {
+	node_id: number
+	source_id: string
+	panel_url: string
+	connector_key: string
+	connector_key_prefix: string
+	pull_online: boolean
+	control_pull_last_seen_at?: string
+	agent_command: string
+	systemd_unit: string
+}
+
+export async function fetchNodePullBootstrap(nodeId: number): Promise<NodePullBootstrap> {
+	const response = await api.get(`/admin/nodes/${nodeId}/pull-bootstrap`)
+	return unwrap(response)
 }
 
 export interface NodeSSHTerminalTicket {

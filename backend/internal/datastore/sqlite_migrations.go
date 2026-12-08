@@ -83,6 +83,9 @@ func runSQLiteMigrations(db *gorm.DB) error {
 	if err := reconcileUnifiedProtocolServicesSchema(db); err != nil {
 		return err
 	}
+	if err := reconcileNodePullControlPlaneSchema(db); err != nil {
+		return err
+	}
 	if err := reconcileNetworkHardDeleteSchema(db); err != nil {
 		return err
 	}

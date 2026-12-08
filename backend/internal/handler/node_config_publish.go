@@ -146,7 +146,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	if err := h.validateNodeSSH(node); err != nil {
 		return fail(err, "")
 	}
-	probe, err := h.probeNodeKernelContext(ctx, node)
+	probe, err := h.resolvePublicationKernelProbe(ctx, node)
 	if err != nil {
 		return fail(fmt.Errorf("detect installed Zero before publishing config: %w", err), "")
 	}

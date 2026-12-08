@@ -25,6 +25,7 @@ printf '__ZBOARD_DIAG_SS_END__\n'`
 const (
 	nodeDiagnosticHealthy = "healthy"
 	nodeDiagnosticError   = "error"
+	nodeDiagnosticSkipped = "skipped"
 )
 
 type nodeDiagnosticChecks struct {
@@ -41,6 +42,7 @@ type nodeDiagnosticProtocolResult struct {
 
 type nodeDiagnosticSnapshot struct {
 	NodeID    uint                           `json:"node_id"`
+	Source    string                         `json:"source,omitempty"`
 	Status    string                         `json:"status"`
 	Checks    nodeDiagnosticChecks           `json:"checks"`
 	Protocols []nodeDiagnosticProtocolResult `json:"protocols"`
@@ -117,6 +119,42 @@ func markNodeDiagnosticSSHUnavailable(snapshot *nodeDiagnosticSnapshot) {
 	for index := range snapshot.Protocols {
 		snapshot.Protocols[index].Status = nodeDiagnosticError
 		snapshot.Protocols[index].Reason = "ssh_unavailable"
+	}
+}
+
+func evaluateNodeDiagnosticFromControlPlane(snapshot *nodeDiagnosticSnapshot, endpoints []model.ProtocolEndpoint, zeroHealthy, pendingPublish bool) {
+	snapshot.Source = "connector"
+	snapshot.Checks.SSH = nodeDiagnosticSkipped
+	if !zeroHealthy {
+		snapshot.Checks.Zero = nodeDiagnosticError
+		for index := range snapshot.Protocols {
+			snapshot.Protocols[index].Status = nodeDiagnosticError
+			snapshot.Protocols[index].Reason = "zero_unavailable"
+		}
+		snapshot.Status = nodeDiagnosticError
+		return
+	}
+	snapshot.Checks.Zero = nodeDiagnosticHealthy
+	for index, endpoint := range endpoints {
+		if endpoint.Port <= 0 || endpoint.Port > 65535 {
+			snapshot.Protocols[index].Status = nodeDiagnosticError
+			snapshot.Protocols[index].Reason = "config_invalid"
+			continue
+		}
+		if pendingPublish {
+			snapshot.Protocols[index].Status = nodeDiagnosticError
+			snapshot.Protocols[index].Reason = "publish_pending"
+			continue
+		}
+		snapshot.Protocols[index].Status = nodeDiagnosticHealthy
+		snapshot.Protocols[index].Reason = ""
+	}
+	snapshot.Status = nodeDiagnosticHealthy
+	for _, protocol := range snapshot.Protocols {
+		if protocol.Status != nodeDiagnosticHealthy {
+			snapshot.Status = nodeDiagnosticError
+			break
+		}
 	}
 }
 

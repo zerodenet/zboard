@@ -354,6 +354,7 @@ func nodeAdministrationRecord(row model.Node) network.NodeAdministrationRecord {
 		SSHPrivilegeMode: row.SSHPrivilegeMode, SSHPrivilegeConfigured: row.SSHPrivilegePassword != "",
 		SSHHostKeyFingerprint: row.SSHHostKeyFingerprint, SSHVerifiedAt: row.SSHVerifiedAt, SSHJumpNodeID: row.SSHJumpNodeID,
 		ConnectorLastSeenAt: row.ConnectorLastSeenAt, ConnectorOnline: row.ConnectorOnline,
+		ControlPullLastSeenAt: row.ControlPullLastSeenAt, ControlPullOnline: row.ControlPullOnline,
 		UptimeSeconds: row.UptimeSeconds, ActiveFlows: row.ActiveFlows,
 		Observation: nodeCounterEvidence(row),
 		BytesUp:     row.BytesUp, BytesDown: row.BytesDown, TrafficSecretPrefix: row.TrafficSecretPrefix,

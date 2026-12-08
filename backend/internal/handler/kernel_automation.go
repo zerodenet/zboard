@@ -943,6 +943,39 @@ func (h *handlers) probeNodeKernel(node model.Node) (kernelProbe, error) {
 	return h.probeNodeKernelContext(context.Background(), node)
 }
 
+// resolvePublicationKernelProbe skips the full 40-line SSH kernel probe on
+// routine publications when the node is already known installed/healthy, has
+// fresh connector or pull telemetry, and has a cached device-load capability
+// matching the installed Zero binary SHA-256.
+func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model.Node) (kernelProbe, error) {
+	now := time.Now().UTC()
+	freshTelemetry := (node.ConnectorLastSeenAt != nil && now.Sub(*node.ConnectorLastSeenAt) <= 5*time.Minute) ||
+		(node.ControlPullLastSeenAt != nil && now.Sub(*node.ControlPullLastSeenAt) <= 5*time.Minute)
+	if freshTelemetry && node.KernelState != nil &&
+		node.KernelState.InstalledVersion != "" &&
+		node.KernelState.InstalledSHA256 != "" &&
+		node.KernelState.ControlStatus == "healthy" &&
+		node.KernelState.ServiceStatus == "active" {
+		if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && checked.BinarySHA256 == node.KernelState.InstalledSHA256 {
+			return kernelProbe{
+				OperatingSystem: node.KernelState.PlatformOS,
+				Architecture:    node.KernelState.Architecture,
+				Libc:            node.KernelState.Libc,
+				Systemd:         true,
+				Installed:       true,
+				Version:         node.KernelState.InstalledVersion,
+				BinarySHA256:    node.KernelState.InstalledSHA256,
+				ConfigSHA256:    node.KernelState.AppliedConfigSHA256,
+				ServiceStatus:   node.KernelState.ServiceStatus,
+				ControlStatus:   node.KernelState.ControlStatus,
+				DeviceLoad:      checked.Supported,
+				DeviceLoadKnown: false,
+			}, nil
+		}
+	}
+	return h.probeNodeKernelContext(ctx, node)
+}
+
 func (h *handlers) probeNodeKernelContext(ctx context.Context, node model.Node) (kernelProbe, error) {
 	const command = `set -u
 if [ -r /etc/os-release ]; then . /etc/os-release; printf 'ZBOARD_OS=%s %s\n' "${ID:-linux}" "${VERSION_ID:-unknown}"; else printf 'ZBOARD_OS=linux unknown\n'; fi

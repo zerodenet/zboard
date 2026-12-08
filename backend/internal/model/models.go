@@ -209,6 +209,8 @@ type Node struct {
 	SSHVerifiedAt           *time.Time `json:"ssh_verified_at,omitempty"`
 	ConnectorLastSeenAt     *time.Time `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline         bool       `json:"connector_online" gorm:"-"`
+	ControlPullLastSeenAt   *time.Time `json:"control_pull_last_seen_at,omitempty"`
+	ControlPullOnline       bool       `json:"control_pull_online" gorm:"-"`
 	UptimeSeconds           uint64     `json:"uptime_seconds"`
 	// Read-only joined evidence. Never persisted/updated through Node ORM or
 	// confused with defaults on a newly created/legacy observation source.

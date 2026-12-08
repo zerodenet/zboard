@@ -10,11 +10,11 @@
   >
     <div class="diagnostic-stack">
       <PageAlert v-if="error" tone="danger" title="运行诊断失败">{{ error }}</PageAlert>
-      <PageAlert v-if="!sshReady" tone="warning" title="需要已验证的 SSH 通道">先完成节点 SSH 配置和验证，再运行诊断。</PageAlert>
+      <PageAlert v-if="!canDiagnose" tone="warning" title="需要已验证的 SSH 或在线的 Zero 控制面">先完成节点 SSH 验证，或启动免 SSH 拉取/Connector 上报后再运行诊断。</PageAlert>
 
       <div v-if="loading" class="diagnostic-loading">
         <UiIcon name="activity" />
-        <div><strong>正在检查运行状态</strong><span>确认 SSH、Zero 和 ZBoard 当前分配到该节点的协议服务。</span></div>
+        <div><strong>正在检查运行状态</strong><span>确认控制通道、Zero 和 ZBoard 当前分配到该节点的协议服务。</span></div>
       </div>
 
       <template v-else-if="snapshot">
@@ -24,14 +24,15 @@
               {{ statusLabel(snapshot.status) }}
             </StatusBadge>
             <strong>{{ snapshot.status === 'healthy' ? '当前已分配服务运行正常' : '发现需要检查的服务状态' }}</strong>
+            <span v-if="snapshot.source === 'connector'" class="muted">诊断来源：Zero 控制面（免 SSH）</span>
           </div>
-          <UiButton variant="secondary" size="sm" type="button" :disabled="!sshReady" @click="run">
+          <UiButton variant="secondary" size="sm" type="button" :disabled="!canDiagnose" @click="run">
             <UiIcon name="refresh" />重新诊断
           </UiButton>
         </section>
 
         <section class="diagnostic-facts" aria-label="节点运行状态">
-          <div><span>SSH</span><StatusBadge :tone="statusTone(snapshot.checks.ssh)" :icon="snapshot.checks.ssh === 'healthy' ? 'check' : 'alert'">{{ statusLabel(snapshot.checks.ssh) }}</StatusBadge></div>
+          <div><span>SSH</span><StatusBadge :tone="statusTone(snapshot.checks.ssh)" :icon="snapshot.checks.ssh === 'healthy' ? 'check' : snapshot.checks.ssh === 'skipped' ? 'minus' : 'alert'">{{ statusLabel(snapshot.checks.ssh) }}</StatusBadge></div>
           <div><span>Zero</span><StatusBadge :tone="statusTone(snapshot.checks.zero)" :icon="snapshot.checks.zero === 'healthy' ? 'check' : 'alert'">{{ statusLabel(snapshot.checks.zero) }}</StatusBadge></div>
         </section>
 
@@ -52,21 +53,21 @@
         </section>
       </template>
 
-      <EmptyState v-else-if="sshReady && !error" icon="activity" title="尚未运行诊断" description="检查当前分配到该节点的 Zero 协议服务状态。">
+      <EmptyState v-else-if="canDiagnose && !error" icon="activity" title="尚未运行诊断" description="检查当前分配到该节点的 Zero 协议服务状态。">
         <template #actions><UiButton type="button" @click="run"><UiIcon name="activity" />运行诊断</UiButton></template>
       </EmptyState>
     </div>
 
     <template #footer="{ requestClose }">
       <UiButton variant="secondary" type="button" :disabled="loading" @click="requestClose">关闭</UiButton>
-      <UiButton type="button" :loading="loading" :disabled="!sshReady" @click="run"><UiIcon name="refresh" />{{ snapshot ? '重新诊断' : '运行诊断' }}</UiButton>
+      <UiButton type="button" :loading="loading" :disabled="!canDiagnose" @click="run"><UiIcon name="refresh" />{{ snapshot ? '重新诊断' : '运行诊断' }}</UiButton>
     </template>
   </ModalDialog>
 </template>
 
 <script setup lang="ts">
 import TableText from './TableText.vue'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { runNodeDiagnostics, type NodeDiagnosticReason, type NodeDiagnosticSnapshot, type NodeDiagnosticStatus } from '../api/nodeDiagnostics'
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import DataTable from './DataTable.vue'
@@ -82,8 +83,10 @@ const props = defineProps<{
   nodeId: number
   nodeName?: string
   sshReady: boolean
+  controlReady?: boolean
 }>()
 const emit = defineEmits<{ close: [] }>()
+const canDiagnose = computed(() => Boolean(props.sshReady || props.controlReady))
 const loading = ref(false)
 const error = ref('')
 const snapshot = ref<NodeDiagnosticSnapshot | null>(null)
@@ -94,12 +97,12 @@ watch(() => [props.open, props.nodeId] as const, ([open, nodeId], previous) => {
   if (!previous || !previous[0] || previous[1] !== nodeId) {
     snapshot.value = null
     error.value = ''
-    if (props.sshReady) void run()
+    if (canDiagnose.value) void run()
   }
 }, { immediate: true })
 
 async function run() {
-  if (!props.nodeId || !props.sshReady || loading.value) return
+  if (!props.nodeId || !canDiagnose.value || loading.value) return
   const sequence = ++requestSequence
   loading.value = true
   error.value = ''
@@ -114,10 +117,12 @@ async function run() {
 }
 
 function statusLabel(value: NodeDiagnosticStatus) {
+  if (value === 'skipped') return '免 SSH 跳过'
   return value === 'healthy' ? '正常' : '异常'
 }
 
-function statusTone(value: NodeDiagnosticStatus): 'success' | 'danger' {
+function statusTone(value: NodeDiagnosticStatus): 'success' | 'danger' | 'neutral' {
+  if (value === 'skipped') return 'neutral'
   return value === 'healthy' ? 'success' : 'danger'
 }
 
@@ -138,6 +143,7 @@ function reasonLabel(reason?: NodeDiagnosticReason) {
     case 'ssh_unavailable': return 'SSH 通道不可用'
     case 'zero_unavailable': return 'Zero 服务不可用'
     case 'listener_unavailable': return '服务监听异常'
+    case 'publish_pending': return '等待配置下发完成'
     case 'config_invalid': return '服务配置异常'
     case 'not_checked': return '未完成检查'
     default: return '运行状态异常'

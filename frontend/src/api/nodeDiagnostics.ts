@@ -2,12 +2,13 @@ import axios from 'axios'
 import { API_BASE, getAuthToken } from './client'
 import { normalizeApiErrorPayload } from '../utils/apiError'
 
-export type NodeDiagnosticStatus = 'healthy' | 'error'
+export type NodeDiagnosticStatus = 'healthy' | 'error' | 'skipped'
 export type NodeDiagnosticReason =
   | 'ssh_unavailable'
   | 'zero_unavailable'
   | 'listener_unavailable'
   | 'config_invalid'
+  | 'publish_pending'
   | 'not_checked'
   | string
 
@@ -20,6 +21,7 @@ export interface NodeDiagnosticProtocol {
 
 export interface NodeDiagnosticSnapshot {
   node_id: number
+  source?: 'ssh' | 'connector'
   status: NodeDiagnosticStatus
   checks: {
     ssh: NodeDiagnosticStatus
