@@ -6159,7 +6159,7 @@ paths:
   /api/v1/admin/nodes/{id}/pull-bootstrap:
     get:
       tags: [nodes]
-      summary: Issue or fetch zero-SSH Pull Agent bootstrap credentials and commands
+      summary: Issue or fetch native kernel control-plane (zero.control.v1) connection parameters
       security:
         - BearerAuth: []
       parameters:
@@ -6168,7 +6168,7 @@ paths:
           required: true
           schema: { type: integer }
       responses:
-        "200": { description: "Bootstrap command, connector key and systemd unit" }
+        "200": { description: "Kernel control-plane endpoints, bearer credential and config JSON" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }

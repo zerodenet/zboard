@@ -60,13 +60,15 @@ type zeroControlAckResponse struct {
 type nodePullBootstrapResponse struct {
 	NodeID                uint       `json:"node_id"`
 	SourceID              string     `json:"source_id"`
+	SchemaID              string     `json:"schema_id"`
 	PanelURL              string     `json:"panel_url"`
+	DesiredURL            string     `json:"desired_url"`
+	AckURL                string     `json:"ack_url"`
 	ConnectorKey          string     `json:"connector_key"`
 	ConnectorKeyPrefix    string     `json:"connector_key_prefix"`
 	PullOnline            bool       `json:"pull_online"`
 	ControlPullLastSeenAt *time.Time `json:"control_pull_last_seen_at,omitempty"`
-	AgentCommand          string     `json:"agent_command"`
-	SystemdUnit           string     `json:"systemd_unit"`
+	ControlConfigJSON     string     `json:"control_config_json"`
 }
 
 func resolveZeroControlSourceID(r *http.Request, bodySourceID string) string {
@@ -154,7 +156,7 @@ func (h *handlers) listNodeRevokedPrincipals(ctx context.Context, nodeID uint) [
 }
 
 // ZeroControlDesiredHandler serves desired runtime configuration and revocation
-// hints to a Zero node agent authenticating with the node's ConnectorKey.
+// hints to a kernel authenticating with the node's ConnectorKey.
 // When the node is already running the latest confirmed config and no publication
 // is queued, it returns a minimal up_to_date response with zero compilation cost.
 func (h *handlers) ZeroControlDesiredHandler(w http.ResponseWriter, r *http.Request) {
@@ -366,8 +368,8 @@ func (h *handlers) ZeroControlDesiredHandler(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// ZeroControlAckHandler receives apply/drain receipts from a Zero pull agent
-// and commits the canonical ConfigurationPublicationState delivery proof atomically.
+// ZeroControlAckHandler receives apply/drain receipts from a kernel control
+// client and commits the canonical ConfigurationPublicationState delivery proof atomically.
 func (h *handlers) ZeroControlAckHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req zeroControlAckRequest
@@ -483,11 +485,11 @@ func (h *handlers) ZeroControlAckHandler(w http.ResponseWriter, r *http.Request)
 					"generation":            queue.Generation,
 					"applied_config_sha256": appliedSHA,
 					"scope":                 "native_managed_principals",
-					"confirmation":          "pull_agent_local_control_socket",
+					"confirmation":          "kernel_control_plane_ack",
 					"closed_flows":          req.ClosedFlows,
 				})
 				if err := tx.Create(&model.AuditLog{
-					Actor:     "zero_pull_agent",
+					Actor:     "zero_control_plane",
 					Action:    "node.connection_revocation_verified",
 					Target:    fmt.Sprint(node.ID),
 					Detail:    string(detail),
@@ -518,7 +520,7 @@ func (h *handlers) ZeroControlAckHandler(w http.ResponseWriter, r *http.Request)
 
 	errMsg := strings.TrimSpace(req.Error)
 	if errMsg == "" {
-		errMsg = "Zero pull agent reported apply failure"
+		errMsg = "Zero control plane reported apply failure"
 	}
 	failed, _ := state.Fail(ctx, deploymentState, errors.New(errMsg), req.Output)
 	_ = h.db.WithContext(ctx).Model(&model.NodeConfigPublish{}).
@@ -533,7 +535,7 @@ func (h *handlers) ZeroControlAckHandler(w http.ResponseWriter, r *http.Request)
 }
 
 // NodePullBootstrapHandler issues or reuses a node's ConnectorKey and returns
-// the zero-SSH Pull Agent bootstrap command and systemd unit for administrators.
+// the native kernel control-plane (zero.control.v1) connection parameters.
 func (h *handlers) NodePullBootstrapHandler(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.requireAdmin(w, r); err != nil {
 		return
@@ -582,31 +584,29 @@ func (h *handlers) NodePullBootstrapHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	sourceID := fmt.Sprintf("node-%d", node.ID)
-	agentCmd := fmt.Sprintf("/usr/local/bin/zboard-agent --panel-url %s --node-id %d --api-key %s", shellQuote(panelURL), node.ID, shellQuote(cred.Raw))
-	systemdUnit := fmt.Sprintf(`[Unit]
-Description=ZBoard Zero Pull Control Agent (%s)
-After=network-online.target zero.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=%s
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-`, sourceID, agentCmd)
+	desiredURL := panelURL + "/api/zero/control/desired"
+	ackURL := panelURL + "/api/zero/control/ack"
+	controlCfg, _ := json.MarshalIndent(map[string]any{
+		"schema_id":             zeroControlSchemaV1,
+		"source_id":             sourceID,
+		"panel_url":             panelURL,
+		"desired_url":           desiredURL,
+		"ack_url":               ackURL,
+		"bearer_token":          cred.Raw,
+		"poll_interval_seconds": zeroControlPullDefaultPollSeconds,
+	}, "", "  ")
 
 	OK(w, nodePullBootstrapResponse{
 		NodeID:                node.ID,
 		SourceID:              sourceID,
+		SchemaID:              zeroControlSchemaV1,
 		PanelURL:              panelURL,
+		DesiredURL:            desiredURL,
+		AckURL:                ackURL,
 		ConnectorKey:          cred.Raw,
 		ConnectorKeyPrefix:    cred.Prefix,
 		PullOnline:            h.isNodePullControlActive(node, time.Now().UTC()),
 		ControlPullLastSeenAt: node.ControlPullLastSeenAt,
-		AgentCommand:          agentCmd,
-		SystemdUnit:           systemdUnit,
+		ControlConfigJSON:     string(controlCfg),
 	})
 }

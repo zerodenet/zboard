@@ -70,7 +70,7 @@
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
             <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />免 SSH 接入</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />内核控制面凭证</UiButton>
             <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
             <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
@@ -318,20 +318,15 @@
       <template #footer><UiButton type="button" @click="closeSecretModal">完成</UiButton></template>
     </ModalDialog>
 
-    <ModalDialog :open="pullBootstrapOpen" title="免 SSH 主动拉取接入" description="在节点运行 zboard-agent 后，配置下发、连接吊销与状态同步将通过出站 HTTPS 自动完成，无需开放 SSH 端口。" size="lg" @close="pullBootstrapOpen = false">
+    <ModalDialog :open="pullBootstrapOpen" title="内核控制面接入参数（zero.control.v1）" description="供支持双向控制面的 Zero 或自研内核直接通过出站 HTTPS 拉取配置并回报交付回执，无需额外 Agent 或开放 SSH 端口。" size="lg" @close="pullBootstrapOpen = false">
       <div v-if="pullBootstrap" class="stack">
-        <PageAlert :tone="pullBootstrap.pull_online ? 'success' : 'info'" :title="pullBootstrap.pull_online ? '免 SSH 拉取通道已在线' : '等待节点接入'">
-          节点标识 <code>{{ pullBootstrap.source_id }}</code> · 凭证前缀 <code>{{ pullBootstrap.connector_key_prefix }}…</code> · 面板地址 <code>{{ pullBootstrap.panel_url }}</code>
+        <PageAlert :tone="pullBootstrap.pull_online ? 'success' : 'info'" :title="pullBootstrap.pull_online ? '内核控制面已在线' : '等待内核接入'">
+          节点标识 <code>{{ pullBootstrap.source_id }}</code> · 协议版本 <code>{{ pullBootstrap.schema_id }}</code> · 凭证前缀 <code>{{ pullBootstrap.connector_key_prefix }}…</code>
         </PageAlert>
         <div class="secret-card">
-          <strong>直接启动命令（单进程运行）</strong>
-          <UiTextarea :value="pullBootstrap.agent_command" rows="3" readonly />
-          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.agent_command, 'cmd')"><UiIcon name="copy" />{{ pullCopied === 'cmd' ? '已复制命令' : '复制启动命令' }}</UiButton>
-        </div>
-        <div class="secret-card">
-          <strong>systemd 服务单元（<code>/etc/systemd/system/zboard-agent.service</code>）</strong>
-          <UiTextarea :value="pullBootstrap.systemd_unit" rows="10" readonly />
-          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.systemd_unit, 'unit')"><UiIcon name="copy" />{{ pullCopied === 'unit' ? '已复制服务配置' : '复制 systemd 配置' }}</UiButton>
+          <strong>标准控制面接入配置（JSON）</strong>
+          <UiTextarea :value="pullBootstrap.control_config_json" rows="10" readonly />
+          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.control_config_json, 'cfg')"><UiIcon name="copy" />{{ pullCopied === 'cfg' ? '已复制配置' : '复制接入配置' }}</UiButton>
         </div>
       </div>
       <template #footer><UiButton type="button" @click="pullBootstrapOpen = false">完成</UiButton></template>
@@ -446,7 +441,7 @@ const diagnosticsOpen = ref(false)
 const pullBootstrapOpen = ref(false)
 const pullBootstrapLoading = ref(false)
 const pullBootstrap = ref<NodePullBootstrap | null>(null)
-const pullCopied = ref<'' | 'cmd' | 'unit'>('')
+const pullCopied = ref<'' | 'cfg'>('')
 const detailSection = ref<'overview' | 'kernel' | 'pools' | 'protocols' | 'credentials'>('overview')
 const nodeDetailTabs = [
   { value: 'overview', label: '概览' },
@@ -1067,7 +1062,7 @@ async function openPullBootstrap(node: any) {
     pullBootstrapLoading.value = false
   }
 }
-async function copyPullText(text: string, kind: 'cmd' | 'unit') {
+async function copyPullText(text: string, kind: 'cfg') {
   try { await navigator.clipboard.writeText(text); pullCopied.value = kind } catch { pullCopied.value = '' }
 }
 

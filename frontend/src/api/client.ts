@@ -623,13 +623,15 @@ export async function fetchZeroReleases(options: ApiRequestOptions = {}): Promis
 export interface NodePullBootstrap {
 	node_id: number
 	source_id: string
+	schema_id: string
 	panel_url: string
+	desired_url: string
+	ack_url: string
 	connector_key: string
 	connector_key_prefix: string
 	pull_online: boolean
 	control_pull_last_seen_at?: string
-	agent_command: string
-	systemd_unit: string
+	control_config_json: string
 }
 
 export async function fetchNodePullBootstrap(nodeId: number): Promise<NodePullBootstrap> {
