@@ -34,8 +34,18 @@ before_core=$core
 before_revision=$revision
 file_sha=$(sha256sum /etc/zerodenet/current.json | awk '{print $1}')
 check_pending
+pending_rev=$revision
+if [ "$has_revision" = "0" ]; then
+  pending_rev=0
+  if [ -f "$receipt" ]; then
+    read -r _d _a r_inst r_rev < "$receipt" || true
+    if [ "${r_inst:-}" = "$core" ]; then
+      case "${r_rev:-}" in ''|*[!0-9]*) ;; *) pending_rev=$r_rev ;; esac
+    fi
+  fi
+fi
 if [ -f "$pending" ]; then rm -f "$pending"; fi
-printf '%%s %%s %%s prepared\n' "$core" "$revision" "$expected_sha" > "$pending.next"
+printf '%%s %%s %%s prepared\n' "$core" "$pending_rev" "$expected_sha" > "$pending.next"
 chmod 0600 "$pending.next"
 mv -f "$pending.next" "$pending"
 phase validate
@@ -48,7 +58,7 @@ file_sha=$(sha256sum /etc/zerodenet/current.json | awk '{print $1}')
 if [ -f "$receipt" ]; then
   read -r desired applied instance recorded_revision < "$receipt" || true
   if [ "${desired:-}" = "$expected_sha" ] && [ "${applied:-}" = "$file_sha" ] &&
-     [ "${instance:-}" = "$core" ] && [ "${recorded_revision:-}" = "$revision" ]; then
+     [ "${instance:-}" = "$core" ] && { [ "$has_revision" = "0" ] || [ "${recorded_revision:-}" = "$revision" ]; }; then
     rm -f "$pending"
     printf 'ZBOARD_CONFIG_UNCHANGED=%%s\nZBOARD_CONFIG_APPLIED=%%s\n' "$expected_sha" "$expected_sha"
     exit 0
@@ -60,7 +70,7 @@ cp -L /etc/zerodenet/current.json "$backup/runtime.json"
 if [ -f /etc/zerodenet/zero.env ]; then cp /etc/zerodenet/zero.env "$backup/zero.env"; fi
 # CLI reload waits for config.apply's applied/reconciled acknowledgement. A
 # failure is returned for retry, never converted into a service restart.
-printf '%%s %%s %%s applying\n' "$core" "$revision" "$expected_sha" > "$pending.next"
+printf '%%s %%s %%s applying\n' "$core" "$pending_rev" "$expected_sha" > "$pending.next"
 chmod 0600 "$pending.next"
 mv -f "$pending.next" "$pending"
 phase reload
@@ -68,16 +78,21 @@ phase reload
 phase acknowledged
 runtime_identity
 test "$core" = "$before_core"
-test "$revision" -eq "$((before_revision + 1))"
+if [ "$has_revision" = "1" ]; then
+  test "$revision" -eq "$((before_revision + 1))"
+  receipt_rev=$revision
+else
+  receipt_rev=$((pending_rev + 1))
+fi
 file_sha=$(sha256sum /etc/zerodenet/current.json | awk '{print $1}')
 printf 'ZBOARD_CONFIG_COMMITTED=%%s\n' "$expected_sha"
 install -m 0600 "$stage/runtime.json" "$generation"
 install -m 0600 "$stage/zero.env" /etc/zerodenet/zero.env
-printf '%%s %%s %%s %%s\n' "$expected_sha" "$file_sha" "$core" "$revision" > "$receipt.next"
+printf '%%s %%s %%s %%s\n' "$expected_sha" "$file_sha" "$core" "$receipt_rev" > "$receipt.next"
 chmod 0600 "$receipt.next"
 mv -f "$receipt.next" "$receipt"
 rm -f "$pending"
-printf 'ZBOARD_RUNTIME_RECEIPT=%%s:%%s:%%s\n' "$core" "$revision" "$file_sha"
+printf 'ZBOARD_RUNTIME_RECEIPT=%%s:%%s:%%s\n' "$core" "$receipt_rev" "$file_sha"
 printf 'ZBOARD_CONFIG_APPLIED=%%s\n' "$expected_sha"
 `, shellQuote(stage), shellQuote(expectedSHA), shellQuote(fmt.Sprintf("/var/lib/zerodenet/backups/%s-%d", prefix, deploymentID)), shellQuote(fmt.Sprintf("/etc/zerodenet/generations/%s-%d.json", prefix, deploymentID)), kernelEventStateGuardShell, configurationReceiptShell, shellQuote(controlSocket))
 }

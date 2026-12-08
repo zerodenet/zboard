@@ -69,7 +69,7 @@ func configurationReconciliationError(output string, cause error) error {
 		return fmt.Errorf("读取 Zero 控制接口失败或超过 8 秒，无法核对实际运行状态：%w", cause)
 	}
 	if strings.Contains(output, "ZBOARD_CONFIG_HOT_APPLY_UNAVAILABLE") {
-		return fmt.Errorf("Zero 控制接口未返回有效的进程标识和配置版本，无法核对发布结果：%w", cause)
+		return fmt.Errorf("Zero 控制接口未返回有效的进程标识，无法核对发布结果：%w", cause)
 	}
 	return fmt.Errorf("读取节点配置核对证据失败：%w", cause)
 }
@@ -86,11 +86,17 @@ runtime_identity() {
     printf 'ZBOARD_CONFIG_CONTROL_UNAVAILABLE\n' >&2
     return 1
   fi
-  core=$(sed -n 's/^    "core_instance_id": "\([A-Za-z0-9_-]*\)",\{0,1\}$/\1/p' "$stage/status.json")
-  revision=$(sed -n 's/^    "config_revision": \([0-9]*\),\{0,1\}$/\1/p' "$stage/status.json")
-  if [ -z "$core" ] || [ -z "$revision" ]; then
+  core=$(sed -n 's/.*"core_instance_id":[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' "$stage/status.json" | head -n 1)
+  revision=$(sed -n 's/.*"config_revision":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$stage/status.json" | head -n 1)
+  if [ -z "$core" ]; then
     printf 'ZBOARD_CONFIG_HOT_APPLY_UNAVAILABLE\n' >&2
     return 1
+  fi
+  if [ -z "$revision" ]; then
+    has_revision=0
+    revision=0
+  else
+    has_revision=1
   fi
 }
 receipt_matches() {
@@ -98,7 +104,7 @@ receipt_matches() {
   [ -f "$receipt" ] || return 1
   read -r desired applied instance recorded_revision < "$receipt" || return 1
   [ "$desired" = "$1" ] && [ "$applied" = "$file_sha" ] &&
-    [ "$instance" = "$core" ] && [ "$recorded_revision" = "$revision" ]
+    [ "$instance" = "$core" ] && { [ "$has_revision" = "0" ] || [ "$recorded_revision" = "$revision" ]; }
 }
 read_pending() {
   pending_core= pending_revision= pending_sha= pending_phase=
@@ -163,7 +169,7 @@ else
   valid_receipt || blocked invalid_receipt
   [ "$applied" = "$file_sha" ] || blocked persisted_config_changed
   if [ -n "$later_sha" ] && [ "$desired" = "$later_sha" ]; then
-    if [ "$instance" = "$core" ] && [ "$recorded_revision" != "$revision" ]; then
+    if [ "$instance" = "$core" ] && [ "$has_revision" = "1" ] && [ "$recorded_revision" != "$revision" ]; then
       blocked receipt_not_matching
     fi
     printf 'ZBOARD_CONFIG_RECONCILIATION=superseded_by_confirmed_publication\n'
@@ -178,7 +184,7 @@ fi
 # A service restart or an external native apply during the read invalidates
 # these observations. Never carry a receipt across that boundary.
 runtime_identity
-[ "$core" = "$before_core" ] && [ "$revision" = "$before_revision" ] || blocked runtime_changed
+[ "$core" = "$before_core" ] && { [ "$has_revision" = "0" ] || [ "$revision" = "$before_revision" ]; } || blocked runtime_changed
 [ "$(sha256sum /etc/zerodenet/current.json | awk '{print $1}')" = "$file_sha" ] || blocked runtime_changed
 if [ "$outcome" = applied ]; then
   printf 'ZBOARD_CONFIG_APPLIED=%%s\n' "$expected_sha"

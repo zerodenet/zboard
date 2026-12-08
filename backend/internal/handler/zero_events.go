@@ -81,6 +81,10 @@ func isZeroAccountingEvent(eventType string) bool {
 	return eventType == "flow.completed"
 }
 
+func isSupportedZeroEventSchema(schemaID string) bool {
+	return schemaID == "zero.event.v1" || schemaID == "zero.event.v2"
+}
+
 // zeroCompletionAccountingBaseline remains the compatibility rule for legacy
 // raw flow cursors. Runtime-scoped cursors additionally use the event sequence
 // in recordZeroFlowEvent so a restarted engine cannot reuse the same position.
@@ -253,7 +257,7 @@ func (h *handlers) prepareZeroEventRequest(r *http.Request) (*zeroEventRequestSt
 	if err := json.Unmarshal(body, &event); err != nil {
 		return nil, &zeroEventRequestError{status: http.StatusBadRequest, message: "invalid Zero event JSON"}
 	}
-	if event.SchemaID != "zero.event.v1" || strings.TrimSpace(event.EventID) == "" {
+	if !isSupportedZeroEventSchema(event.SchemaID) || strings.TrimSpace(event.EventID) == "" {
 		return nil, &zeroEventRequestError{status: http.StatusBadRequest, message: "unsupported Zero event envelope"}
 	}
 	node, err := h.authenticateZeroEvent(r, event.SourceID)

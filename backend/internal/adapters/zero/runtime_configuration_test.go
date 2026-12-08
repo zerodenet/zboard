@@ -244,7 +244,7 @@ func TestRuntimeConfigurationRendererOwnsMieruMigrationFallback(t *testing.T) {
 
 func TestDeviceLoadEventRequiresNativeCapability(t *testing.T) {
 	renderer := RuntimeConfigurationRenderer{Cipher: runtimeConfigurationCipher{}}
-	for _, contract := range []string{"zero.event.v1", "legacy.push"} {
+	for _, contract := range []string{"zero.event.v1", "zero.event.v2", "legacy.push"} {
 		for _, supported := range []bool{false, true} {
 			data, _, err := renderer.Render(RuntimeConfigurationRenderRequest{
 				NodeID: 1, APIKey: "connector", Now: time.Now().UTC(),
@@ -264,7 +264,8 @@ func TestDeviceLoadEventRequiresNativeCapability(t *testing.T) {
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				t.Fatal(err)
 			}
-			if got := slices.Contains(cfg.API.Sinks[0].Events, DeviceLoadEvent); got != (supported && contract == "zero.event.v1") {
+			expected := supported && (contract == "zero.event.v1" || contract == "zero.event.v2")
+			if got := slices.Contains(cfg.API.Sinks[0].Events, DeviceLoadEvent); got != expected {
 				t.Fatalf("contract %q, device load %t rendered event %t", contract, supported, got)
 			}
 		}

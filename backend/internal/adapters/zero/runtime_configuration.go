@@ -153,7 +153,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		inbounds = append(inbounds, BootstrapControlInbound())
 	}
 	config["inbounds"] = inbounds
-	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" {
+	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
 		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
@@ -163,7 +163,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 			"pull_commands": true, "command_poll_interval_seconds": 10,
 		}
 	}
-	if request.ConnectorContract != "" && request.ConnectorContract != "zero.event.v1" && request.ConnectorContract != "legacy.push" {
+	if request.ConnectorContract != "" && request.ConnectorContract != "zero.event.v1" && request.ConnectorContract != "zero.event.v2" && request.ConnectorContract != "legacy.push" {
 		return nil, "", errors.New("unknown Connector wire contract")
 	}
 	payload, err := json.MarshalIndent(config, "", "  ")

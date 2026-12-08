@@ -456,7 +456,10 @@ func (h *handlers) ZeroControlAckHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		output := strings.TrimSpace(req.Output)
-		receiptLine := fmt.Sprintf("ZBOARD_PULL_APPLIED=%s core=%s revision=%d closed_flows=%d", appliedSHA, strings.TrimSpace(req.CoreInstanceID), req.ConfigRevision, req.ClosedFlows)
+		receiptLine := fmt.Sprintf("ZBOARD_PULL_APPLIED=%s core=%s closed_flows=%d", appliedSHA, strings.TrimSpace(req.CoreInstanceID), req.ClosedFlows)
+		if req.ConfigRevision > 0 {
+			receiptLine = fmt.Sprintf("ZBOARD_PULL_APPLIED=%s core=%s revision=%d closed_flows=%d", appliedSHA, strings.TrimSpace(req.CoreInstanceID), req.ConfigRevision, req.ClosedFlows)
+		}
 		if output == "" {
 			output = receiptLine
 		} else {

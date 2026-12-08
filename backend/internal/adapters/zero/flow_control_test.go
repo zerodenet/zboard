@@ -144,3 +144,76 @@ func TestFlowControlCancellation(t *testing.T) {
 		t.Fatal("cancellation did not close socket", err)
 	}
 }
+
+func TestFlowControlSupportsZeroAPIV2WithoutConfigRevision(t *testing.T) {
+	for _, mode := range []string{"closed", "core_drift", "api_mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer server.Close()
+				dec := json.NewDecoder(server)
+				enc := json.NewEncoder(server)
+				closed := false
+				healthQueries := 0
+				for {
+					var req map[string]json.RawMessage
+					if dec.Decode(&req) != nil {
+						return
+					}
+					var id uint64
+					_ = json.Unmarshal(req["id"], &id)
+					apiID := "zero.api.v2"
+					if mode == "api_mismatch" && id >= 2 {
+						apiID = "zero.api.v1"
+					}
+					response := map[string]any{"api_id": apiID, "version": "0.1.0", "id": id, "ok": true}
+					if req["request"] != nil {
+						var q map[string]json.RawMessage
+						_ = json.Unmarshal(req["request"], &q)
+						if q["health"] != nil {
+							healthQueries++
+							core := "core-v2"
+							if mode == "core_drift" && healthQueries >= 2 {
+								core = "core-v2-restarted"
+							}
+							// zero.api.v2 intentionally omits config_revision.
+							response["result"] = map[string]any{"health": map[string]any{"core_instance_id": core, "engine_build_id": "0.1.0", "healthy": true}}
+						}
+						if q["principal_flows"] != nil {
+							response["result"] = map[string]any{"principal_flows": map[string]any{"core_instance_id": "core-v2", "session_registry_revision": 1, "principals": []any{map[string]any{"principal_key": "revoked-p", "active_flows": 1}}}}
+						}
+						if q["active_flows"] != nil {
+							flows := []any{}
+							if !closed {
+								flows = append(flows, map[string]any{"record": map[string]any{"flow_id": "flow-v2-1", "state": "active", "auth": map[string]any{"principal_key": "revoked-p"}}})
+							}
+							response["result"] = map[string]any{"active_flows": flows}
+						}
+					} else {
+						closed = true
+						response["result"] = map[string]any{}
+					}
+					if enc.Encode(response) != nil {
+						return
+					}
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			result, err := DrainRevokedFlows(ctx, client, func(context.Context) error { return nil }, func(_ context.Context, _ string, close func() error) (bool, error) {
+				return true, close()
+			})
+			<-done
+			if mode == "closed" {
+				if err != nil || result.ConfirmedClosed != 1 || result.CloseCommands != 1 {
+					t.Fatalf("v2 flow control failed: result=%+v err=%v", result, err)
+				}
+			} else if err == nil {
+				t.Fatalf("expected error for %s, got result=%+v", mode, result)
+			}
+		})
+	}
+}

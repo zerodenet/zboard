@@ -126,4 +126,28 @@ func TestZeroPullControlPlaneFullLifecycleAndZeroSSHDiagnostics(t *testing.T) {
 	if err != nil || !f.h.isNodePullControlActive(node, time.Now().UTC()) {
 		t.Fatalf("expected node pull control active: node=%+v err=%v", node, err)
 	}
+
+	// 7. Verify zero.event.v2 webhook envelope without config_revision is accepted.
+	v2Body, _ := json.Marshal(map[string]any{
+		"schema_id":           "zero.event.v2",
+		"event_id":            "evt-v2-stats-1",
+		"event_type":          "stats.sampled",
+		"occurred_at_unix_ms": time.Now().UTC().UnixMilli(),
+		"source_id":           fmt.Sprintf("node-%d", endpoint.NodeID),
+		"core_instance_id":    "core-v2-1",
+		"sequence":            1,
+		"payload": map[string]any{
+			"active_sessions": 2,
+			"bytes_up":        512,
+			"bytes_down":      1024,
+		},
+	})
+	v2Req := httptest.NewRequest(http.MethodPost, "/api/zero/events", bytes.NewReader(v2Body))
+	v2Req.Header.Set("Authorization", "Bearer "+apiKey)
+	v2Req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	f.h.ZeroEventHandler(w, v2Req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("zero.event.v2 envelope rejected: %d %s", w.Code, w.Body.String())
+	}
 }

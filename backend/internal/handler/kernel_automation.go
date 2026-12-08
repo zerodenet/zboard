@@ -998,11 +998,11 @@ if [ -z "$service_status" ]; then service_status=unknown; fi
 printf 'ZBOARD_SERVICE=%s\n' "$service_status"
 if [ "$service_status" = "active" ] && status_json="$("$zero_path" status --json --socket /run/zerodenet/control.sock 2>/dev/null)"; then
   printf 'ZBOARD_CONTROL=healthy\n'
-  core=$(printf '%s\n' "$status_json" | sed -n 's/^    "core_instance_id": "\([A-Za-z0-9_-]*\)",\{0,1\}$/\1/p')
-  revision=$(printf '%s\n' "$status_json" | sed -n 's/^    "config_revision": \([0-9]*\),\{0,1\}$/\1/p')
-  if [ -n "$core" ] && [ -n "$revision" ] && [ -f /var/lib/zerodenet/zboard-config.receipt ]; then
+  core=$(printf '%s\n' "$status_json" | sed -n 's/.*"core_instance_id":[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -n 1)
+  revision=$(printf '%s\n' "$status_json" | sed -n 's/.*"config_revision":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [ -n "$core" ] && [ -f /var/lib/zerodenet/zboard-config.receipt ]; then
     read -r desired applied instance recorded_revision < /var/lib/zerodenet/zboard-config.receipt || true
-    if [ "${applied:-}" = "$file_sha" ] && [ "${instance:-}" = "$core" ] && [ "${recorded_revision:-}" = "$revision" ]; then file_sha=$desired; fi
+    if [ "${applied:-}" = "$file_sha" ] && [ "${instance:-}" = "$core" ] && { [ -z "$revision" ] || [ "${recorded_revision:-}" = "$revision" ]; }; then file_sha=$desired; fi
   fi
 else printf 'ZBOARD_CONTROL=unavailable\n'; fi
 printf 'ZBOARD_CONFIG_SHA=%s\n' "$file_sha"

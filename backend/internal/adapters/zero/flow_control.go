@@ -26,10 +26,14 @@ type nativeFlowControl struct {
 	conn     io.ReadWriteCloser
 	scan     *bufio.Scanner
 	sequence uint64
+	apiID    string
+	version  string
 }
 
 type nativeControlHealth struct {
-	Core     string `json:"core_instance_id"`
+	Core    string `json:"core_instance_id"`
+	BuildID string `json:"engine_build_id"`
+	// Revision is populated on zero.api.v1 and intentionally omitted on zero.api.v2.
 	Revision uint64 `json:"config_revision"`
 }
 
@@ -193,7 +197,10 @@ func (c *nativeFlowControl) health() (nativeControlHealth, error) {
 	if err := c.query("health", struct{}{}, &h); err != nil {
 		return h, err
 	}
-	if h.Core == "" || h.Revision == 0 {
+	if h.Core == "" {
+		return h, ErrFlowControlEvidence
+	}
+	if c.apiID == "zero.api.v1" && h.Revision == 0 {
 		return h, ErrFlowControlEvidence
 	}
 	return h, nil
@@ -203,7 +210,10 @@ func (c *nativeFlowControl) sameHealth(expected nativeControlHealth) error {
 	if err != nil {
 		return err
 	}
-	if h != expected {
+	if h.Core != expected.Core {
+		return ErrFlowControlEvidence
+	}
+	if c.apiID == "zero.api.v1" && h.Revision != expected.Revision {
 		return ErrFlowControlEvidence
 	}
 	return nil
@@ -243,19 +253,28 @@ func (c *nativeFlowControl) call(request map[string]any, result any) error {
 		return ErrFlowControlPending
 	}
 	var response struct {
-		API    string          `json:"api_id"`
-		ID     uint64          `json:"id"`
-		OK     bool            `json:"ok"`
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
+		API     string          `json:"api_id"`
+		Version string          `json:"version"`
+		ID      uint64          `json:"id"`
+		OK      bool            `json:"ok"`
+		Result  json.RawMessage `json:"result"`
+		Error   *struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(c.scan.Bytes(), &response); err != nil {
 		return ErrFlowControlEvidence
 	}
-	if response.API != "zero.api.v1" || response.ID != c.sequence {
+	if (response.API != "zero.api.v1" && response.API != "zero.api.v2") || response.ID != c.sequence {
 		return ErrFlowControlEvidence
+	}
+	if c.apiID == "" {
+		c.apiID = response.API
+	} else if c.apiID != response.API {
+		return ErrFlowControlEvidence
+	}
+	if response.Version != "" {
+		c.version = response.Version
 	}
 	if !response.OK {
 		if response.Error != nil && (response.Error.Code == "unsupported" || response.Error.Code == "permission_denied" || response.Error.Code == "unknown_method") {

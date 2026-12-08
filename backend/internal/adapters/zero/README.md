@@ -20,7 +20,7 @@ a version does not replace inspection of the actual binary and validation of
 the candidate configuration.
 
 The renderer selects a named wire contract, not a product-version range.
-The native desired configuration uses `zero.event.v1`; an unsupported candidate
+The native desired configuration supports `zero.event.v1` and `zero.event.v2`; an unsupported candidate
 stays unapplied rather than being rewritten into a weaker configuration.
 Known capability mismatches finish as `deferred` publication/operation records.
 The node's applied digest, health and readiness are preserved. Durable publication
@@ -99,7 +99,7 @@ and failure without address-family/interface fallback. Supply a checksum-verifie
 release binary. An absent binary or unavailable host IPv6 is an explicit skip;
 unit tests alone are not production or cross-platform connection evidence.
 
-Native connection control additionally consumes the existing `zero.api.v1`
+Native connection control additionally consumes the `zero.api.v1` and `zero.api.v2`
 principal registry, principal-filtered active flows and `flows.close`. The
 adapter owns framing, process/configuration identity checks and bounded closure
 verification. Its authorization callback comes from the application boundary;

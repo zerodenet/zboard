@@ -191,7 +191,7 @@ func nodeDiagnosticRuntimeAvailable(value string) bool {
 	// `zero status --socket` may serialize RuntimeSnapshot directly depending on
 	// the Core CLI/control-plane generation. Runtime fields are sufficient to
 	// prove the Zero control query succeeded; none of them are returned to UI.
-	for _, field := range []string{"core_instance_id", "config_revision", "stats", "active_sessions"} {
+	for _, field := range []string{"core_instance_id", "engine_build_id", "version", "config_revision", "stats", "active_sessions"} {
 		if _, ok := object[field]; ok {
 			return true
 		}

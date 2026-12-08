@@ -6112,10 +6112,10 @@ paths:
       tags: [traffic]
       summary: Receive authenticated Zero Connector events
       description: |
-        Accepts `zero.event.v1` envelopes emitted by Zero's webhook event sink. The node is identified by
-        `source_id` (`node-{id}`) and authenticated with its Connector bearer credential. Lifecycle events
-        refresh the node's Connector activity; `flow.updated` events apply only the new cumulative byte
-        delta and `flow.completed` settles the final delta.
+        Accepts `zero.event.v1` and `zero.event.v2` envelopes emitted by Zero's webhook event sink (`config_revision`
+        is omitted on `zero.event.v2`). The node is identified by `source_id` (`node-{id}`) and authenticated with its
+        Connector bearer credential. Lifecycle events refresh the node's Connector activity; `flow.updated` events
+        apply only the new cumulative byte delta and `flow.completed` settles the final delta.
         Attribution is resolved from the credential principal on the server; request-supplied user IDs are ignored.
       security:
         - NodeConnectorBearer: []
@@ -10366,11 +10366,12 @@ components:
       type: object
       required: [schema_id, event_id, event_type, source_id, payload]
       properties:
-        schema_id: { type: string, enum: [zero.event.v1] }
+        schema_id: { type: string, enum: [zero.event.v1, zero.event.v2] }
         event_id: { type: string, minLength: 1, maxLength: 191 }
-        event_type: { type: string, enum: [engine.started, engine.stopped, engine.warning, config.changed, stats.sampled, flow.updated, flow.completed] }
+        event_type: { type: string, enum: [engine.started, engine.stopped, engine.warning, config.changed, stats.sampled, stats.device_load_sampled, flow.started, flow.updated, flow.completed] }
         occurred_at_unix_ms: { type: integer, format: int64 }
         source_id: { type: string, pattern: '^node-[1-9][0-9]*$' }
+        core_instance_id: { type: string }
         principal_key: { type: string }
         sequence: { type: integer, format: int64, minimum: 0 }
         payload:

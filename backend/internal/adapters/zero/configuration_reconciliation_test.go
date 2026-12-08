@@ -151,3 +151,57 @@ func TestUnconfirmedApplyIsTypedAndRetainsCancellation(t *testing.T) {
 		t.Fatal("post-apply probe failure was treated as unapplied")
 	}
 }
+
+func TestConfigurationReconciliationAndPublishSupportZeroV2WithoutConfigRevision(t *testing.T) {
+	sha := strings.Repeat("d", 64)
+	for _, tc := range []struct {
+		name, pending, receipt, core string
+		applied, safe                bool
+	}{
+		{name: "v2 lost ack after commit", receipt: sha + " " + sha + " core-v2 1\n", core: "core-v2", applied: true},
+		{name: "v2 in-progress apply blocked", pending: "core-v2 1 " + sha + " applying\n", receipt: sha + " " + sha + " core-v2 1\n", core: "core-v2"},
+		{name: "v2 late acknowledged monotonic receipt", pending: "core-v2 1 " + sha + " applying\n", receipt: sha + " " + sha + " core-v2 2\n", core: "core-v2", applied: true},
+		{name: "v2 old core terminated", pending: "old-v2 1 " + sha + " applying\n", core: "new-v2", safe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			state := filepath.Join(root, "state")
+			etc := filepath.Join(root, "etc")
+			for _, dir := range []string{bin, state, etc} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Zero v2 status --json omits config_revision entirely.
+			files := map[string]string{
+				filepath.Join(bin, "flock"):        "#!/bin/sh\nexit 0\n",
+				filepath.Join(bin, "timeout"):      "#!/bin/sh\nshift\nexec \"$@\"\n",
+				filepath.Join(bin, "sha256sum"):    "#!/bin/sh\necho '" + sha + " file'\n",
+				filepath.Join(bin, "zero"):         "#!/bin/sh\n[ \"$1\" = status ] || { echo UNEXPECTED_MUTATION; exit 9; }\nprintf '{\\n  \"runtime\": {\\n    \"core_instance_id\": \"" + tc.core + "\"\\n  }\\n}\\n'\n",
+				filepath.Join(etc, "current.json"): "{}",
+			}
+			if tc.pending != "" {
+				files[filepath.Join(state, "zboard-config.pending")] = tc.pending
+			}
+			if tc.receipt != "" {
+				files[filepath.Join(state, "zboard-config.receipt")] = tc.receipt
+			}
+			for path, data := range files {
+				if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replace := strings.NewReplacer("/usr/local/bin/zero", filepath.Join(bin, "zero"), "/etc/zerodenet", etc, "/var/lib/zerodenet", state)
+			script := replace.Replace(buildConfigurationReconciliationScript(sha))
+			cmd := exec.Command("bash")
+			cmd.Stdin = strings.NewReader(script)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			output := string(out)
+			if (err == nil) != (tc.applied || tc.safe) || strings.Contains(output, "ZBOARD_CONFIG_APPLIED="+sha) != tc.applied || strings.Contains(output, "ZBOARD_CONFIG_RETRY_SAFE=1") != tc.safe {
+				t.Fatalf("v2 reconcile err=%v output=%s", err, output)
+			}
+		})
+	}
+}
