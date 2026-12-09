@@ -92,14 +92,3 @@ func ParseNativeBuildInfo(output string, config []byte) (NativeBuildInfo, error)
 	}
 	return info, nil
 }
-
-// SupportsNativeControlPull reports whether a Zero binary explicitly declares
-// native outbound control-plane pull support in its build-info feature set.
-// Current Zero releases only implement one-way event sinks and passive control
-// listeners, so this returns false until the kernel advertises native pull.
-func SupportsNativeControlPull(info NativeBuildInfo) bool {
-	if !info.FeaturesDeclared {
-		return false
-	}
-	return info.Features["control-pull"] || info.Features["control_pull"] || info.Features["control-upstream"]
-}
