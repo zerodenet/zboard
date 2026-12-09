@@ -174,13 +174,13 @@ func importObservationFloors(db *gorm.DB) error {
 				return err
 			}
 			state := model.NodeObservationState{NodeID: row.NodeID, AssetTag: "", FloorReference: id, CurrentSource: "unattributed_floor", UpdatedAt: time.Now().UTC()}
-			r := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
+			r := tx.Omit("latest_inline", "stats_inline").Clauses(clause.OnConflict{DoNothing: true}).Create(&state)
 			if r.Error != nil {
 				return r.Error
 			}
 			if r.RowsAffected == 0 {
 				var existing model.NodeObservationState
-				if err := tx.Where("node_id = ? AND asset_tag = ?", row.NodeID, "").First(&existing).Error; err != nil {
+				if err := tx.Select("floor_reference").Where("node_id = ? AND asset_tag = ?", row.NodeID, "").First(&existing).Error; err != nil {
 					return err
 				}
 				if existing.FloorReference != id {

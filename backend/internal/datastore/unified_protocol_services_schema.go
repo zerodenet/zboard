@@ -123,9 +123,14 @@ func reconcileUnifiedProtocolServicesSchema(db *gorm.DB) error {
 				UpdatedAt         time.Time
 			}
 			var entries []legacyEntry
-			selectCols := "id, node_id, endpoint_id, name, address, listen_address, port, public_port, network, deployment_mode, delivery_sort_order, proxy_pool_id, path_config, enabled, delivery_required, revision, created_at, updated_at"
-			if tx.Migrator().HasColumn("network_entries", "proxy_pool_selector") {
-				selectCols += ", proxy_pool_selector"
+			selectCols := "id, node_id, endpoint_id, name, address, port, public_port, network, enabled, created_at, updated_at"
+			for _, optionalCol := range []string{
+				"listen_address", "deployment_mode", "delivery_sort_order",
+				"proxy_pool_id", "path_config", "delivery_required", "revision", "proxy_pool_selector",
+			} {
+				if tx.Migrator().HasColumn("network_entries", optionalCol) {
+					selectCols += ", " + optionalCol
+				}
 			}
 			if err := tx.Table("network_entries").Select(selectCols).Order("id ASC").Scan(&entries).Error; err != nil {
 				return err
