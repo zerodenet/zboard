@@ -4,35 +4,30 @@
       <template #actions>
         <PageRefreshButton label="刷新协议服务" :loading="loading" @click="refresh()" />
         <UiButton variant="ghost" type="button" data-testid="protocol-delivery-order" :aria-pressed="orderingOpen" @click="orderingOpen ? closeOrdering() : openOrdering()"><UiIcon name="sort" />{{ orderingOpen ? '退出排序' : '调整展示顺序' }}</UiButton>
-        <UiButton type="button" data-testid="protocol-create" @click="serviceTypeOpen = true"><UiIcon name="plus" />创建协议服务</UiButton>
+        <UiButton type="button" data-testid="protocol-create" @click="openCreate()"><UiIcon name="plus" />创建协议服务</UiButton>
       </template>
     </PageHeader>
     <NodeSetupGuide />
 
-    <UiTabs v-if="!orderingOpen" v-model="serviceKind" :items="[{value:'all',label:'全部节点协议'},{value:'listener',label:'直接协议'},{value:'forward',label:'前置转发'}]" label="服务接入方式" />
     <section v-if="orderingOpen" class="protocol-order-toolbar" aria-label="订阅展示顺序">
-      <div><strong>直接拖动下方整行排序</strong><span>直连服务与前置入口统一排序；已切换到完整列表视图。按住任意行拖动，或聚焦行后按上下方向键。保存后无需发布节点。</span></div>
+      <div><strong>直接拖动下方整行排序</strong><span>全部协议服务统一排序；已切换到完整列表视图。按住任意行拖动，或聚焦行后按上下方向键。保存后无需发布节点。</span></div>
       <div class="protocol-order-toolbar-actions"><UiButton variant="ghost" size="sm" type="button" :disabled="orderingLoading" @click="orderingDialogOpen = true">查看完整顺序</UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="orderingSaving" @click="closeOrdering">取消</UiButton><UiButton size="sm" type="button" :loading="orderingSaving" :disabled="orderingLoading || !orderingDirty" @click="saveOrdering">保存展示顺序</UiButton></div>
       <PageAlert v-if="orderingError" tone="danger" title="无法更新订阅展示顺序">{{ orderingError }}<template #actions><UiButton variant="secondary" size="sm" type="button" :disabled="orderingSaving" @click="reloadOrdering">重新加载完整顺序</UiButton></template></PageAlert>
     </section>
-    <ModalDialog :open="orderingDialogOpen" :dirty="orderingDirty" title="订阅展示顺序" description="直连服务与前置入口统一排序，不受当前分页、筛选或节点分组视图影响。" size="lg" :busy="orderingSaving" return-focus-selector="[data-testid='protocol-delivery-order']" @close="orderingDialogOpen = false">
+    <ModalDialog :open="orderingDialogOpen" :dirty="orderingDirty" title="订阅展示顺序" description="全部协议服务统一排序，不受当前分页、筛选或节点分组视图影响。" size="lg" :busy="orderingSaving" return-focus-selector="[data-testid='protocol-delivery-order']" @close="orderingDialogOpen = false">
       <section class="protocol-order-editor" aria-label="订阅展示顺序编辑器">
-        <PageAlert tone="info" title="完整交付范围">当前共 {{ orderingItems.length }} 个直连服务与前置入口，可交错排列。用户只会看到其已授权且可用的服务。</PageAlert>
+        <PageAlert tone="info" title="完整交付范围">当前共 {{ orderingItems.length }} 个协议服务，可自由排列。用户只会看到其已授权且可用的服务。</PageAlert>
         <div v-if="orderingLoading" class="protocol-order-loading">正在加载完整服务列表…</div>
         <ol v-else class="protocol-order-list">
           <li v-for="(item, index) in orderingItems" :key="item.key" class="protocol-order-item">
             <span class="protocol-order-position" aria-hidden="true">{{ index + 1 }}</span>
-            <div class="protocol-order-content"><strong>{{ item.name }}</strong><span>{{ item.service_kind === 'forward' ? '前置入口' : '直连服务' }} #{{ item.id }} · {{ protocolLabel(item.protocol) }} · {{ item.node_id ? `节点 #${item.node_id}` : '外部转发' }}</span></div>
+            <div class="protocol-order-content"><strong>{{ item.name }}</strong><span>{{ item.service_kind === 'forward' ? '端口转发' : '协议监听' }} #{{ item.id }} · {{ protocolLabel(item.protocol) }} · {{ item.node_id ? `节点 #${item.node_id}` : '外部转发' }}</span></div>
             <StatusBadge :tone="item.is_active ? 'success' : 'neutral'">{{ item.is_active ? '已启用' : '已停用' }}</StatusBadge>
             <div class="protocol-order-actions"><UiButton variant="ghost" size="sm" type="button" :disabled="index === 0 || orderingSaving" :aria-label="`上移 ${item.name}`" @click="moveOrderingItem(index, -1)"><UiIcon name="arrow-up" /></UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="index === orderingItems.length - 1 || orderingSaving" :aria-label="`下移 ${item.name}`" @click="moveOrderingItem(index, 1)"><UiIcon name="arrow-down" /></UiButton></div>
           </li>
         </ol>
       </section>
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="orderingSaving" @click="requestClose">返回列表</UiButton><UiButton type="button" :loading="orderingSaving" :disabled="orderingLoading || !orderingDirty" @click="saveOrdering">保存展示顺序</UiButton></template>
-    </ModalDialog>
-    <NetworkEntries ref="forwardServices" embedded editor-only @saved="refresh()" />
-    <ModalDialog :open="serviceTypeOpen" title="创建协议服务" @close="serviceTypeOpen=false">
-      <div class="stack"><UiButton variant="secondary" @click="createService('listener')">实际协议监听</UiButton><p class="protocol-form-note">在 VPS 上运行协议服务。</p><UiButton variant="secondary" @click="createService('forward')">前置端口转发</UiButton><p class="protocol-form-note">将入口流量转发到现有协议服务。</p></div>
     </ModalDialog>
     <div class="protocol-listener-content">
     <PageAlert v-if="protocolDraftRecovery.message.value" tone="info" title="登录后草稿恢复">{{ protocolDraftRecovery.message.value }}</PageAlert>
@@ -44,8 +39,9 @@
     </PageAlert>
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing" :density="density" show-density @update:density="setDensity">
       <template #filters>
-        <WorkbenchFilterBar v-if="!orderingOpen" :active="Boolean(filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment)" @clear="resetFilters">
+        <WorkbenchFilterBar v-if="!orderingOpen" :active="Boolean(filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all')" @clear="resetFilters">
           <WorkbenchFilterInput v-model="filters.q" label="搜索" placeholder="服务名称或对外地址" @apply="applyFilters" />
+          <WorkbenchFilterSelect v-model="serviceKind" label="接入方式" :options="serviceKindFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.protocol" label="协议类型" :options="protocolFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.node" kind="node" label="服务器" placeholder="搜索服务器" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.group" kind="group" label="节点组" placeholder="搜索节点组" @apply="applyFilters" />
@@ -56,7 +52,7 @@
       <template #actions><UiButton v-if="!orderingOpen" :variant="groupedByNode ? 'secondary' : 'ghost'" size="sm" type="button" @click="setGroupedView(!groupedByNode)"><UiIcon name="nodes" />{{ groupedByNode ? '节点分组' : '按节点分组' }}</UiButton><UiButton as-child variant="ghost" size="sm" v-if="!orderingOpen"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看发布任务</RouterLink></UiButton></template>
       <template #selection>
         <div v-if="!orderingOpen && (selectedEndpointIDs.length || selectionAllMatching)" class="bulk-action-bar">
-          <div><strong>已选择 {{ selectedEndpointCount }} 个直接协议</strong><span v-if="selectionAllMatching">范围：当前全部筛选结果</span><span v-else>范围：已勾选行</span><UiButton v-if="canSelectAllMatching" variant="ghost" size="sm" type="button" @click="selectAllMatching">选择全部 {{ total }} 条筛选结果</UiButton></div>
+          <div><strong>已选择 {{ selectedEndpointCount }} 个协议服务</strong><span v-if="selectionAllMatching">范围：当前全部筛选结果</span><span v-else>范围：已勾选行</span><UiButton v-if="canSelectAllMatching" variant="ghost" size="sm" type="button" @click="selectAllMatching">选择全部 {{ total }} 条筛选结果</UiButton></div>
           <div><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'deploy'" @click="runProtocolBatch('deploy')"><UiIcon name="play" />批量发布</UiButton><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'enable'" @click="runProtocolBatch('enable')"><UiIcon name="check" />批量启用</UiButton><UiButton variant="danger" size="sm" type="button" :loading="bulkBusy === 'disable'" @click="runProtocolBatch('disable')">批量停用</UiButton><UiButton variant="ghost" size="sm" type="button" @click="clearSelection">清除</UiButton></div>
         </div>
       </template>
@@ -76,8 +72,8 @@
             <tr v-if="groupedByNode && isFirstNodeGroup(index)" class="protocol-group-row"><td :colspan="visibleProtocolColumnCount"><div class="protocol-group-content"><UiIcon name="nodes" /><strong v-overflow-title="endpoint.node_name || `VPS #${endpoint.node_id}`">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</strong><span>节点 #{{ endpoint.node_id }}</span></div></td></tr>
             <tr :data-order-key="orderingOpen ? endpointOrderKey(endpoint) : undefined" :draggable="orderingOpen && !orderingLoading && !orderingSaving" :tabindex="orderingOpen ? 0 : undefined" :aria-label="orderingOpen ? `拖动整行排序 ${endpoint.name}，或按上下方向键` : undefined" :class="{ 'batch-selected': !orderingOpen && endpoint.service_kind !== 'forward' && isEndpointSelected(endpoint.id), 'protocol-order-row': orderingOpen, 'protocol-order-drop-target': orderingDropKey === endpointOrderKey(endpoint) }" @dragstart="orderingOpen && startOrderingDrag($event, endpoint)" @dragend="stopOrderingDrag" @dragover="orderingOpen && allowOrderingDrop($event, endpoint)" @dragleave="orderingDropKey === endpointOrderKey(endpoint) && (orderingDropKey = '')" @drop="orderingOpen && dropOrderingOn($event, endpoint)" @keydown="handleOrderingRowKeydown($event, endpoint)">
               <td class="selection-column"><span v-if="orderingOpen" class="protocol-order-row-number">{{ orderingPosition(endpoint) }}</span><UiCheckbox v-else :model-value="endpoint.service_kind !== 'forward' && isEndpointSelected(endpoint.id)" :disabled="selectionAllMatching || endpoint.service_kind === 'forward'" :aria-label="`选择协议服务 ${endpoint.name}`" @update:model-value="toggleEndpointSelection(endpoint.id, $event)" /></td>
-              <td class="table-primary-column"><div class="cell-title"><EntityDetailButton :title="endpoint.name" :data-protocol-detail-trigger="endpoint.id" @click="endpoint.forward ? forwardServices?.edit(endpoint.forward) : openDetail(endpoint)">{{ endpoint.name }}</EntityDetailButton><span>{{ endpoint.service_kind === 'forward' ? '入口' : '协议' }} #{{ endpoint.id }}<template v-if="endpoint.service_kind === 'forward'"> → 协议 #{{ endpoint.parent_protocol_id }}</template> · {{ protocolLabel(endpoint.protocol) }}</span></div></td>
-              <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部转发 · 父服务器' : 'Zero 托管转发') : 'Zero 协议监听' }} · {{ endpoint.node_online ? '服务器在线' : endpoint.node_last_seen_at ? '服务器离线' : '未收到心跳' }}</span></div></td>
+              <td class="table-primary-column"><div class="cell-title"><EntityDetailButton :title="endpoint.name" :data-protocol-detail-trigger="endpoint.id" @click="openDetail(endpoint)">{{ endpoint.name }}</EntityDetailButton><span>{{ protocolLabel(endpoint.protocol) }} · #{{ endpoint.id }}<template v-if="endpoint.service_kind === 'forward'"> · 转发至 #{{ endpoint.parent_protocol_id }}</template></span></div></td>
+              <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部转发' : 'Zero 转发') : 'Zero 监听' }} · {{ endpoint.node_online ? '服务器在线' : endpoint.node_last_seen_at ? '服务器离线' : '未收到心跳' }}</span></div></td>
               <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部维护转发' : `内部端口 ${endpoint.port}` }}</span></div></td>
               <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small></div></div></td>
               <td>
@@ -97,12 +93,12 @@
               <td data-column-priority="3"><TableText :value="endpoint.forward ? endpoint.forward.node_group_names?.join('、') || '未分配' : endpoint.node_group_memberships?.map(group=>group.name).join('、') || '未分配'" /></td>
               <td class="numeric-column" data-column-priority="3"><span v-if="endpoint.service_kind === 'forward'" class="protocol-multiplier-readonly">{{ formatMultiplierNumber(endpoint.multiplier_milli) }}</span><ProtocolMultiplierCell v-else :endpoint-id="endpoint.id" :multiplier-milli="endpoint.multiplier_milli" :name="endpoint.name" :disabled="orderingOpen" @saved="savedProtocolMultiplier" /></td>
               <td data-column-priority="3"><TimeBadge :value="endpoint.usage?.last_used_at" /></td>
-              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`"><UiButton size="sm" variant="ghost" @click="forwardServices?.edit(endpoint.forward)">编辑</UiButton><UiButton size="sm" variant="danger" @click="forwardServices?.remove(endpoint.forward)">删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
+              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton size="sm" variant="ghost" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton size="sm" variant="danger" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
             </tr>
             </template>
           </tbody>
       </DataTable>
-      <EmptyState v-else-if="!initialLoading && !loading" icon="activity" :title="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment ? '没有匹配服务' : '还没有协议服务'" :description="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment ? '调整或清除筛选条件后重试。' : '选择一台 VPS，填写连接参数后即可创建。'"><template #actions><UiButton v-if="!filters.q && !filters.protocol && !filters.active && !filters.node && !filters.group && !filters.deployment"  type="button" @click="serviceTypeOpen = true"><UiIcon name="plus" />创建协议服务</UiButton></template></EmptyState>
+      <EmptyState v-else-if="!initialLoading && !loading" icon="activity" :title="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all' ? '没有匹配服务' : '还没有协议服务'" :description="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all' ? '调整或清除筛选条件后重试。' : '选择一台 VPS，填写连接参数后即可创建。'"><template #actions><UiButton v-if="!filters.q && !filters.protocol && !filters.active && !filters.node && !filters.group && !filters.deployment && serviceKind === 'all'" type="button" @click="openCreate()"><UiIcon name="plus" />创建协议服务</UiButton></template></EmptyState>
       <template #footer><TablePager variant="stripe" :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
@@ -113,20 +109,36 @@
 
     <DetailDrawer :open="Boolean(selectedEndpointDetail)" :title="selectedEndpointDetail?.name || '协议服务详情'" :description="selectedEndpointSummary ? `${selectedEndpointSummary.node_name || `VPS #${selectedEndpointSummary.node_id}`} · ${selectedEndpointSummary.address}:${selectedEndpointSummary.public_port || selectedEndpointSummary.port}` : ''" :return-focus-selector="selectedEndpointDetail ? `[data-row-action-trigger='protocol-${selectedEndpointDetail.id}']` : ''" @close="closeDetail">
       <main v-if="selectedEndpointDetail" class="stack protocol-detail">
-        <PageAlert v-if="!selectedEndpointDetail.kernel_supported" tone="warning" title="当前内核无法使用此协议">
+        <PageAlert v-if="!selectedEndpointDetail.forward && !selectedEndpointDetail.kernel_supported" tone="warning" title="当前内核无法使用此协议">
           {{ selectedEndpointDetail.kernel_unsupported_reason }} 该记录仅保留供查看；如仍处于启用状态，请编辑并将其停用。
         </PageAlert>
         <section class="detail-status-strip" aria-label="协议服务状态">
           <StatusBadge :tone="selectedEndpointDetail.is_active ? 'success' : 'neutral'" :icon="selectedEndpointDetail.is_active ? 'check' : 'minus'">{{ selectedEndpointDetail.is_active ? '已启用' : '已停用' }}</StatusBadge>
-          <StatusBadge tone="info" icon="activity">{{ protocolLabel(selectedEndpointDetail.protocol) }}</StatusBadge>
+          <StatusBadge tone="info" icon="activity">{{ selectedEndpointDetail.forward ? `端口转发 · ${protocolLabel(selectedEndpointDetail.protocol)}` : protocolLabel(selectedEndpointDetail.protocol) }}</StatusBadge>
+          <StatusBadge v-if="selectedEndpointDetail.forward" tone="neutral">{{ selectedEndpointDetail.forward.deployment_mode === 'external' ? '外部转发' : 'Zero 转发' }}</StatusBadge>
         </section>
         <div v-if="selectedEndpointSummary" class="protocol-mobile-detail-actions" aria-label="协议服务操作">
           <UiButton variant="secondary" size="sm" type="button" @click="editSelectedEndpoint"><UiIcon name="edit" />编辑服务</UiButton>
-          <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" @click="copySelectedEndpoint"><UiIcon name="copy" />复制配置</UiButton>
-          <UiButton as-child variant="ghost" size="sm" v-if="selectedEndpointSummary.latest_deployment?.has_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(selectedEndpointSummary.id) })"><UiIcon name="terminal" />发布记录</RouterLink></UiButton>
-          <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" :loading="deployingID === selectedEndpointSummary.id" @click="deploy(selectedEndpointSummary)"><UiIcon name="play" />发布配置</UiButton>
+          <template v-if="!selectedEndpointDetail.forward">
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" @click="copySelectedEndpoint"><UiIcon name="copy" />复制配置</UiButton>
+            <UiButton as-child variant="ghost" size="sm" v-if="selectedEndpointSummary.latest_deployment?.has_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(selectedEndpointSummary.id) })"><UiIcon name="terminal" />发布记录</RouterLink></UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" :loading="deployingID === selectedEndpointSummary.id" @click="deploy(selectedEndpointSummary)"><UiIcon name="play" />发布配置</UiButton>
+          </template>
+          <UiButton v-else variant="danger" size="sm" type="button" @click="removeEndpoint(selectedEndpointSummary)"><UiIcon name="trash" />删除服务</UiButton>
         </div>
-        <section class="panel detail-facts">
+        <section v-if="selectedEndpointDetail.forward" class="panel detail-facts">
+          <div><span>承载方式</span><strong>{{ selectedEndpointDetail.forward.deployment_mode === 'external' ? '外部转发（仅登记入口）' : (selectedEndpointSummary?.node_name || `VPS #${selectedEndpointDetail.node_id}`) }}</strong></div>
+          <div><span>目标落地服务</span><strong>{{ selectedEndpointDetail.forward.endpoint_name || `协议 #${selectedEndpointDetail.parent_protocol_id}` }}</strong></div>
+          <div><span>对外入口</span><strong class="mono">{{ selectedEndpointDetail.address }}:{{ selectedEndpointDetail.public_port || selectedEndpointDetail.port }}</strong></div>
+          <div><span>监听端口</span><strong>{{ selectedEndpointDetail.forward.deployment_mode === 'external' ? '外部维护' : `${selectedEndpointDetail.forward.listen_address || '0.0.0.0'}:${formatNumber(selectedEndpointDetail.port)}` }}</strong></div>
+          <div><span>传输方式</span><strong>{{ selectedEndpointDetail.forward.network === 'tcp' ? '仅 TCP' : 'TCP 与 UDP' }}</strong></div>
+          <div><span>转发出口</span><strong>{{ selectedEndpointDetail.forward.deployment_mode === 'external' ? '外部维护' : selectedEndpointDetail.forward.proxy_pool_id ? `共享代理池 #${selectedEndpointDetail.forward.proxy_pool_id}` : selectedEndpointDetail.forward.has_path ? '独立代理路径' : '直连落地' }}</strong></div>
+          <div><span>计费倍率</span><strong>{{ formatMultiplierNumber(selectedEndpointDetail.multiplier_milli) }}×（跟随落地服务）</strong></div>
+          <div><span>关联节点组</span><strong>{{ selectedEndpointDetail.forward.node_group_names?.join('、') || '未分配' }}</strong></div>
+          <div><span>今日流量</span><strong>{{ selectedEndpointDetail.forward.tunnel_observed ? formatBytes(selectedEndpointDetail.forward.tunnel_bytes_today) : formatBytes(selectedEndpointDetail.usage?.used_bytes_today) }}</strong></div>
+          <div><span>累计流量</span><strong>{{ selectedEndpointDetail.forward.tunnel_observed ? formatBytes(selectedEndpointDetail.forward.tunnel_bytes_total) : formatBytes(selectedEndpointDetail.usage?.used_bytes_total) }}</strong></div>
+        </section>
+        <section v-else class="panel detail-facts">
           <div><span>承载节点</span><RouterLink :to="adminContextLink('/admin/nodes', { node: String(selectedEndpointDetail.node_id) })">{{ selectedEndpointSummary?.node_name || `VPS #${selectedEndpointDetail.node_id}` }}</RouterLink></div>
           <div><span>对外入口</span><strong class="mono">{{ selectedEndpointDetail.address }}:{{ selectedEndpointDetail.public_port || selectedEndpointDetail.port }}</strong></div>
           <div><span>监听端口</span><strong>{{ formatNumber(selectedEndpointDetail.port) }}</strong></div>
@@ -141,7 +153,7 @@
           <div><span>最近使用</span><TimeBadge :value="selectedEndpointDetail.usage?.last_used_at" /></div>
           <div><span>最后更新</span><TimeBadge :value="selectedEndpointDetail.updated_at" /></div>
         </section>
-        <section class="panel deployment-history">
+        <section v-if="!selectedEndpointDetail.forward" class="panel deployment-history">
           <header class="panel-header"><div><h2>流量统计周期</h2><p>{{ selectedEndpointDetail.usage?.traffic_projection_pending ? '流量统计正在更新，已结算流量不受影响；更新完成后可重置统计。' : '重置只重新计算累计流量。' }}</p></div><UiButton variant="secondary" size="sm" type="button" :disabled="selectedEndpointDetail.usage?.traffic_projection_pending" @click="openUsageReset(selectedEndpointDetail)">重置统计</UiButton></header>
           <PageAlert v-if="usageResetsError" tone="danger" title="统计周期加载失败">{{ usageResetsError }}</PageAlert>
           <DataTable v-if="usageResets.length" caption="协议服务流量统计周期" :row-count="usageResets.length" :min-width="580">
@@ -150,7 +162,7 @@
           </DataTable>
           <p v-else-if="!usageResetsLoading && !usageResetsError" class="text-muted">暂无重置记录。</p>
         </section>
-        <section class="panel deployment-history">
+        <section v-if="!selectedEndpointDetail.forward" class="panel deployment-history">
           <header class="panel-header"><div><h2>发布任务记录</h2><p>仅供排查发布任务；记录可能被清理，不代表协议当前状态。</p></div><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看任务队列</RouterLink></UiButton></header>
           <PageAlert v-if="deploymentError" tone="danger" title="发布历史加载失败">{{ deploymentError }}</PageAlert>
           <DataTable v-if="deployments.length" caption="协议服务发布历史" :row-count="deploymentTotal" :min-width="760">
@@ -201,16 +213,27 @@
           <section class="protocol-form-section" aria-labelledby="protocol-service-heading">
             <h3 id="protocol-service-heading">服务信息</h3>
             <div class="form-grid">
-              <FormField v-slot="{ controlAttrs }" label="承载 VPS" name="protocol-node" :hint="form.id ? '协议配置可切换承载 VPS。' : ''" :error="editorErrors.fields.node_id" required full>
+              <FormField v-if="!isForwardForm || form.deployment_mode === 'managed'" v-slot="{ controlAttrs }" :label="isForwardForm ? '入口承载 VPS' : '承载 VPS'" name="protocol-node" :hint="form.id && !isForwardForm ? '协议配置可切换承载 VPS。' : ''" :error="editorErrors.fields.node_id" required full>
                 <NodeLookup v-model="form.node_id" v-bind="controlAttrs" @select="handleNodeSelect" />
               </FormField>
-              <PageAlert v-if="selectedNode?.is_enabled === false" class="field-full" tone="warning" title="所选 VPS 已停用" />
-              <FormField v-slot="{ controlAttrs }" label="协议类型" name="protocol-type" :hint="form.id ? '创建新服务可使用其他协议。' : ''" :error="editorErrors.fields.protocol" required>
+              <PageAlert v-if="(!isForwardForm || form.deployment_mode === 'managed') && selectedNode?.is_enabled === false" class="field-full" tone="warning" title="所选 VPS 已停用" />
+              <FormField v-slot="{ controlAttrs }" label="协议类型" name="protocol-type" :hint="form.id ? '创建新服务可使用其他协议。' : '选择代理监听协议，或选择端口转发将入口流量转至现有落地服务。'" :error="editorErrors.fields.protocol" required>
                 <UiSelect v-model="form.protocol" v-bind="controlAttrs" :options="protocolOptions" :disabled="Boolean(form.id)" @change="handleProtocolChange" />
               </FormField>
               <FormField v-slot="{ controlAttrs }" label="服务名称" name="protocol-name" :error="editorErrors.fields.name" required>
-                <UiInput v-model.trim="form.name" v-bind="controlAttrs" placeholder="例如香港 VLESS 01" />
+                <UiInput v-model.trim="form.name" v-bind="controlAttrs" :placeholder="isForwardForm ? '例如广港专线入口 01' : '例如香港 VLESS 01'" />
               </FormField>
+              <template v-if="isForwardForm">
+                <FormField v-slot="{ controlAttrs }" label="转发部署方式" name="protocol-deployment-mode" full>
+                  <UiSelect v-model="form.deployment_mode" v-bind="controlAttrs" :options="[{ label: '面板托管（Zero 端口转发）', value: 'managed' }, { label: '外部转发（仅登记外部入口）', value: 'external' }]" />
+                </FormField>
+                <FormField v-slot="{ controlAttrs }" label="目标落地 VPS" name="protocol-landing-node" required>
+                  <NodeLookup v-model="form.landing_node_id" v-bind="controlAttrs" />
+                </FormField>
+                <FormField v-slot="{ controlAttrs }" label="目标落地协议" name="protocol-parent-endpoint" :error="forwardLandingError || editorErrors.fields.endpoint_id || editorErrors.fields.parent_protocol_id" required>
+                  <UiSelect v-model="form.parent_protocol_id" v-bind="controlAttrs" :options="forwardLandingOptions" :disabled="!form.landing_node_id || forwardLandingLoading" :placeholder="forwardLandingLoading ? '正在加载落地协议…' : '选择落地协议'" />
+                </FormField>
+              </template>
             </div>
           </section>
           <section class="protocol-form-section" aria-labelledby="protocol-public-heading">
@@ -219,7 +242,7 @@
               <FormField v-slot="{ controlAttrs }" label="对外地址" name="protocol-address" :error="editorErrors.fields.address" required>
                 <div class="input-with-action">
                   <UiInput v-model.trim="form.address" v-bind="controlAttrs" autocapitalize="off" spellcheck="false" placeholder="客户端使用的域名或公网 IP" />
-                  <UiButton v-if="selectedNode?.address && form.address !== selectedNode.address" variant="secondary" type="button" @click="useNodeAddress">使用节点地址</UiButton>
+                  <UiButton v-if="(!isForwardForm || form.deployment_mode === 'managed') && selectedNode?.address && form.address !== selectedNode.address" variant="secondary" type="button" @click="useNodeAddress">使用节点地址</UiButton>
                 </div>
               </FormField>
               <FormField v-slot="{ controlAttrs }" label="客户端连接端口" name="protocol-public-port" :error="editorErrors.fields.public_port" required>
@@ -227,7 +250,7 @@
               </FormField>
             </div>
           </section>
-          <section class="protocol-form-section" aria-labelledby="protocol-listen-heading">
+          <section v-if="!isForwardForm || form.deployment_mode === 'managed'" class="protocol-form-section" aria-labelledby="protocol-listen-heading">
             <h3 id="protocol-listen-heading">VPS 监听</h3>
             <div class="form-grid">
               <FormField v-slot="{ controlAttrs }" label="监听地址" name="protocol-listen-address" :hint="form.listen_address === '::' ? '使用 IPv6 通配地址。能否同时接收 IPv4 由 VPS 的系统设置决定。' : ''" :error="editorErrors.fields.listen_address" required>
@@ -241,7 +264,28 @@
         </section>
 
         <section v-else-if="editorStep === 2" class="wizard-panel">
-          <div class="form-grid">
+          <div v-if="isForwardForm" class="form-grid">
+            <FormField v-slot="{ controlAttrs }" label="传输协议" name="protocol-forward-network" :error="editorErrors.fields.network">
+              <UiSelect v-model="form.forward_network" v-bind="controlAttrs" :options="[{ label: 'TCP 与 UDP', value: 'tcp_udp' }, { label: '仅 TCP', value: 'tcp' }]" />
+            </FormField>
+            <template v-if="form.deployment_mode === 'managed'">
+              <FormField v-slot="{ controlAttrs }" label="转发出口路径" name="protocol-forward-path">
+                <UiSelect v-model="form.forward_path_mode" v-bind="controlAttrs" :options="forwardPathOptions" />
+              </FormField>
+              <ProxyPoolSelectorField
+                v-if="form.forward_path_mode === 'pool'"
+                class="field-full"
+                v-model:pool-id="form.egress_proxy_pool_id"
+                v-model:selector="form.egress_pool_selector"
+                :require-udp="form.forward_network !== 'tcp'"
+                :error="editorErrors.fields.proxy_pool_id || editorErrors.fields.egress_proxy_pool_id"
+                :selector-error="editorErrors.fields.proxy_pool_selector || editorErrors.fields.egress_pool_selector"
+                id-prefix="protocol-forward-egress"
+              />
+            </template>
+            <p v-else class="protocol-form-note field-full">外部转发仅在面板登记入口地址并生成订阅，不在节点上生成 Zero 监听配置。</p>
+          </div>
+          <div v-else class="form-grid">
             <template v-if="!usesManagedCredentials && form.protocol !== 'mieru'">
               <FormField v-slot="{ controlAttrs }" label="连接密码" name="protocol-password" :error="editorErrors.fields['structured.password']" full required><div class="input-with-action"><UiInput v-model="structured.password" v-bind="controlAttrs" type="password" autocomplete="new-password" /><UiButton variant="secondary" type="button" @click="structured.password = randomSecret()">重新生成</UiButton></div></FormField>
             </template>
@@ -318,14 +362,23 @@
         <section v-else class="wizard-panel">
           <dl class="protocol-review">
             <div><dt>服务</dt><dd>{{ form.name }} · {{ protocolLabel(form.protocol) }}</dd></div>
-            <div><dt>承载 VPS</dt><dd>{{ selectedNode?.name || '未选择' }}</dd></div>
-            <div><dt>对外入口</dt><dd class="mono">{{ publicAddressPreview }}:{{ form.public_port }}</dd></div>
-            <div><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
-            <div>
-              <dt>流量出口</dt>
-              <dd>{{ egress.enabled ? (egress.mode === 'pool' ? `共享代理池 #${form.egress_proxy_pool_id || '未选择'}` : protocolLabel(egress.protocol)) : 'Direct' }}<span v-if="egress.enabled && egress.mode !== 'pool' && egress.protocol !== 'direct' && egress.server"> · {{ formatHost(egress.server) }}:{{ egress.port }}</span></dd>
-            </div>
-            <div><dt>流量倍率</dt><dd>{{ formatMultiplier(form.multiplier_milli) }}</dd></div>
+            <template v-if="isForwardForm">
+              <div><dt>部署方式</dt><dd>{{ form.deployment_mode === 'external' ? '外部转发' : `Zero 托管转发 · ${selectedNode?.name || '未选择'}` }}</dd></div>
+              <div><dt>目标落地</dt><dd>{{ forwardLandingOptions.find(opt => opt.value === form.parent_protocol_id)?.label || `协议 #${form.parent_protocol_id || '未选择'}` }}</dd></div>
+              <div><dt>对外入口</dt><dd class="mono">{{ publicAddressPreview }}:{{ form.public_port }}</dd></div>
+              <div v-if="form.deployment_mode === 'managed'"><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
+              <div><dt>转发出口</dt><dd>{{ form.deployment_mode === 'external' ? '外部维护' : form.forward_path_mode === 'pool' ? `共享代理池 #${form.egress_proxy_pool_id || '未选择'}` : form.forward_path_mode === 'keep' ? '保留现有代理路径' : '直连落地' }}</dd></div>
+            </template>
+            <template v-else>
+              <div><dt>承载 VPS</dt><dd>{{ selectedNode?.name || '未选择' }}</dd></div>
+              <div><dt>对外入口</dt><dd class="mono">{{ publicAddressPreview }}:{{ form.public_port }}</dd></div>
+              <div><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
+              <div>
+                <dt>流量出口</dt>
+                <dd>{{ egress.enabled ? (egress.mode === 'pool' ? `共享代理池 #${form.egress_proxy_pool_id || '未选择'}` : protocolLabel(egress.protocol)) : 'Direct' }}<span v-if="egress.enabled && egress.mode !== 'pool' && egress.protocol !== 'direct' && egress.server"> · {{ formatHost(egress.server) }}:{{ egress.port }}</span></dd>
+              </div>
+              <div><dt>流量倍率</dt><dd>{{ formatMultiplier(form.multiplier_milli) }}</dd></div>
+            </template>
           </dl>
           <section class="protocol-form-section" aria-labelledby="protocol-delivery-heading">
             <h3 id="protocol-delivery-heading">启用与交付</h3>
@@ -338,7 +391,7 @@
               <NodeGroupMembershipEditor v-model="form.node_group_memberships" :can-add="Boolean(form.is_active)" />
             </FormField>
           </section>
-          <details class="advanced-settings" :open="hasConfigError">
+          <details v-if="!isForwardForm" class="advanced-settings" :open="hasConfigError">
             <summary>高级设置</summary>
             <div class="advanced-body">
               <PageAlert v-if="editorErrors.fields.parent_protocol_id" tone="danger" :title="editorErrors.fields.parent_protocol_id" />
@@ -364,7 +417,7 @@
       </template>
     </ModalDialog>
     </div>
-    <ResourceDeletionDialog :target="deletionTarget" kind="protocol" @close="deletionTarget = null" @deleted="endpointDeleted" />
+    <ResourceDeletionDialog :target="deletionTarget" :kind="deletionTarget?.service_kind === 'forward' ? 'entry' : 'protocol'" @close="deletionTarget = null" @deleted="endpointDeleted" />
   </section>
 </template>
 
@@ -376,11 +429,10 @@ import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import ProxyPoolSelectorField from '../components/ProxyPoolSelectorField.vue'
 import NodeSetupGuide from '../components/NodeSetupGuide.vue'
 import TableText from '../components/TableText.vue'
-import NetworkEntries from './NetworkEntries.vue'
 import UiTabs from '../components/UiTabs.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createProtocolBatchDeployment, createProtocolEndpoint, deployProtocolEndpoint, fetchManagedCertificatesPage, fetchNodesPage, fetchProtocolDeployments, fetchProtocolEndpoint, fetchProtocolEndpointUsageResets, fetchSubscriptionDeliveryOrder, fetchProtocolEndpointsPage, generateRealityKeyPair, generateRealityTemplate, getVersion, parseProtocolEndpointEgress, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpoint, updateSubscriptionDeliveryOrder, updateProtocolEndpointsBatch, type AdminNodeListItem, type ManagedCertificate, type ProtocolEndpointListItem, type ProtocolEndpointNodeGroupMembership, type ProtocolEndpointUsageReset, type SubscriptionDeliveryOrderItem, type ProtocolKernelCapability } from '../api/client'
+import { createProtocolBatchDeployment, createProtocolEndpoint, deployProtocolEndpoint, fetchManagedCertificatesPage, fetchNodesPage, fetchProtocolDeployments, fetchProtocolEndpoint, fetchProtocolEndpoints, fetchProtocolEndpointUsageResets, fetchSubscriptionDeliveryOrder, fetchProtocolEndpointsPage, generateRealityKeyPair, generateRealityTemplate, getVersion, parseProtocolEndpointEgress, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpoint, updateSubscriptionDeliveryOrder, updateProtocolEndpointsBatch, type AdminNodeListItem, type ManagedCertificate, type ProtocolEndpointListItem, type ProtocolEndpointNodeGroupMembership, type ProtocolEndpointUsageReset, type SubscriptionDeliveryOrderItem, type ProtocolKernelCapability } from '../api/client'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import DataTable from '../components/DataTable.vue'
 import TableSkeleton from '../components/TableSkeleton.vue'
@@ -441,12 +493,21 @@ const protocolCapabilities = reactive<Record<string, ProtocolKernelCapability>>(
   shadowsocks: { supported: true },
   hysteria2: { supported: true },
   mieru: { supported: false, reason: defaultMieruUnavailableReason },
+  forward: { supported: true },
 })
-const protocolOptions = computed(() => protocols.map(value => ({
-  label: value === 'mieru' && !protocolCapabilities.mieru?.supported ? 'Mieru（当前内核不支持）' : protocolLabel(value),
-  value,
-  disabled: !protocolCapabilities[value]?.supported,
-})))
+const protocolOptions = computed(() => [
+  ...protocols.map(value => ({
+    label: value === 'mieru' && !protocolCapabilities.mieru?.supported ? 'Mieru（当前内核不支持）' : protocolLabel(value),
+    value,
+    disabled: !protocolCapabilities[value]?.supported,
+  })),
+  { label: '端口转发（L4 入口）', value: 'forward', disabled: false },
+])
+const serviceKindFilterOptions = [
+  { label: '全部方式', value: 'all' },
+  { label: '协议监听', value: 'listener' },
+  { label: '端口转发', value: 'forward' },
+]
 const protocolFilterOptions = [{ label: '全部协议', value: '' }, ...protocols.map(value => ({ label: protocolLabel(value), value }))]
 const deploymentFilterOptions = [{ label: '全部发布状态', value: '' }, { label: '发布失败', value: 'failed' }, { label: '发布中', value: 'running' }, { label: '等待发布', value: 'queued' }, { label: '发布成功', value: 'succeeded' }, { label: '尚未发布', value: 'never' }]
 function deploymentFilter(value: unknown) { return deploymentFilterOptions.some(option => option.value === value) ? String(value) : '' }
@@ -473,12 +534,8 @@ const realityFingerprintOptions = [{ label: 'Chrome', value: 'chrome' }, { label
 const realityPresetOptions = [{ label: '通用兼容（推荐）', value: 'compatible' }, { label: '全球 CDN', value: 'cdn' }, { label: 'Apple 生态', value: 'apple' }]
 const wizardSteps = [{ id: 1, title: '节点与入口' }, { id: 2, title: '服务参数' }, { id: 3, title: '确认保存' }]
 const route = useRoute()
-const serviceKind = ref(route.query.kind === 'forward' ? 'forward' : route.query.kind === 'listener' ? 'listener' : 'all'), serviceTypeOpen=ref(false)
-const forwardServices=ref<InstanceType<typeof NetworkEntries>|null>(null)
-async function createService(kind:string) { serviceKind.value=kind;serviceTypeOpen.value=false;if(kind==='listener')await openCreate();else { await nextTick();forwardServices.value?.edit() } }
+const serviceKind = ref(route.query.kind === 'forward' ? 'forward' : route.query.kind === 'listener' ? 'listener' : 'all')
 const router = useRouter()
-watch(serviceKind,kind=>{ if (orderingOpen.value) return; clearSelection(); offset.value=0; void router.replace({query:{...route.query,kind:kind==='all'?undefined:kind}}); void loadEndpoints() })
-watch(()=>route.query.kind,kind=>{serviceKind.value=kind==='forward'?'forward':kind==='listener'?'listener':'all'})
 const allowedPageSizes = [25, 50, 100]
 const initialLimit = Number(route.query.limit)
 const limit = ref(allowedPageSizes.includes(initialLimit) ? initialLimit : 50)
@@ -526,10 +583,46 @@ const toggleTaskIDs = reactive<Record<number, number>>({})
 const message = ref(''), editorError = ref(''), deferredMessage = ref('')
 const protocolUsageRefreshIntervalMS = 15_000
 let protocolUsageRefreshTimer: number | undefined
-const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
+const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, landing_node_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
 const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
 const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', server_name: '', insecure: false, base: {} as Record<string, any> })
 const form = reactive<any>(emptyForm())
+const isForwardForm = computed(() => form.protocol === 'forward')
+const forwardLandingOptions = ref<{ label: string; value: number }[]>([])
+const forwardLandingLoading = ref(false)
+const forwardLandingError = ref('')
+let forwardLandingSequence = 0
+const forwardPathOptions = computed(() => [
+  ...(form.forward_has_path ? [{ label: '保留现有代理路径', value: 'keep' }] : []),
+  { label: '直连落地', value: 'direct' },
+  { label: '共享代理池', value: 'pool' },
+])
+async function loadForwardLandingOptions(nodeID: number, preserveEndpointID = 0) {
+  const sequence = ++forwardLandingSequence
+  forwardLandingOptions.value = []
+  forwardLandingError.value = ''
+  if (!preserveEndpointID) form.parent_protocol_id = 0
+  forwardLandingLoading.value = Boolean(nodeID)
+  if (!nodeID) return
+  try {
+    const rows = await fetchProtocolEndpoints(nodeID)
+    if (sequence !== forwardLandingSequence) return
+    forwardLandingOptions.value = rows.filter((row: any) => row.is_active && row.service_kind !== 'forward').map((row: any) => ({ label: row.name, value: row.id }))
+    if (preserveEndpointID && forwardLandingOptions.value.some(opt => opt.value === preserveEndpointID)) {
+      form.parent_protocol_id = preserveEndpointID
+    } else if (!preserveEndpointID && !forwardLandingOptions.value.some(opt => opt.value === form.parent_protocol_id)) {
+      form.parent_protocol_id = 0
+    }
+  } catch (cause: any) {
+    if (sequence === forwardLandingSequence) forwardLandingError.value = cause?.response?.data?.message || '落地协议列表加载失败。'
+  } finally {
+    if (sequence === forwardLandingSequence) forwardLandingLoading.value = false
+  }
+}
+watch(() => form.landing_node_id, (id) => {
+  if (!isForwardForm.value) return
+  void loadForwardLandingOptions(Number(id) || 0, Number(form.parent_protocol_id) || 0)
+})
 function formatHost(host: string) {
   const address = host.replace(/^\[(.*)\]$/, '$1')
   return address.includes(':') ? `[${address}]` : address
@@ -542,7 +635,8 @@ const protocolFormElement = ref<HTMLElement | null>(null)
 const editorErrors = useFormErrors()
 const protocolFieldMap: Record<string, string> = {
   node_id: 'node_id', name: 'name', protocol: 'protocol', address: 'address', listen_address: 'listen_address', port: 'port', public_port: 'public_port',
-  multiplier_milli: 'multiplier_milli', sort_order: 'sort_order', parent_protocol_id: 'parent_protocol_id', managed_certificate_id: 'managed_certificate_id',
+  multiplier_milli: 'multiplier_milli', sort_order: 'sort_order', parent_protocol_id: 'parent_protocol_id', endpoint_id: 'endpoint_id', network: 'network',
+  managed_certificate_id: 'managed_certificate_id', proxy_pool_id: 'proxy_pool_id', proxy_pool_selector: 'proxy_pool_selector',
   config: 'config', egress_config: 'egress_config', egress_proxy_pool_id: 'egress_proxy_pool_id', egress_pool_selector: 'egress_pool_selector', client_config: 'client_config', optional_config: 'optional_config', tags: 'tags', is_active: 'is_active',
   node_group_membership_changes: 'node_group_membership_changes',
 }
@@ -717,7 +811,7 @@ watch(() => structured.security, value => {
 })
 const effectiveSortField = computed(() => groupedByNode.value ? 'node_id' : sortField.value)
 const effectiveSortDirection = computed<'asc' | 'desc'>(() => groupedByNode.value ? 'asc' : sortDirection.value)
-function protocolLabel(protocol: string) { return ({ proxy_pool: '共享代理池', socks5: 'SOCKS5', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
+function protocolLabel(protocol: string) { return ({ forward: '端口转发', proxy_pool: '共享代理池', socks5: 'SOCKS5', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
 function formatMultiplier(value: number) { return `${Number(value || 1000) / 1000}×` }
 function formatMultiplierNumber(value: number) { return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(Number(value || 1000) / 1000) }
 function multiplierEndpointID(endpoint: ProtocolEndpointListItem) {
@@ -929,7 +1023,7 @@ async function syncURL(replace = false) {
   await (replace ? router.replace(location) : router.push(location))
 }
 async function applyFilters() { clearSelection(); offset.value = 0; await syncURL(); await refresh() }
-async function resetFilters() { Object.assign(filters, { q: '', protocol: '', active: '', node:0,group:0, deployment:'' }); await applyFilters() }
+async function resetFilters() { serviceKind.value = 'all'; Object.assign(filters, { q: '', protocol: '', active: '', node:0,group:0, deployment:'' }); await applyFilters() }
 async function changePage(value: { offset: number; limit: number }) { offset.value = value.offset; limit.value = value.limit; await syncURL(); await refresh() }
 async function setGroupedView(grouped: boolean) { groupedByNode.value = grouped; offset.value = 0; clearSelection(); await syncURL(); await refresh() }
 async function setSort(field: string) { const next = resolveSortField(field, protocolSortFields, 'sort_order'); const currentField = groupedByNode.value ? 'node_id' : sortField.value; const currentDirection = groupedByNode.value ? 'asc' : sortDirection.value; sortDirection.value = nextSortDirection(currentField, next, currentDirection, next === 'name' || next === 'protocol' || next === 'node_id' ? 'asc' : 'desc'); sortField.value = next; groupedByNode.value = false; offset.value = 0; clearSelection(); await syncURL(); await refresh() }
@@ -993,7 +1087,15 @@ async function saveUsageReset() {
     usageResetSaving.value = false
   }
 }
-async function openDetail(endpoint: ProtocolEndpointListItem) { deploymentOffset.value = 0; deploymentLimit.value = 25; await loadDetail(endpoint.id, endpoint, true) }
+async function openDetail(endpoint: ProtocolEndpointListItem) {
+  if (endpoint.forward) {
+    selectedEndpointSummary.value = endpoint
+    selectedEndpointDetail.value = { ...endpoint, forward: endpoint.forward }
+    usageResets.value = []
+    return
+  }
+  deploymentOffset.value = 0; deploymentLimit.value = 25; await loadDetail(endpoint.id, endpoint, true)
+}
 async function closeDetail() { selectedEndpointDetail.value = null; selectedEndpointSummary.value = null; usageResets.value = []; deploymentOffset.value = 0; await syncURL() }
 async function editSelectedEndpoint() { const endpoint = selectedEndpointSummary.value; if (!endpoint) return; await closeDetail(); openEdit(endpoint) }
 async function copySelectedEndpoint() { const endpoint = selectedEndpointSummary.value; if (!endpoint) return; await closeDetail(); await openCopy(endpoint) }
@@ -1008,7 +1110,22 @@ function handleNodeSelect(node: AdminNodeListItem | null) {
 }
 function useNodeAddress() { if (selectedNode.value?.address) form.address = selectedNode.value.address }
 function suggestName() { if (!selectedNode.value) return; form.name = `${selectedNode.value.name} ${protocolLabel(form.protocol)}` }
-function handleProtocolChange() { if (!form.id) suggestName(); structured.cipher = form.protocol === 'shadowsocks' ? 'chacha20-ietf-poly1305' : 'aes-128-gcm'; structured.security = form.protocol === 'vless' ? 'none' : 'tls'; structured.transport = supportsSelectableTransport.value ? 'tcp' : ''; if (!['vless', 'vmess', 'trojan', 'hysteria2'].includes(form.protocol)) form.managed_certificate_id = 0 }
+function handleProtocolChange() {
+  if (form.protocol === 'forward') {
+    if (!form.id) {
+      suggestName()
+      if (!form.port || form.port === 443) form.port = 10000
+      if (!form.public_port || form.public_port === 443) form.public_port = 10000
+      if (form.listen_address === '::') form.listen_address = '0.0.0.0'
+    }
+    return
+  }
+  if (!form.id) suggestName()
+  structured.cipher = form.protocol === 'shadowsocks' ? 'chacha20-ietf-poly1305' : 'aes-128-gcm'
+  structured.security = form.protocol === 'vless' ? 'none' : 'tls'
+  structured.transport = supportsSelectableTransport.value ? 'tcp' : ''
+  if (!['vless', 'vmess', 'trojan', 'hysteria2'].includes(form.protocol)) form.managed_certificate_id = 0
+}
 async function regenerateRealityKeys() {
   if (realityKeyBusy.value) return
   realityKeyBusy.value = true
@@ -1189,6 +1306,53 @@ async function openEdit(endpoint: any) {
   copySourceID.value = 0
   membershipRevisionConflict.value = false
   error.value = ''
+  if (endpoint.forward) {
+    const entry = endpoint.forward
+    try {
+      const nodePage = entry.deployment_mode !== 'external' && entry.node_id
+        ? await fetchNodesPage({ nodeId: entry.node_id, limit: 1 })
+        : { items: [] }
+      selectedNode.value = nodePage.items[0] || null
+      originalNodeID.value = entry.node_id || 0
+      originalPort.value = entry.port || 0
+      originalPublicPort.value = entry.public_port || 0
+      const memberships = (entry.node_group_memberships || []).map((item: ProtocolEndpointNodeGroupMembership) => ({ ...item }))
+      originalNodeGroupMemberships.value = memberships.map((item: ProtocolEndpointNodeGroupMembership) => ({ ...item }))
+      Object.assign(form, emptyForm(), {
+        id: entry.id,
+        node_id: entry.node_id || 0,
+        name: entry.name || endpoint.name,
+        protocol: 'forward',
+        deployment_mode: entry.deployment_mode || 'managed',
+        forward_network: entry.network || 'tcp_udp',
+        landing_node_id: entry.landing_node_id || 0,
+        parent_protocol_id: entry.endpoint_id || endpoint.parent_protocol_id || 0,
+        address: entry.address || endpoint.address || '',
+        listen_address: entry.listen_address || '0.0.0.0',
+        port: entry.port || 10000,
+        public_port: entry.public_port || 10000,
+        is_active: Boolean(entry.enabled ?? endpoint.is_active),
+        forward_has_path: Boolean(entry.has_path),
+        forward_path_mode: entry.proxy_pool_id ? 'pool' : entry.has_path ? 'keep' : 'direct',
+        egress_proxy_pool_id: entry.proxy_pool_id || 0,
+        egress_pool_selector: entry.proxy_pool_selector || '',
+        revision: entry.revision || 0,
+        node_group_memberships: memberships,
+      })
+      if (form.landing_node_id) {
+        await loadForwardLandingOptions(form.landing_node_id, form.parent_protocol_id)
+      }
+      editorState.markClean()
+      recordProtocolRecoveryBase()
+      editorStep.value = 1
+      editorError.value = ''
+      editorErrors.clear()
+      editorOpen.value = true
+    } catch (e: any) {
+      error.value = e?.response?.data?.message || '转发服务详情加载失败。'
+    }
+    return
+  }
   try {
     const [detail, nodePage] = await Promise.all([
       fetchProtocolEndpoint(endpoint.id),
@@ -1354,6 +1518,26 @@ async function validateStep(step: number) {
   editorError.value = ''
   editorErrors.clear()
   const fields: Record<string, string> = {}
+  if (isForwardForm.value) {
+    if (step === 1) {
+      if (form.deployment_mode === 'managed' && !form.node_id) fields.node_id = '请选择入口承载 VPS。'
+      if (!form.name.trim()) fields.name = '请输入服务名称。'
+      if (!Number(form.parent_protocol_id)) fields.parent_protocol_id = '请选择目标落地协议。'
+      if (!form.address.trim()) fields.address = '请输入客户端可访问的对外地址。'
+      if (!isIntegerInRange(form.public_port, 1, 65535)) fields.public_port = '客户端连接端口必须为 1–65535 之间的整数。'
+      if (form.deployment_mode === 'managed') {
+        if (!form.listen_address.trim()) fields.listen_address = '请输入 VPS 本地监听地址。'
+        if (!isIntegerInRange(form.port, 1, 65535)) fields.port = '监听端口必须为 1–65535 之间的整数。'
+      }
+    }
+    if (step === 2) {
+      if (form.deployment_mode === 'managed' && form.forward_path_mode === 'pool' && !Number(form.egress_proxy_pool_id)) {
+        fields.proxy_pool_id = '请选择共享代理池。'
+      }
+    }
+    if (Object.keys(fields).length) editorStep.value = step
+    return editorErrors.applyValidation(fields, protocolFormElement, '请修正标出的字段后继续。')
+  }
   if (step === 1) {
     if (!form.node_id) fields.node_id = '请选择承载 VPS。'
     if (!form.name.trim()) fields.name = '请输入服务名称。'
@@ -1390,8 +1574,8 @@ async function validateStep(step: number) {
   if (Object.keys(fields).length) editorStep.value = step
   return editorErrors.applyValidation(fields, protocolFormElement, '请修正标出的字段后继续。')
 }
-async function nextStep() { if (!await validateStep(editorStep.value)) return; if (editorStep.value === 2) { buildGeneratedConfigs(); buildEgressConfig() } editorStep.value++ }
-function goToStep(step: number) { if (step === editorStep.value) return; if (!form.id && step > editorStep.value) return; if (step === 3) { buildGeneratedConfigs(); buildEgressConfig() } editorError.value = ''; editorStep.value = step }
+async function nextStep() { if (!await validateStep(editorStep.value)) return; if (editorStep.value === 2 && !isForwardForm.value) { buildGeneratedConfigs(); buildEgressConfig() } editorStep.value++ }
+function goToStep(step: number) { if (step === editorStep.value) return; if (!form.id && step > editorStep.value) return; if (step === 3 && !isForwardForm.value) { buildGeneratedConfigs(); buildEgressConfig() } editorError.value = ''; editorStep.value = step }
 function validateJSONFields() {
   const fields: Record<string, string> = {}
   try { const server = JSON.parse(form.config); if (!server || Array.isArray(server) || typeof server !== 'object') fields.config = '服务端配置必须是 JSON 对象。'; else if (String(server.type || '').toLowerCase() !== form.protocol) fields.config = '服务端配置的 type 必须与协议一致。' } catch { fields.config = '服务端配置必须是有效 JSON 对象。' }
@@ -1412,6 +1596,55 @@ async function save() {
       if (generation !== protocolEditorGeneration || actor !== protocolRecoveryApp.user.id || token !== protocolRecoveryApp.token || protocolRecoveryApp.reauthRequired) return
       if (!sameRecoveryBaseline(protocolOriginal.value, protocolAssetBaseline(fresh))) { protocolRecoveryConflict.value = true; return }
     } catch { editorError.value = '无法核对原协议服务，保留草稿且未保存。'; return }
+  }
+  if (isForwardForm.value) {
+    if (!await validateStep(1) || !await validateStep(2)) return
+    const membershipChanges = buildProtocolNodeGroupMembershipChanges(originalNodeGroupMemberships.value, form.node_group_memberships)
+    if (!form.is_active && membershipChanges.some(item => item.member)) {
+      editorStep.value = 3
+      await editorErrors.applyValidation({
+        node_group_membership_changes: '加入节点组前请先启用协议服务。',
+      }, protocolFormElement, '节点组关联无法保存。')
+      return
+    }
+    saving.value = true; editorError.value = ''; editorErrors.clear(); error.value = ''; message.value = ''
+    try {
+      const payload: Record<string, unknown> = {
+        deployment_mode: form.deployment_mode,
+        network: form.forward_network || 'tcp_udp',
+        name: form.name,
+        endpoint_id: Number(form.parent_protocol_id),
+        parent_protocol_id: Number(form.parent_protocol_id),
+        address: form.address,
+        public_port: Number(form.public_port),
+        enabled: Boolean(form.is_active),
+        revision: Number(form.revision) || 0,
+        node_group_membership_changes: membershipChanges,
+      }
+      if (form.deployment_mode === 'external') {
+        Object.assign(payload, { node_id: 0, port: Number(form.public_port), listen_address: '0.0.0.0', proxy_pool_id: 0, proxy_pool_selector: '', path_config: {} })
+      } else {
+        Object.assign(payload, { node_id: Number(form.node_id), port: Number(form.port), listen_address: form.listen_address || '0.0.0.0' })
+        if (form.forward_path_mode === 'direct') Object.assign(payload, { path_config: {}, proxy_pool_id: 0, proxy_pool_selector: '' })
+        if (form.forward_path_mode === 'pool') Object.assign(payload, { path_config: {}, proxy_pool_id: Number(form.egress_proxy_pool_id), proxy_pool_selector: form.egress_pool_selector || '' })
+      }
+      await saveNetworkEntry(form.id || 0, payload)
+      editorOpen.value = false
+      await refresh()
+      message.value = '已保存协议转发服务与节点组关联。'
+    } catch (e: any) {
+      if (e?.response?.data) {
+        const normalized = await editorErrors.applyApiError(e, e?.response?.data?.message || '协议转发服务未能保存，请稍后重试。', null, protocolFieldMap)
+        const fields = Object.keys(normalized.fields)
+        if (fields.some(field => ['node_id', 'name', 'endpoint_id', 'parent_protocol_id', 'address', 'listen_address', 'port', 'public_port'].includes(field))) editorStep.value = 1
+        else if (fields.some(field => ['network', 'proxy_pool_id', 'proxy_pool_selector'].includes(field))) editorStep.value = 2
+        else editorStep.value = 3
+        await editorErrors.focusFirst(protocolFormElement)
+      } else editorError.value = e?.message || '协议转发服务保存失败。'
+    } finally {
+      saving.value = false
+    }
+    return
   }
   if (!canSaveSelectedProtocol.value) {
     editorError.value = selectedProtocolCapability.value.reason || '当前内核不支持所选协议。'
@@ -1531,15 +1764,17 @@ watch(() => route.fullPath, async () => {
     active: typeof route.query.active === 'string' ? route.query.active : '',
     deployment: deploymentFilter(route.query.deployment),
   }
+  const nextServiceKind = route.query.kind === 'forward' ? 'forward' : route.query.kind === 'listener' ? 'listener' : 'all'
   const nextGroupedByNode = route.query.view === 'nodes'
   const nextSortField = resolveSortField(route.query.sort, protocolSortFields, 'sort_order')
   const nextSortDirection = resolveSortDirection(route.query.direction, 'asc')
   const nextDensity = resolveTableDensity(route.query.density)
-  const filterChanged = Object.keys(nextFilters).some(key => nextFilters[key as keyof typeof nextFilters] !== filters[key as keyof typeof filters])
+  const filterChanged = nextServiceKind !== serviceKind.value || Object.keys(nextFilters).some(key => nextFilters[key as keyof typeof nextFilters] !== filters[key as keyof typeof filters])
   const sortChanged = nextSortField !== sortField.value || nextSortDirection !== sortDirection.value
   density.value = nextDensity
   if (resolvedLimit !== limit.value || resolvedOffset !== offset.value || nextGroupedByNode !== groupedByNode.value || filterChanged || sortChanged) {
     if (filterChanged || sortChanged || nextGroupedByNode !== groupedByNode.value) clearSelection()
+    serviceKind.value = nextServiceKind
     limit.value = resolvedLimit; offset.value = resolvedOffset; groupedByNode.value = nextGroupedByNode; sortField.value = nextSortField; sortDirection.value = nextSortDirection; Object.assign(filters, nextFilters); await refresh()
   }
   const nextDeploymentLimitValue = Number(route.query.deployment_limit)

@@ -18,6 +18,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api/client')>(),
   getVersion: vi.fn(async () => ({ protocol_capabilities: {} })),
   fetchProtocolEndpointsPage: vi.fn(async () => ({ items: [], total: 0 })),
+  fetchProtocolEndpoints: vi.fn(async () => [{ id: 3, name: '落地 VLESS', is_active: true, service_kind: 'listener' }]),
   fetchProtocolEndpoint: vi.fn(),
   fetchProtocolEndpointUsageResets: vi.fn(async () => []),
   resetProtocolEndpointUsage: vi.fn(),
@@ -58,7 +59,6 @@ async function click(wrapper: Awaited<ReturnType<typeof render>>, text: string) 
 }
 async function review(wrapper: Awaited<ReturnType<typeof render>>) {
   await click(wrapper, '创建协议服务')
-  await click(wrapper, '实际协议监听')
   wrapper.findAllComponents({ name: 'UiInput' })[0].vm.$emit('update:modelValue', 'VLESS fixture')
   await click(wrapper, '下一步')
   await click(wrapper, '下一步')
@@ -75,7 +75,7 @@ describe('Protocol creation and actionable errors', () => {
 
   it('saves constrained Direct egress without proxy server or credential fields', async () => {
     const wrapper = await render()
-    await click(wrapper, '创建协议服务'); await click(wrapper, '实际协议监听')
+    await click(wrapper, '创建协议服务')
     wrapper.findAllComponents({ name: 'UiInput' })[0].vm.$emit('update:modelValue', 'IPv6 Direct')
     await click(wrapper, '下一步')
     const state = (wrapper.vm as any).$.setupState
@@ -90,7 +90,7 @@ describe('Protocol creation and actionable errors', () => {
 
   it('keeps the listen address independent of the node public address', async () => {
     const wrapper = await render()
-    await click(wrapper, '创建协议服务'); await click(wrapper, '实际协议监听')
+    await click(wrapper, '创建协议服务')
     const state = (wrapper.vm as any).$.setupState
     state.handleNodeSelect({ id: 1, name: 'IPv6 VPS', address: '2001:db8::8' })
     expect(state.form.address).toBe('2001:db8::8')
@@ -104,7 +104,6 @@ describe('Protocol creation and actionable errors', () => {
     vi.mocked(getVersion).mockResolvedValue({ protocol_capabilities: { mieru: { supported: true, minimum_zero_version: '0.0.15-rc.4' } } } as any)
     const wrapper = await render()
     await click(wrapper, '创建协议服务')
-  await click(wrapper, '实际协议监听')
     wrapper.findAllComponents({ name: 'UiSelect' }).find(item => item.props('modelValue') === 'vless')!.vm.$emit('update:modelValue', 'mieru')
     await flushPromises()
     await click(wrapper, '下一步')
@@ -149,7 +148,6 @@ describe('Protocol creation and actionable errors', () => {
   ])('publishes editable listen address %s independently of the public endpoint', async (listenAddress, preview) => {
     const wrapper = await render()
     await click(wrapper, '创建协议服务')
-    await click(wrapper, '实际协议监听')
     wrapper.findAllComponents({ name: 'UiInput' })[0].vm.$emit('update:modelValue', 'Listener fixture')
     const addressField = wrapper.findAllComponents(FormField).find(field => field.props('name') === 'protocol-listen-address')!
     const input = addressField.getComponent({ name: 'UiInput' })
@@ -178,7 +176,6 @@ describe('Protocol creation and actionable errors', () => {
   it('saves one optional SOCKS5 egress without changing the protocol inbound', async () => {
     const wrapper = await render()
     await click(wrapper, '创建协议服务')
-    await click(wrapper, '实际协议监听')
     wrapper.findAllComponents({ name: 'UiInput' })[0].vm.$emit('update:modelValue', 'VLESS with egress')
     await click(wrapper, '下一步')
     const state = wrapper.vm as any
@@ -200,7 +197,6 @@ describe('Protocol creation and actionable errors', () => {
   it('opens VPS domain probing from the SNI field and preserves key material on selection', async () => {
     const wrapper = await render()
     await click(wrapper, '创建协议服务')
-    await click(wrapper, '实际协议监听')
     await click(wrapper, '下一步')
     const state = wrapper.vm as any
     state.structured.security = 'reality'
@@ -322,13 +318,41 @@ it('applies and clears the node group filter on combined services', async () => 
   wrapper.unmount()
 })
 
-it('switches local service tabs while keeping the page mounted', async () => {
+it('filters service kind in the unified filter bar without top split tabs', async () => {
   const wrapper = await render()
   const content = wrapper.get('.protocol-listener-content').element
-  wrapper.getComponent({ name: 'UiTabs' }).vm.$emit('update:modelValue', 'forward')
+  expect(wrapper.findComponent({ name: 'UiTabs' }).exists()).toBe(false)
+  const kindFilter = wrapper.findAllComponents({ name: 'WorkbenchFilterSelect' }).find(item => item.attributes('label') === '接入方式' || item.props('label') === '接入方式')!
+  kindFilter.vm.$emit('update:modelValue', 'forward')
+  kindFilter.vm.$emit('apply')
   await flushPromises()
   expect(wrapper.get('.protocol-listener-content').element).toBe(content)
   expect(fetchProtocolEndpointsPage).toHaveBeenLastCalledWith(expect.objectContaining({ serviceKind: 'forward' }), expect.anything())
+  wrapper.unmount()
+})
+
+it('creates a port-forwarding service directly inside the unified protocol wizard', async () => {
+  const wrapper = await render()
+  await click(wrapper, '创建协议服务')
+  const state = (wrapper.vm as any).$.setupState
+  state.form.protocol = 'forward'
+  state.handleProtocolChange()
+  state.form.name = '广港专线入口'
+  state.form.landing_node_id = 1
+  await flushPromises()
+  state.form.parent_protocol_id = 3
+  state.form.address = 'entry.example.com'
+  await click(wrapper, '下一步')
+  await click(wrapper, '下一步')
+  await wrapper.get('#protocol-form').trigger('submit')
+  await flushPromises()
+  expect(saveNetworkEntry).toHaveBeenCalledWith(0, expect.objectContaining({
+    deployment_mode: 'managed',
+    name: '广港专线入口',
+    endpoint_id: 3,
+    parent_protocol_id: 3,
+    address: 'entry.example.com',
+  }))
   wrapper.unmount()
 })
 
