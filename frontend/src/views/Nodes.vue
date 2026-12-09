@@ -70,7 +70,7 @@
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
             <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />内核控制面凭证</UiButton>
+            <UiButton v-if="selectedNode.control_pull_supported || selectedNode.control_pull_online" variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />内核控制面凭证</UiButton>
             <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
             <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
@@ -114,7 +114,7 @@
           </article>
           </SystemLoadPanel>
           <details class="node-technical-details node-connection-details"><summary>连接与验证</summary>
-          <StatusOverviewItem icon="wifi" label="免 SSH 拉取" :description="selectedNode.control_pull_last_seen_at ? '主动拉取已启用，常规发布免 SSH' : '未启用（使用 SSH 发布）'" :tone="selectedNode.control_pull_online ? 'success' : selectedNode.control_pull_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.control_pull_online ? '在线' : selectedNode.control_pull_last_seen_at ? '离线' : '未启用'" />
+          <StatusOverviewItem v-if="selectedNode.control_pull_supported || selectedNode.control_pull_last_seen_at" icon="wifi" label="免 SSH 拉取" :description="selectedNode.control_pull_last_seen_at ? '主动拉取已启用，常规发布免 SSH' : '内核支持原生拉取，等待接入'" :tone="selectedNode.control_pull_online ? 'success' : selectedNode.control_pull_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.control_pull_online ? '在线' : selectedNode.control_pull_last_seen_at ? '离线' : '待接入'" />
           <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_pull_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_pull_online ? '可选' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
           <StatusOverviewItem icon="nodes" label="资产状态" :tone="selectedNode.is_enabled ? 'success' : 'neutral'" :status="selectedNode.is_enabled ? '启用' : '停用'" />
@@ -320,6 +320,9 @@
 
     <ModalDialog :open="pullBootstrapOpen" title="内核控制面接入参数（zero.control.v1）" description="供支持双向控制面的 Zero 或自研内核直接通过出站 HTTPS 拉取配置并回报交付回执，无需额外 Agent 或开放 SSH 端口。" size="lg" @close="pullBootstrapOpen = false">
       <div v-if="pullBootstrap" class="stack">
+        <PageAlert v-if="!pullBootstrap.control_pull_supported && pullBootstrap.compatibility_note" tone="warning" title="当前内核暂不支持原生出站拉取">
+          {{ pullBootstrap.compatibility_note }}
+        </PageAlert>
         <PageAlert :tone="pullBootstrap.pull_online ? 'success' : 'info'" :title="pullBootstrap.pull_online ? '内核控制面已在线' : '等待内核接入'">
           节点标识 <code>{{ pullBootstrap.source_id }}</code> · 协议版本 <code>{{ pullBootstrap.schema_id }}</code> · 凭证前缀 <code>{{ pullBootstrap.connector_key_prefix }}…</code>
         </PageAlert>

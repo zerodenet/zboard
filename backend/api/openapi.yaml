@@ -6160,6 +6160,10 @@ paths:
     get:
       tags: [nodes]
       summary: Issue or fetch native kernel control-plane (zero.control.v1) connection parameters
+      description: |
+        Returns the `zero.control.v1` endpoints, bearer credential, and `control_pull_supported`
+        compatibility status for the node's running kernel. Nodes running current Zero builds without
+        native outbound pull support report `control_pull_supported: false` and continue using SSH.
       security:
         - BearerAuth: []
       parameters:

@@ -722,6 +722,7 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 		nodes[index].IsOnline = nodes[index].LastSeenAt != nil && nodes[index].LastSeenAt.After(cutoff)
 		nodes[index].ConnectorOnline = nodes[index].ConnectorLastSeenAt != nil && nodes[index].ConnectorLastSeenAt.After(cutoff)
 		nodes[index].ControlPullOnline = nodes[index].ControlPullLastSeenAt != nil && nodes[index].ControlPullLastSeenAt.After(cutoff)
+		nodes[index].ControlPullSupported = nodeControlPullSupported(nodes[index].Node)
 		nodes[index].SSHPrivilegeConfigured = nodes[index].SSHPrivilegePassword != ""
 	}
 	OK(w, nodes)
@@ -740,6 +741,7 @@ type nodeListItem struct {
 	ConnectorOnline       bool                         `json:"connector_online"`
 	ControlPullLastSeenAt *time.Time                   `json:"control_pull_last_seen_at,omitempty"`
 	ControlPullOnline     bool                         `json:"control_pull_online"`
+	ControlPullSupported  bool                         `json:"control_pull_supported"`
 	SSHConfigured        bool                         `json:"ssh_configured"`
 	SSHJumpNodeID        *uint                        `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt        *time.Time                   `json:"ssh_verified_at,omitempty"`
@@ -782,6 +784,7 @@ func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Ti
 		ConnectorOnline:       node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff),
 		ControlPullLastSeenAt: node.ControlPullLastSeenAt,
 		ControlPullOnline:     node.ControlPullLastSeenAt != nil && node.ControlPullLastSeenAt.After(cutoff),
+		ControlPullSupported:  nodeControlPullSupported(node),
 		SSHConfigured:        node.SSHHost != "" && node.SSHUser != "",
 		SSHVerifiedAt:        node.SSHVerifiedAt,
 		SSHJumpNodeID:        node.SSHJumpNodeID,
@@ -912,7 +915,7 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 
 func nodeInventoryModel(item networkcap.NodeInventoryItem) model.Node {
 	r := item.Node
-	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHJumpNodeID: r.SSHJumpNodeID, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, ControlPullLastSeenAt: r.ControlPullLastSeenAt, ControlPullOnline: r.ControlPullOnline, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHJumpNodeID: r.SSHJumpNodeID, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, ControlPullLastSeenAt: r.ControlPullLastSeenAt, ControlPullOnline: r.ControlPullOnline, ControlPullSupported: r.ControlPullSupported, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	node.ObservationKnown = r.Observation.Known
 	node.ObservationSource = r.Observation.Source
 	node.ObservationLatestSourceKnown = r.Observation.LatestSourceKnown

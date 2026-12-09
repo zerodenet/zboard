@@ -40,6 +40,9 @@ func TestZeroPullControlPlaneFullLifecycleAndZeroSSHDiagnostics(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &bootEnv); err != nil || bootEnv.Data.ConnectorKey == "" || bootEnv.Data.SourceID != fmt.Sprintf("node-%d", endpoint.NodeID) {
 		t.Fatalf("unexpected bootstrap payload: %+v err=%v", bootEnv.Data, err)
 	}
+	if bootEnv.Data.ControlPullSupported || bootEnv.Data.CompatibilityNote == "" {
+		t.Fatalf("expected unsupported compatibility hint before native pull checkin: %+v", bootEnv.Data)
+	}
 	apiKey := bootEnv.Data.ConnectorKey
 
 	if err := enqueueNodeConfigPublish(f.h.db, endpoint.NodeID, endpoint.ID, 1); err != nil {
@@ -123,8 +126,8 @@ func TestZeroPullControlPlaneFullLifecycleAndZeroSSHDiagnostics(t *testing.T) {
 
 	// 6. Verify Pull-active node defers cleanly in SSH worker instead of dialing SSH.
 	node, err := f.h.loadNode(endpoint.NodeID)
-	if err != nil || !f.h.isNodePullControlActive(node, time.Now().UTC()) {
-		t.Fatalf("expected node pull control active: node=%+v err=%v", node, err)
+	if err != nil || !f.h.isNodePullControlActive(node, time.Now().UTC()) || !nodeControlPullSupported(node) {
+		t.Fatalf("expected node pull control active and supported: node=%+v err=%v", node, err)
 	}
 
 	// 7. Verify zero.event.v2 webhook envelope without config_revision is accepted.

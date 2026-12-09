@@ -211,6 +211,7 @@ type Node struct {
 	ConnectorOnline         bool       `json:"connector_online" gorm:"-"`
 	ControlPullLastSeenAt   *time.Time `json:"control_pull_last_seen_at,omitempty"`
 	ControlPullOnline       bool       `json:"control_pull_online" gorm:"-"`
+	ControlPullSupported    bool       `json:"control_pull_supported" gorm:"-"`
 	UptimeSeconds           uint64     `json:"uptime_seconds"`
 	// Read-only joined evidence. Never persisted/updated through Node ORM or
 	// confused with defaults on a newly created/legacy observation source.

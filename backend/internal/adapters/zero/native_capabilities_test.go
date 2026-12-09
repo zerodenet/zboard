@@ -37,3 +37,21 @@ func TestMissingBuildDeclarationsDeferToNativeValidation(t *testing.T) {
 		t.Fatalf("unknown declarations were treated as absent compiled capabilities: %+v %v", info, err)
 	}
 }
+
+func TestSupportsNativeControlPullRequiresExplicitFeature(t *testing.T) {
+	config := []byte(`{"inbounds":[]}`)
+	baseline, err := ParseNativeBuildInfo(nativeTestBuildInfo, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SupportsNativeControlPull(baseline) {
+		t.Fatalf("current Zero baseline must not report native control pull support: %+v", baseline)
+	}
+	withPull, err := ParseNativeBuildInfo(strings.Replace(nativeTestBuildInfo, "status-api,connector", "status-api,connector,control-pull", 1), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SupportsNativeControlPull(withPull) {
+		t.Fatalf("expected explicit control-pull feature to enable native control pull: %+v", withPull)
+	}
+}

@@ -389,6 +389,7 @@ export interface AdminNodeListItem {
 	connector_online: boolean
 	control_pull_last_seen_at?: string
 	control_pull_online?: boolean
+	control_pull_supported?: boolean
 	ssh_configured: boolean
 	ssh_jump_node_id?: number
 	ssh_verified_at?: string
@@ -629,6 +630,8 @@ export interface NodePullBootstrap {
 	ack_url: string
 	connector_key: string
 	connector_key_prefix: string
+	control_pull_supported: boolean
+	compatibility_note?: string
 	pull_online: boolean
 	control_pull_last_seen_at?: string
 	control_config_json: string

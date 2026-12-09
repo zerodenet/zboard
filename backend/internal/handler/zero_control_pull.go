@@ -66,9 +66,20 @@ type nodePullBootstrapResponse struct {
 	AckURL                string     `json:"ack_url"`
 	ConnectorKey          string     `json:"connector_key"`
 	ConnectorKeyPrefix    string     `json:"connector_key_prefix"`
+	ControlPullSupported  bool       `json:"control_pull_supported"`
+	CompatibilityNote     string     `json:"compatibility_note,omitempty"`
 	PullOnline            bool       `json:"pull_online"`
 	ControlPullLastSeenAt *time.Time `json:"control_pull_last_seen_at,omitempty"`
 	ControlConfigJSON     string     `json:"control_config_json"`
+}
+
+// nodeControlPullSupported reports whether the node's running kernel is known
+// to support native outbound control-plane pull. Current Zero releases only
+// implement one-way event sinks and passive control listeners, so this stays
+// false until a kernel actually checks in over the outbound pull plane (or a
+// future release advertises explicit pull capability).
+func nodeControlPullSupported(node model.Node) bool {
+	return node.ControlPullLastSeenAt != nil
 }
 
 func resolveZeroControlSourceID(r *http.Request, bodySourceID string) string {
@@ -599,6 +610,12 @@ func (h *handlers) NodePullBootstrapHandler(w http.ResponseWriter, r *http.Reque
 		"poll_interval_seconds": zeroControlPullDefaultPollSeconds,
 	}, "", "  ")
 
+	supported := nodeControlPullSupported(node)
+	compatNote := ""
+	if !supported {
+		compatNote = "当前节点运行的 Zero 内核尚未支持原生出站控制面拉取，日常配置发布和诊断将继续通过 SSH 兼容闭环执行；升级至支持原生出站控制面的内核后自动启用。"
+	}
+
 	OK(w, nodePullBootstrapResponse{
 		NodeID:                node.ID,
 		SourceID:              sourceID,
@@ -608,6 +625,8 @@ func (h *handlers) NodePullBootstrapHandler(w http.ResponseWriter, r *http.Reque
 		AckURL:                ackURL,
 		ConnectorKey:          cred.Raw,
 		ConnectorKeyPrefix:    cred.Prefix,
+		ControlPullSupported:  supported,
+		CompatibilityNote:     compatNote,
 		PullOnline:            h.isNodePullControlActive(node, time.Now().UTC()),
 		ControlPullLastSeenAt: node.ControlPullLastSeenAt,
 		ControlConfigJSON:     string(controlCfg),
