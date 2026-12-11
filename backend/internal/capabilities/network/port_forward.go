@@ -27,7 +27,9 @@ func ParsePortForwardTag(tag string) (uint, bool) {
 	return uint(id), err == nil && id != 0 && tag == PortForwardTag(uint(id))
 }
 
-func NetworkEntryTag(id uint) string { return networkEntryTagPrefix + strconv.FormatUint(uint64(id), 10) }
+func NetworkEntryTag(id uint) string {
+	return networkEntryTagPrefix + strconv.FormatUint(uint64(id), 10)
+}
 
 func ParseNetworkEntryTag(tag string) (uint, bool) {
 	value, ok := strings.CutPrefix(tag, networkEntryTagPrefix)

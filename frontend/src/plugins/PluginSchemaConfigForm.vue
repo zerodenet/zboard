@@ -9,19 +9,19 @@
         {{ config.configured ? '已有配置' : '尚未配置' }} · 修订 {{ config.revision }}
       </span>
     </header>
-    <PageAlert v-if="formErrors.formError.value" tone="danger">{{ formErrors.formError.value }}</PageAlert>
     <PageAlert v-if="error" tone="danger">
       {{ error }}
       <template #actions><UiButton variant="secondary" size="sm" @click="load">重试</UiButton></template>
     </PageAlert>
-    <PageAlert v-if="dirty || saving" tone="warning" title="插件配置不能暂存到第三方登录页">
-      配置表单可能包含密钥，系统不会将其写入浏览器恢复草稿。请留在本页完成保存，或明确放弃修改后再离开。
-    </PageAlert>
-    <PageAlert tone="warning">
-      保存将完整替换旧配置，请填写所有需要保留的参数；系统不会回显已有密钥。
-    </PageAlert>
     <p v-if="loading && !config" role="status">正在读取配置版本…</p>
     <form v-else ref="formElement" class="plugin-schema-fields" novalidate @submit.prevent="save">
+      <PageAlert v-if="formErrors.formError.value" tone="danger">{{ formErrors.formError.value }}</PageAlert>
+      <PageAlert v-if="dirty || saving" tone="warning" title="插件配置不能暂存到第三方登录页">
+        配置表单可能包含密钥，系统不会将其写入浏览器恢复草稿。请留在本页完成保存，或明确放弃修改后再离开。
+      </PageAlert>
+      <PageAlert tone="warning">
+        保存将完整替换旧配置，请填写所有需要保留的参数；系统不会回显已有密钥。
+      </PageAlert>
       <template v-for="field in fields" :key="field.key">
         <FormField
           v-if="field.prop.type === 'boolean'"

@@ -84,14 +84,14 @@ type Manifest struct {
 	Data          *DataManifest   `json:"data,omitempty"`
 	ConfigSchema  json.RawMessage `json:"config_schema,omitempty"`
 	SchemaVersion int             `json:"schema_version"`
-	ID            string        `json:"id"`
-	Name          string        `json:"name"`
-	Description   string        `json:"description,omitempty"`
-	Version       string        `json:"version"`
-	Requires      Requirements  `json:"requires"`
-	Capabilities  []string      `json:"capabilities"`
-	Surfaces      []string      `json:"surfaces"`
-	Components    Components    `json:"components"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Description   string          `json:"description,omitempty"`
+	Version       string          `json:"version"`
+	Requires      Requirements    `json:"requires"`
+	Capabilities  []string        `json:"capabilities"`
+	Surfaces      []string        `json:"surfaces"`
+	Components    Components      `json:"components"`
 	Contributions struct {
 		Pages                []Page                  `json:"pages"`
 		Slots                []Slot                  `json:"slots,omitempty"`

@@ -72,11 +72,11 @@ func TestZeroControlLinkWSAuthPublishRevokeAndDiagnostics(t *testing.T) {
 
 	// 2. Connect as a simulated Zero v2 kernel over WebSocket.
 	headers := http.Header{
-		"Authorization":            {"Bearer " + rawKey},
-		"X-Zero-Source-Id":         {fmt.Sprintf("node-%d", node.ID)},
-		"X-Zero-Api-Id":            {"zero.api.v2"},
-		"X-Zero-Version":           {"0.1.0-dev.test"},
-		"X-Zero-Core-Instance-Id":  {"core-ws-1"},
+		"Authorization":           {"Bearer " + rawKey},
+		"X-Zero-Source-Id":        {fmt.Sprintf("node-%d", node.ID)},
+		"X-Zero-Api-Id":           {"zero.api.v2"},
+		"X-Zero-Version":          {"0.1.0-dev.test"},
+		"X-Zero-Core-Instance-Id": {"core-ws-1"},
 	}
 	kernelConn, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
 	if err != nil {

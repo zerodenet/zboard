@@ -59,26 +59,26 @@ type NetworkEntryMembershipChange struct {
 }
 
 type NetworkEntryMutationRequest struct {
-	ListenAddress       *string
-	DeploymentMode      string
-	ID                  uint
-	ExpectedRevision    uint64
-	NodeID              uint
-	EndpointID          uint
-	Name                string
-	Network             string
-	Address             string
-	Port                int
-	PublicPort          int
-	Enabled             bool
+	ListenAddress            *string
+	DeploymentMode           string
+	ID                       uint
+	ExpectedRevision         uint64
+	NodeID                   uint
+	EndpointID               uint
+	Name                     string
+	Network                  string
+	Address                  string
+	Port                     int
+	PublicPort               int
+	Enabled                  bool
 	ReplaceProxyPool         bool
 	ProxyPoolID              *uint
 	ReplaceProxyPoolSelector bool
 	ProxyPoolSelector        string
 	ReplacePath              bool
-	Path                string
-	MembershipChanges   []NetworkEntryMembershipChange
-	CredentialProtocols []string
+	Path                     string
+	MembershipChanges        []NetworkEntryMembershipChange
+	CredentialProtocols      []string
 }
 
 type NetworkEntryMutationChange struct {

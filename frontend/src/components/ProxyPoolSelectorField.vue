@@ -479,8 +479,8 @@ onMounted(() => { void loadPools() })
 }
 .pool-manage-link {
   white-space: nowrap;
-  font-size: var(--text-sm, 0.875rem);
-  color: var(--accent);
+  font-size: 13px;
+  color: var(--primary);
 }
 .pool-selector-card {
   display: grid;
@@ -488,7 +488,7 @@ onMounted(() => { void loadPools() })
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--surface-subtle, var(--panel));
+  background: var(--surface-subtle);
 }
 .pool-selector-head {
   display: flex;
@@ -497,8 +497,8 @@ onMounted(() => { void loadPools() })
   gap: 12px;
 }
 .pool-selector-summary {
-  font-size: var(--text-sm, 0.875rem);
-  color: var(--text-muted);
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 .pool-selector-grid {
   display: grid;
@@ -529,17 +529,17 @@ onMounted(() => { void loadPools() })
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  font-size: var(--text-xs, 0.75rem);
-  background: var(--surface, transparent);
+  font-size: 12px;
+  background: var(--surface);
 }
 .pool-filter-error {
   color: var(--danger);
   margin: 0;
-  font-size: var(--text-sm, 0.875rem);
+  font-size: 13px;
 }
 .muted {
-  color: var(--text-muted);
-  font-size: var(--text-sm, 0.875rem);
+  color: var(--muted-foreground);
+  font-size: 13px;
   margin: 0;
 }
 @media (max-width: 640px) {

@@ -72,3 +72,25 @@ func TestProtocolCredentialPrincipalAndSubscriptionAreStableColumns(t *testing.T
 		}
 	}
 }
+
+func TestProtocolEndpointHooksNormalizeJSONColumnsForMySQL(t *testing.T) {
+	ep := ProtocolEndpoint{ServiceKind: "forward", Name: "entry"}
+	if err := ep.BeforeCreate(nil); err != nil {
+		t.Fatalf("BeforeCreate: %v", err)
+	}
+	if ep.OptionalConfig != "{}" {
+		t.Fatalf("OptionalConfig = %q, want %q", ep.OptionalConfig, "{}")
+	}
+	if ep.Tags != "[]" {
+		t.Fatalf("Tags = %q, want %q", ep.Tags, "[]")
+	}
+
+	ep.OptionalConfig = "   "
+	ep.Tags = ""
+	if err := ep.BeforeSave(nil); err != nil {
+		t.Fatalf("BeforeSave: %v", err)
+	}
+	if ep.OptionalConfig != "{}" || ep.Tags != "[]" {
+		t.Fatalf("BeforeSave did not normalize empty JSON columns: optional=%q tags=%q", ep.OptionalConfig, ep.Tags)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -441,6 +442,15 @@ func (e ProtocolEndpoint) ForwardPublicID() uint {
 	return e.ID
 }
 
+func (e *ProtocolEndpoint) normalizeJSONColumns() {
+	if strings.TrimSpace(e.OptionalConfig) == "" {
+		e.OptionalConfig = "{}"
+	}
+	if strings.TrimSpace(e.Tags) == "" {
+		e.Tags = "[]"
+	}
+}
+
 func (e *ProtocolEndpoint) BeforeCreate(*gorm.DB) error {
 	if e.ServiceKind == "" {
 		e.ServiceKind = "listener"
@@ -456,6 +466,12 @@ func (e *ProtocolEndpoint) BeforeCreate(*gorm.DB) error {
 		_, _ = rand.Read(buf[:])
 		e.RuntimeKey = "fwd-" + hex.EncodeToString(buf[:])
 	}
+	e.normalizeJSONColumns()
+	return nil
+}
+
+func (e *ProtocolEndpoint) BeforeSave(*gorm.DB) error {
+	e.normalizeJSONColumns()
 	return nil
 }
 

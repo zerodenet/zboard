@@ -267,15 +267,15 @@ esac
 exit 9
 `
 			files := map[string]string{
-				filepath.Join(stage, "runtime.json"):  "{}",
-				filepath.Join(stage, "zero.env"):      "ZERO_PANEL_API_KEY=test\n",
-				filepath.Join(etc, "current.json"):    "{}",
-				filepath.Join(bin, "id"):              "#!/bin/sh\necho 0\n",
-				filepath.Join(bin, "flock"):           "#!/bin/sh\nexit 0\n",
-				filepath.Join(bin, "timeout"):         "#!/bin/sh\nshift\nexec \"$@\"\n",
-				filepath.Join(bin, "systemctl"):       "#!/bin/sh\n[ \"$1\" = is-active ] && exit 0\nexit 9\n",
-				filepath.Join(bin, "sha256sum"):       "#!/bin/sh\necho '" + sha + "  file'\n",
-				filepath.Join(bin, "zero"):            zeroStub,
+				filepath.Join(stage, "runtime.json"): "{}",
+				filepath.Join(stage, "zero.env"):     "ZERO_PANEL_API_KEY=test\n",
+				filepath.Join(etc, "current.json"):   "{}",
+				filepath.Join(bin, "id"):             "#!/bin/sh\necho 0\n",
+				filepath.Join(bin, "flock"):          "#!/bin/sh\nexit 0\n",
+				filepath.Join(bin, "timeout"):        "#!/bin/sh\nshift\nexec \"$@\"\n",
+				filepath.Join(bin, "systemctl"):      "#!/bin/sh\n[ \"$1\" = is-active ] && exit 0\nexit 9\n",
+				filepath.Join(bin, "sha256sum"):      "#!/bin/sh\necho '" + sha + "  file'\n",
+				filepath.Join(bin, "zero"):           zeroStub,
 			}
 			for path, body := range files {
 				if err := os.WriteFile(path, []byte(body), 0700); err != nil {

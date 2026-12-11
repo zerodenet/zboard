@@ -30,16 +30,16 @@ func (s NetworkEntryProjection) LoadNetworkEntryProjection(ctx context.Context, 
 		}
 	}
 	type entryRow struct {
-		DeliveryRequired                               bool
-		ListenAddress, PathConfig, ProxyPoolSelector   string
-		ProxyPoolID                                    *uint
-		PoolConfig                            string
-		LandingProtocol, LandingAddress       string
-		LandingPort, LandingPublicPort        int
-		ConfirmationNodeID                    uint
-		ConfirmationMaterial, ConfirmationSHA string
-		TrackingNodeID                        *uint
-		TrackingSHA                           string
+		DeliveryRequired                             bool
+		ListenAddress, PathConfig, ProxyPoolSelector string
+		ProxyPoolID                                  *uint
+		PoolConfig                                   string
+		LandingProtocol, LandingAddress              string
+		LandingPort, LandingPublicPort               int
+		ConfirmationNodeID                           uint
+		ConfirmationMaterial, ConfirmationSHA        string
+		TrackingNodeID                               *uint
+		TrackingSHA                                  string
 
 		DeploymentMode                      string
 		ID, NodeGroupID, NodeID, EndpointID uint

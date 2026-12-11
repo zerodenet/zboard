@@ -79,6 +79,7 @@ describe('form feedback policy', () => {
     const expectedGuardedOwners = [
       'components/TicketCenter.vue',
       'plugins/PluginConfigDialog.vue',
+      'plugins/PluginSchemaConfigForm.vue',
       'views/Certificates.vue',
       'views/ManagedDNS.vue',
       'views/Menus.vue',

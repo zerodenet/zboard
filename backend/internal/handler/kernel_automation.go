@@ -82,16 +82,16 @@ type kernelReconcileRequest struct {
 }
 
 type kernelProbe struct {
-	OperatingSystem string
-	Architecture    string
-	Libc            string
-	Systemd         bool
-	Installed       bool
-	Version         string
-	BinarySHA256    string
-	ConfigSHA256    string
-	ServiceStatus   string
-	ControlStatus   string
+	OperatingSystem  string
+	Architecture     string
+	Libc             string
+	Systemd          bool
+	Installed        bool
+	Version          string
+	BinarySHA256     string
+	ConfigSHA256     string
+	ServiceStatus    string
+	ControlStatus    string
 	DeviceLoad       bool
 	DeviceLoadKnown  bool
 	ControlLink      bool

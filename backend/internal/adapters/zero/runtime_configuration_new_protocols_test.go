@@ -45,7 +45,7 @@ func TestRenderAnyTLSAndTUICInboundsWithManagedCertAndDualCredentials(t *testing
 					Credentials: []network.RuntimeConfigurationCredential{{
 						ID: 1, SubscriptionID: 10, PrincipalKey: "sub:10", Secret: "enc:" + seed, MaterialVersion: 1,
 						PolicyRevision: uint64(now.Add(-time.Minute).UnixMilli()),
-						ListenPort: 8443, PublicPort: 8443, SoleActiveCredential: true,
+						ListenPort:     8443, PublicPort: 8443, SoleActiveCredential: true,
 					}},
 				},
 				{
@@ -58,12 +58,12 @@ func TestRenderAnyTLSAndTUICInboundsWithManagedCertAndDualCredentials(t *testing
 						{
 							ID: 2, SubscriptionID: 10, PrincipalKey: "sub:10", Secret: "enc:" + seed, MaterialVersion: 1,
 							PolicyRevision: uint64(now.Add(-time.Minute).UnixMilli()),
-							ListenPort: 9443, PublicPort: 9443, SoleActiveCredential: true,
+							ListenPort:     9443, PublicPort: 9443, SoleActiveCredential: true,
 						},
 						{
 							ID: 3, SubscriptionID: 11, PrincipalKey: "sub:11", Secret: "enc:legacy-uuid-secret", MaterialVersion: 0,
 							PolicyRevision: uint64(now.Add(-time.Minute).UnixMilli()),
-							ListenPort: 9443, PublicPort: 9443, SoleActiveCredential: true,
+							ListenPort:     9443, PublicPort: 9443, SoleActiveCredential: true,
 						},
 					},
 				},

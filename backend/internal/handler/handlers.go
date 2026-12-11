@@ -732,27 +732,27 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type nodeListItem struct {
-	ID                   uint                         `json:"id"`
-	Name                 string                       `json:"name"`
-	Region               string                       `json:"region"`
-	Address              string                       `json:"address"`
-	Status               int16                        `json:"status"`
-	LifecycleStatus      string                       `json:"lifecycle_status"`
-	ArchivedAt           *time.Time                   `json:"archived_at,omitempty"`
-	IsEnabled            bool                         `json:"is_enabled"`
+	ID                     uint                         `json:"id"`
+	Name                   string                       `json:"name"`
+	Region                 string                       `json:"region"`
+	Address                string                       `json:"address"`
+	Status                 int16                        `json:"status"`
+	LifecycleStatus        string                       `json:"lifecycle_status"`
+	ArchivedAt             *time.Time                   `json:"archived_at,omitempty"`
+	IsEnabled              bool                         `json:"is_enabled"`
 	ConnectorLastSeenAt    *time.Time                   `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline        bool                         `json:"connector_online"`
 	ControlLinkOnline      bool                         `json:"control_link_online"`
 	ControlLinkConnectedAt *time.Time                   `json:"control_link_connected_at,omitempty"`
 	SSHConfigured          bool                         `json:"ssh_configured"`
-	SSHJumpNodeID        *uint                        `json:"ssh_jump_node_id,omitempty"`
-	SSHVerifiedAt        *time.Time                   `json:"ssh_verified_at,omitempty"`
-	KernelState          *model.NodeKernelState       `json:"kernel_state,omitempty"`
-	Observation          networkcap.CounterEvidence   `json:"observation"`
-	EnabledProtocolCount int64                        `json:"enabled_protocol_count"`
-	TrafficUsage         *networkcap.NodeTrafficUsage `json:"traffic_usage"`
-	CreatedAt            time.Time                    `json:"created_at"`
-	UpdatedAt            time.Time                    `json:"updated_at"`
+	SSHJumpNodeID          *uint                        `json:"ssh_jump_node_id,omitempty"`
+	SSHVerifiedAt          *time.Time                   `json:"ssh_verified_at,omitempty"`
+	KernelState            *model.NodeKernelState       `json:"kernel_state,omitempty"`
+	Observation            networkcap.CounterEvidence   `json:"observation"`
+	EnabledProtocolCount   int64                        `json:"enabled_protocol_count"`
+	TrafficUsage           *networkcap.NodeTrafficUsage `json:"traffic_usage"`
+	CreatedAt              time.Time                    `json:"created_at"`
+	UpdatedAt              time.Time                    `json:"updated_at"`
 }
 
 type nodeDetailItem struct {

@@ -47,7 +47,7 @@ defineEmits<{ select: [step: number] }>()
 .ui-step-list {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -56,7 +56,7 @@ defineEmits<{ select: [step: number] }>()
 .ui-step-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 

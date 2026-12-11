@@ -10,8 +10,8 @@ import (
 
 type plainTestCipher struct{}
 
-func (plainTestCipher) Encrypt(plain string) (string, error)   { return plain, nil }
-func (plainTestCipher) Decrypt(cipher string) (string, error)  { return cipher, nil }
+func (plainTestCipher) Encrypt(plain string) (string, error)  { return plain, nil }
+func (plainTestCipher) Decrypt(cipher string) (string, error) { return cipher, nil }
 
 func TestInspectProxyPoolMembers(t *testing.T) {
 	raw := `{

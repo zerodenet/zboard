@@ -72,19 +72,19 @@ type RuntimeConfigurationProxyPool struct {
 }
 
 type RuntimeConfigurationNetworkEntry struct {
-	Address       string
-	PublicPort    int
-	ListenAddress string
-	ID            uint
-	NodeID        uint
-	EndpointID    uint
-	Network       string
+	Address           string
+	PublicPort        int
+	ListenAddress     string
+	ID                uint
+	NodeID            uint
+	EndpointID        uint
+	Network           string
 	Port              int
 	ProxyPoolID       *uint
 	ProxyPoolSelector string
 	PathConfig        string
-	Landing       RuntimeConfigurationLanding
-	ProxyPool     *RuntimeConfigurationProxyPool
+	Landing           RuntimeConfigurationLanding
+	ProxyPool         *RuntimeConfigurationProxyPool
 }
 
 type RuntimePortForward struct {

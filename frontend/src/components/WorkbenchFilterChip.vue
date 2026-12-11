@@ -186,7 +186,7 @@ defineExpose({ close, show })
 <style scoped>
 .workbench-filter-chip,
 .workbench-filter-chip.active { border: 0; border-radius: 0; background: transparent; }
-.workbench-filter-chip-trigger { min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text-secondary); background: var(--card); box-shadow: var(--control-shadow); font-size: 12px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
+.workbench-filter-chip-trigger { min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px dashed var(--border); border-radius: 7px; color: var(--text-secondary); background: var(--card); box-shadow: var(--control-shadow); font-size: 12px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
 .workbench-filter-chip-trigger:hover, .workbench-filter-chip-trigger[aria-expanded='true'] { border-color: var(--input-hover); color: var(--foreground); background: var(--surface-subtle); }
 .workbench-filter-chip-trigger:focus-visible, .workbench-filter-chip-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .workbench-filter-chip-trigger :deep(.ui-icon) { width: 13px; height: 13px; color: var(--muted-foreground); }
