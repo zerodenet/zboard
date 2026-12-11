@@ -31,7 +31,7 @@ func TestParseProtocolEndpointEgressRejectsMultipleAndUnsupportedOutbounds(t *te
 	if _, err := parseProtocolEndpointEgress(links); err == nil {
 		t.Fatal("expected multiple outbound rejection")
 	}
-	if _, err := parseProtocolEndpointEgress(`{"type":"http","server":"proxy.example","port":8080}`); err == nil {
+	if _, err := parseProtocolEndpointEgress(`{"type":"wireguard","server":"proxy.example","port":51820}`); err == nil {
 		t.Fatal("expected unsupported outbound rejection")
 	}
 }

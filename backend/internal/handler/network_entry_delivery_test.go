@@ -203,7 +203,6 @@ func TestNodeGroupCanAssignOnlyNetworkEntryAndRejectStaleOrInvalidUpdates(t *tes
 	}{
 		{`{"expected_revision":0,"network_entry_ids":[]}`, 409},
 		{`{"expected_revision":1,"network_entry_ids":[999999]}`, 400},
-		{`{"expected_revision":1,"network_entry_ids":[]}`, 400},
 	} {
 		w := httptest.NewRecorder()
 		f.h.NodeGroupUpdateHandler(w, announcementRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/node-groups/%d", group.ID), f.admin, tc.body))
@@ -226,5 +225,11 @@ func TestNodeGroupCanAssignOnlyNetworkEntryAndRejectStaleOrInvalidUpdates(t *tes
 	f.h.NodeGroupUpdateHandler(w, announcementRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/node-groups/%d", group.ID), f.admin, `{"expected_revision":1,"protocol_endpoint_ids":[]}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("remove direct access with retained front: %d %s", w.Code, w.Body.String())
+	}
+	// Flexible binding allows clearing the remaining entries on an enabled group.
+	w = httptest.NewRecorder()
+	f.h.NodeGroupUpdateHandler(w, announcementRequest(http.MethodPut, fmt.Sprintf("/api/v1/admin/node-groups/%d", group.ID), f.admin, `{"expected_revision":2,"network_entry_ids":[]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear remaining entries under flexible binding: %d %s", w.Code, w.Body.String())
 	}
 }

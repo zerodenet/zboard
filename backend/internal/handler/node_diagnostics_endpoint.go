@@ -76,10 +76,9 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 	}
 
 	if sshErr != nil {
-		var pendingCount int64
-		_ = h.db.WithContext(r.Context()).Model(&model.NodeConfigPublish{}).Where("node_id = ?", node.ID).Count(&pendingCount).Error
+		hasPending, _ := h.services.HasPendingNodePublication(r.Context(), node.ID)
 		zeroHealthy := controlOnline && (node.KernelState == nil || node.KernelState.ControlStatus != "error")
-		evaluateNodeDiagnosticFromControlPlane(&snapshot, endpoints, zeroHealthy, pendingCount > 0)
+		evaluateNodeDiagnosticFromControlPlane(&snapshot, endpoints, zeroHealthy, hasPending)
 		OK(w, snapshot)
 		return
 	}

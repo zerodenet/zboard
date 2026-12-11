@@ -54,7 +54,7 @@ func seedSQLiteServices(tb testing.TB, serviceCount int) *gorm.DB {
 	traffic := make([]model.ProtocolEndpointUsageDaily, 0, len(endpoints)*30)
 	for i, endpoint := range endpoints {
 		parentID := endpoint.ID
-		entries[i] = model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "external", Protocol: "forward", ParentProtocolID: &parentID, Name: fmt.Sprintf("Forward %05d", i), Address: "entry.example.test", Port: 10000 + i, PublicPort: 10000 + i, ForwardNetwork: "tcp_udp", IsActive: true}
+		entries[i] = model.ProtocolEndpoint{ServiceKind: "forward", DeploymentMode: "external", Protocol: "forward", ParentProtocolID: &parentID, Name: fmt.Sprintf("Forward %05d", i), Address: "entry.example.test", Port: 10000 + i, PublicPort: 10000 + i, ForwardNetwork: "tcp_udp", IsActive: true, SortOrder: i}
 		direct[i] = model.NodeGroupEndpoint{NodeGroupID: group.ID, ProtocolEndpointID: endpoint.ID, SortOrder: i}
 		for _, status := range []string{"failed", "succeeded"} {
 			deployments = append(deployments, model.ProtocolDeployment{NodeID: node.ID, ProtocolEndpointID: endpoint.ID, ConfigRevision: 1, Status: status})

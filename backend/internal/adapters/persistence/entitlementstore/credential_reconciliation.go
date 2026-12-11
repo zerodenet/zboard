@@ -51,6 +51,23 @@ func (s GroupCredentialReconciliation) ReconcileGroup(ctx context.Context, group
 	}
 	var subscriptions []model.Subscription
 	if err := RunCredentialTransaction(ctx, s.DB, func(tx *gorm.DB) error {
+		var groupEndpointIDs []uint
+		if err := tx.Model(&model.NodeGroupEndpoint{}).
+			Where("node_group_id = ?", groupID).
+			Order("protocol_endpoint_id ASC").
+			Pluck("protocol_endpoint_id", &groupEndpointIDs).Error; err != nil {
+			return err
+		}
+		if len(groupEndpointIDs) > 0 {
+			var lockedEndpoints []model.ProtocolEndpoint
+			if err := credentialstore.CurrentResourceReadError(tx.Clauses(credentialstore.CurrentResourceReadLock(tx)).
+				Select("id").
+				Where("id IN ?", groupEndpointIDs).
+				Order("id ASC").
+				Find(&lockedEndpoints).Error); err != nil {
+				return err
+			}
+		}
 		active := tx.Model(&model.Subscription{}).
 			Where(credentialstore.SubscriptionGroupMatch("subscriptions", "?"), groupID, groupID).
 			Where("status = ? AND end_at > ? AND flow_used < flow_total", "active", now)

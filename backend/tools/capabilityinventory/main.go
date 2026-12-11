@@ -122,6 +122,8 @@ var explicitModelOwners = map[string]string{
 	"ManagedCertificate":                 "network",
 	"ManagedDNSRecord":                   "network",
 	"NetworkEntry":                       "resources",
+	"NetworkEntryFlowCursor":             "metering",
+	"NetworkEntryHour":                   "metering",
 	"Node":                               "resources",
 	"NetworkEntryDeliveryConfirmation":   "resources",
 	"CredentialDeliveryConfirmation":     "resources",
@@ -261,7 +263,9 @@ var explicitRuntimeSiteOwners = map[string]string{
 	"internal/handler/certificate_management.go":                            "network",
 	"internal/handler/kernel_activation.go":                                 "resources",
 	"internal/handler/runtime_jobs.go":                                      "jobs",
+	"internal/handler/ssh_session_reuse.go":                                 "resources",
 	"internal/handler/ssh_terminal.go":                                      "resources",
+	"internal/handler/zero_control_link.go":                                 "network",
 	"internal/plugins/manager.go":                                           "extensions",
 	"internal/plugins/storage_host.go":                                      "extensions",
 	"internal/plugins/ui_composition.go":                                    "extensions",
@@ -309,6 +313,7 @@ var explicitRoutePrefixes = []struct {
 	Owner  string
 }{
 	{"/api/zero/events", "metering"},
+	{"/api/zero/control/ws", "network"},
 	{"/api/v1/files", "experience"},
 	{"/media", "experience"},
 	{"/api/v1/navigation", "experience"},

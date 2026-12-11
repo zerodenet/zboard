@@ -15,7 +15,7 @@ COPYSTORE = './internal/adapters/persistence/platformstore'
 TEST_NAME = re.compile(r'Test\w+\Z')
 # The Go timeout applies to a whole package, not each test. Bound accumulated
 # fixture cost without increasing that timeout or excluding any discovered test.
-MAX_PACKAGE_TESTS = 32
+MAX_PACKAGE_TESTS = 16
 
 
 def read_events(path):

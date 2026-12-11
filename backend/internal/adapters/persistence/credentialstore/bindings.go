@@ -10,7 +10,7 @@ import (
 // Current membership is shared by authorization and transient material views.
 // Forward access grants its landing authentication without exposing that direct
 // landing address to the subscriber.
-const CredentialMembershipSQL = `(SELECT membership.node_group_id,
+const CredentialMembershipSQL = `(SELECT DISTINCT membership.node_group_id,
 CASE WHEN endpoint.service_kind = 'forward' THEN endpoint.parent_protocol_id ELSE endpoint.id END AS protocol_endpoint_id
 FROM node_group_endpoints AS membership
 JOIN protocol_endpoints AS endpoint ON endpoint.id = membership.protocol_endpoint_id

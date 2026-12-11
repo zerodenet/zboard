@@ -31,7 +31,7 @@ func TestNodeDeletionHTTPRetainsChildExecutionEvidence(t *testing.T) {
 	mockDeletionDNS(t, func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(500) })
 	w := httptest.NewRecorder()
 	f.h.NodeCascadeDeleteHandler(w, announcementRequest(http.MethodDelete, fmt.Sprintf("/api/v1/nodes/%d", node.ID), f.admin, ""))
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"unverified_jobs":1`) {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"running_jobs"`) {
 		t.Fatalf("missing blocking outcome: %d %s", w.Code, w.Body.String())
 	}
 	if calls != 0 {

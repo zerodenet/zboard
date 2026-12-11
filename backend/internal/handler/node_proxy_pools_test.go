@@ -159,8 +159,8 @@ func TestSharedPoolReferencesAcrossNodesRemainProtected(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	w = poolRequest(t, f, "DELETE", fmt.Sprintf("/api/v1/admin/node-proxy-pools/%d", pool.ID), nil, f.h.NodeProxyPoolsHandler)
-	if w.Code != 400 {
-		t.Fatal("deleted referenced pool")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict deleting referenced pool, got %d %s", w.Code, w.Body.String())
 	}
 	if _, err := f.h.proxyPoolPath(f.h.db, pool.ID, b.NodeID, "tcp"); err != nil {
 		t.Fatal("shared pool cannot be reused by another server", err)
@@ -345,7 +345,7 @@ func TestForwardServiceMembershipChangesAreAtomicAndQueueCredentialReconcile(t *
 	if err != nil || len(memberships) != 1 || memberships[0].NodeGroupID != group.ID {
 		t.Fatal("forward grant not readable")
 	}
-	f.h.db.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ?", group.ID).Count(&count)
+	f.h.db.Model(&model.NodeGroupEndpoint{}).Where("node_group_id = ? AND protocol_endpoint_id = ?", group.ID, b.ID).Count(&count)
 	if count != 0 {
 		t.Fatal("grant added B direct access")
 	}

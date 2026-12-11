@@ -999,11 +999,18 @@ func prepareNodePublicationMigrationTables(db *sql.DB) error {
 	if baselineApplied == 0 {
 		return nil
 	}
+	var unifiedApplied int
+	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = ?", unifiedProtocolServicesVersion).Scan(&unifiedApplied); err != nil {
+		return fmt.Errorf("inspect unified protocol services migration state: %w", err)
+	}
 	statements, err := nodePublicationBaselineStatements()
 	if err != nil {
 		return err
 	}
 	for _, statement := range statements {
+		if unifiedApplied > 0 && (strings.HasPrefix(statement, "CREATE TABLE `network_entries`") || strings.HasPrefix(statement, "CREATE TABLE `node_group_network_entries`")) {
+			continue
+		}
 		if _, err := db.Exec(strings.Replace(statement, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)); err != nil {
 			return fmt.Errorf("prepare node publication migration table: %w", err)
 		}

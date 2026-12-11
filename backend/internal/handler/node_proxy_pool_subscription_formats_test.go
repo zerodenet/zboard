@@ -44,7 +44,7 @@ func TestProxyPoolAdditionalFormats(t *testing.T) {
 }
 func TestProxyPoolRejectsUnsupportedConversion(t *testing.T) {
 	for _, raw := range []string{
-		`{"outbounds":[{"type":"shadowsocks","server":"x","server_port":443,"method":"aes-128-gcm","password":"p"},{"type":"tuic","server":"x","server_port":443}]}`,
+		`{"outbounds":[{"type":"shadowsocks","server":"x","server_port":443,"method":"aes-128-gcm","password":"p"},{"type":"wireguard","server":"x","server_port":443}]}`,
 		`{"outbounds":[{"type":"shadowsocks","server":"x","server_port":443,"plugin":"obfs-local"}]}`,
 		`{"outbounds":[{"type":"vless","server":"x","server_port":443,"transport":{"type":"quic"}}]}`,
 		"ss://aes-128-gcm:password@host:443?plugin=obfs-local", "hy2://password@host:443?obfs=salamander", "vless://id@host:443?type=kcp",

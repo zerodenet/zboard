@@ -428,15 +428,7 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 		go func() {
 			touchCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			updates := map[string]any{
-				"connector_last_seen_at": at,
-				"last_seen_at":           at,
-				"is_online":              true,
-			}
-			if kernelVersion != "" {
-				updates["version"] = strings.TrimPrefix(kernelVersion, "v")
-			}
-			_ = h.db.WithContext(touchCtx).Model(&model.Node{}).Where("id = ?", eventNode.ID).Updates(updates).Error
+			_ = h.services.TouchControlLink(touchCtx, eventNode.ID, at, kernelVersion)
 		}()
 	}
 	touchDB(session.connectedAt)
