@@ -66,6 +66,6 @@ describe('UnifiedServiceMultiLookup', () => {
     expect(wrapper.text()).toContain('JP VLESS')
     expect(wrapper.text()).toContain('HK->JP Entry')
     expect(wrapper.text()).toContain('已选 2 个协议服务')
-    expect(wrapper.text()).toContain('直连 1 · 前置 1')
+    expect(wrapper.text()).not.toContain('直连 1 · 前置 1')
   })
 })

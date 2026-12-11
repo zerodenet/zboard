@@ -205,3 +205,147 @@ func TestConfigurationReconciliationAndPublishSupportZeroV2WithoutConfigRevision
 		})
 	}
 }
+
+func TestConfigurationPublishHandlesZeroV2CommittedRetirementUnconfirmed(t *testing.T) {
+	sha := strings.Repeat("e", 64)
+	for _, tc := range []struct {
+		name              string
+		reloadExit        string
+		reloadMessage     string
+		expectSuccess     bool
+		expectUnconfirmed bool
+		expectPendingLeft bool
+	}{
+		{
+			name:              "committed with unconfirmed business termination finishes cleanly",
+			reloadExit:        "1",
+			reloadMessage:     "configuration committed; endpoint business termination was not confirmed; query current state",
+			expectSuccess:     true,
+			expectUnconfirmed: true,
+			expectPendingLeft: false,
+		},
+		{
+			name:              "other committed finalization failure stays uncertain with pending guard",
+			reloadExit:        "1",
+			reloadMessage:     "configuration committed; source finalization failed; query current state",
+			expectSuccess:     false,
+			expectUnconfirmed: false,
+			expectPendingLeft: true,
+		},
+		{
+			name:              "regular reload failure exits non-zero with pending guard",
+			reloadExit:        "1",
+			reloadMessage:     "bind address already in use",
+			expectSuccess:     false,
+			expectUnconfirmed: false,
+			expectPendingLeft: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			stage := filepath.Join(root, "stage")
+			bin := filepath.Join(root, "bin")
+			etc := filepath.Join(root, "etc")
+			state := filepath.Join(root, "state")
+			for _, dir := range []string{stage, bin, etc, state} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			zeroStub := `#!/bin/sh
+case "$1" in
+  validate) exit 0 ;;
+  status)
+    printf '{\n  "runtime": {\n    "core_instance_id": "core-v2"\n  }\n}\n'
+    exit 0
+    ;;
+  reload)
+    printf '%s\n' ` + shellQuote(tc.reloadMessage) + ` >&2
+    exit ` + tc.reloadExit + `
+    ;;
+esac
+exit 9
+`
+			files := map[string]string{
+				filepath.Join(stage, "runtime.json"):  "{}",
+				filepath.Join(stage, "zero.env"):      "ZERO_PANEL_API_KEY=test\n",
+				filepath.Join(etc, "current.json"):    "{}",
+				filepath.Join(bin, "id"):              "#!/bin/sh\necho 0\n",
+				filepath.Join(bin, "flock"):           "#!/bin/sh\nexit 0\n",
+				filepath.Join(bin, "timeout"):         "#!/bin/sh\nshift\nexec \"$@\"\n",
+				filepath.Join(bin, "systemctl"):       "#!/bin/sh\n[ \"$1\" = is-active ] && exit 0\nexit 9\n",
+				filepath.Join(bin, "sha256sum"):       "#!/bin/sh\necho '" + sha + "  file'\n",
+				filepath.Join(bin, "zero"):            zeroStub,
+			}
+			for path, body := range files {
+				if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replace := strings.NewReplacer(
+				"/usr/local/bin/zero", filepath.Join(bin, "zero"),
+				"/etc/zerodenet", etc,
+				"/var/lib/zerodenet", state,
+				controlSocket, filepath.Join(root, "control.sock"),
+			)
+			script := replace.Replace(BuildConfigurationPublishScript(stage, sha, 42))
+			cmd := exec.Command("bash")
+			cmd.Stdin = strings.NewReader(script)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			output := string(out)
+			if (err == nil) != tc.expectSuccess {
+				t.Fatalf("success=%t want=%t err=%v output=%s", err == nil, tc.expectSuccess, err, output)
+			}
+			if strings.Contains(output, "ZBOARD_CONFIG_RETIREMENT_UNCONFIRMED=1") != tc.expectUnconfirmed {
+				t.Fatalf("retirement marker mismatch output=%s", output)
+			}
+			if strings.Contains(output, "ZBOARD_CONFIG_APPLIED="+sha) != tc.expectSuccess {
+				t.Fatalf("applied marker mismatch output=%s", output)
+			}
+			_, pendingErr := os.Stat(filepath.Join(state, "zboard-config.pending"))
+			if (pendingErr == nil) != tc.expectPendingLeft {
+				t.Fatalf("pending exists=%t want=%t", pendingErr == nil, tc.expectPendingLeft)
+			}
+			if tc.expectSuccess {
+				// Confirm read-only reconciliation immediately recognizes the receipt.
+				reconcileCmd := exec.Command("bash")
+				reconcileCmd.Stdin = strings.NewReader(replace.Replace(buildConfigurationReconciliationScript(sha)))
+				reconcileCmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+				reconcileOut, reconcileErr := reconcileCmd.CombinedOutput()
+				if reconcileErr != nil || !strings.Contains(string(reconcileOut), "ZBOARD_CONFIG_APPLIED="+sha) {
+					t.Fatalf("reconcile after unconfirmed retirement failed: err=%v output=%s", reconcileErr, reconcileOut)
+				}
+			}
+		})
+	}
+}
+
+func TestConfigurationPublisherDistinguishesPartialCommitErrorAndRetirementNotice(t *testing.T) {
+	sha := strings.Repeat("f", 64)
+	t.Run("committed with retirement notice succeeds", func(t *testing.T) {
+		session := &kernelRemoteSessionStub{
+			runOutputAt: map[int]string{
+				3: "ZBOARD_CONFIG_PHASE=reload\nconfiguration committed; endpoint business termination was not confirmed; query current state\nZBOARD_CONFIG_RETIREMENT_UNCONFIRMED=1\nZBOARD_CONFIG_COMMITTED=" + sha + "\nZBOARD_CONFIG_APPLIED=" + sha + "\n",
+			},
+		}
+		result, err := (ConfigurationPublisher{Dialer: &kernelRemoteDialerStub{session: session}}).Publish(context.Background(), ConfigurationPublishRequest{
+			DeploymentID: 7, RuntimeConfig: []byte("{}"), ConfigSHA256: sha, ConnectorKey: "secret",
+		})
+		if err != nil || !result.Committed || !result.RetirementUnconfirmed || result.MayHaveApplied {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+	})
+	t.Run("other committed finalization failure returns uncertain outcome", func(t *testing.T) {
+		session := &kernelRemoteSessionStub{
+			runErrorAt:     3,
+			runErrorOutput: "ZBOARD_CONFIG_PHASE=reload\nconfiguration committed; source finalization failed; query current state\n",
+		}
+		result, err := (ConfigurationPublisher{Dialer: &kernelRemoteDialerStub{session: session}}).Publish(context.Background(), ConfigurationPublishRequest{
+			DeploymentID: 7, RuntimeConfig: []byte("{}"), ConfigSHA256: sha, ConnectorKey: "secret",
+		})
+		if !errors.Is(err, network.ErrConfigurationOutcomeUnknown) || !strings.Contains(err.Error(), "Zero 已提交新配置但收尾未完全确认") || !result.MayHaveApplied {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+	})
+}

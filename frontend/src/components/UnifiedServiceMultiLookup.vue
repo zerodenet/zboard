@@ -5,7 +5,6 @@
         <UiIcon name="search" />
         <UiInput v-model.trim="search" placeholder="搜索协议服务名称、地址或节点" aria-label="搜索协议服务" maxlength="100" />
       </div>
-      <UiTabs v-model="kindFilter" :items="kindItems" label="服务类型筛选" />
     </div>
 
     <p v-if="error" class="lookup-error" role="alert"><UiIcon name="alert" />{{ error }}</p>
@@ -31,12 +30,7 @@
           @update:model-value="toggleItem(item, Boolean($event))"
         />
         <span>
-          <strong>
-            <StatusBadge :tone="item.service_kind === 'forward' ? 'info' : 'neutral'">
-              {{ item.service_kind === 'forward' ? '前置' : '直连' }}
-            </StatusBadge>
-            {{ item.name }}
-          </strong>
+          <strong>{{ item.name }}</strong>
           <small>{{ serviceLocation(item) }} · {{ (item.protocol || '').toUpperCase() }} · {{ item.address }}:{{ item.public_port || item.port }}</small>
         </span>
         <em>{{ formatMultiplier(item.multiplier_milli) }}×</em>
@@ -57,25 +51,23 @@
     <section class="lookup-selected">
       <header>
         <strong>已选 {{ totalSelected }} 个协议服务</strong>
-        <span class="muted">直连 {{ endpointIds.length }} · 前置 {{ entryIds.length }}</span>
       </header>
       <div v-if="totalSelected" class="selection-chips">
         <span v-for="chip in visibleChips" :key="chip.key">
-          <em class="chip-kind">{{ chip.kind === 'forward' ? '前置' : '直连' }}</em>
           {{ chip.label }}
           <UiButton
             variant="ghost"
             size="sm"
             icon
             type="button"
-            :aria-label="`移除${chip.kind === 'forward' ? '前置' : '直连'}服务 ${chip.id}`"
+            :aria-label="`移除协议服务 ${chip.id}`"
             @click="removeSelected(chip.kind, chip.id)"
           >
             <UiIcon name="close" />
           </UiButton>
         </span>
       </div>
-      <p v-else>请从上方搜索结果中选择需要交付的协议服务（支持直连协议与前置转发统一分配）。</p>
+      <p v-else>请从上方搜索结果中选择需要交付的协议服务。</p>
       <nav v-if="selectedPageCount > 1" class="selected-pagination" aria-label="已选协议服务分页">
         <span aria-live="polite">第 {{ selectedStart + 1 }}–{{ selectedEnd }} 项，共 {{ totalSelected }} 项</span>
         <div>
@@ -90,13 +82,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchProtocolEndpointsPage, type ProtocolEndpointListItem } from '../api/client'
-import StatusBadge from './StatusBadge.vue'
 import TablePager from './TablePager.vue'
 import UiButton from './UiButton.vue'
 import UiCheckbox from './UiCheckbox.vue'
 import UiIcon from './UiIcon.vue'
 import UiInput from './UiInput.vue'
-import UiTabs from './UiTabs.vue'
 
 const props = defineProps<{
   endpointIds: number[]
@@ -108,12 +98,6 @@ const emit = defineEmits<{
   'update:entryIds': [value: number[]]
 }>()
 
-const kindItems = [
-  { value: 'all', label: '全部服务' },
-  { value: 'listener', label: '直连协议' },
-  { value: 'forward', label: '前置转发' },
-]
-const kindFilter = ref<'all' | 'listener' | 'forward'>('all')
 const search = ref('')
 const resultOffset = ref(0)
 const resultLimit = ref(25)
@@ -143,7 +127,7 @@ const allChips = computed(() => {
   for (const id of props.entryIds) {
     const key = `forward:${id}`
     const item = known.value[key]
-    chips.push({ key, kind: 'forward', id, label: item ? `${serviceLocation(item)} / ${item.name}` : `前置 #${id}` })
+    chips.push({ key, kind: 'forward', id, label: item ? `${serviceLocation(item)} / ${item.name}` : `协议 #${id}` })
   }
   return chips
 })
@@ -244,7 +228,7 @@ async function loadResults() {
   try {
     const page = await fetchProtocolEndpointsPage(
       {
-        serviceKind: kindFilter.value,
+        serviceKind: 'all',
         q: search.value || undefined,
         active: true,
         limit: resultLimit.value,
@@ -297,10 +281,6 @@ watch(search, () => {
   loading.value = true
   window.clearTimeout(timer)
   timer = window.setTimeout(loadResults, 250)
-})
-watch(kindFilter, () => {
-  resultOffset.value = 0
-  void loadResults()
 })
 watch(() => [props.endpointIds.slice(), props.entryIds.slice()], () => {
   if (selectedPage.value > selectedPageCount.value) selectedPage.value = selectedPageCount.value

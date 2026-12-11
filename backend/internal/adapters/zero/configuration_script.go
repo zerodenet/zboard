@@ -74,7 +74,19 @@ printf '%%s %%s %%s applying\n' "$core" "$pending_rev" "$expected_sha" > "$pendi
 chmod 0600 "$pending.next"
 mv -f "$pending.next" "$pending"
 phase reload
-/usr/local/bin/zero reload "$stage/runtime.json" --socket %s
+reload_status=0
+reload_output=$(/usr/local/bin/zero reload "$stage/runtime.json" --socket %s 2>&1) || reload_status=$?
+if [ -n "$reload_output" ]; then printf '%%s\n' "$reload_output"; fi
+if [ "$reload_status" -ne 0 ]; then
+  case "$reload_output" in
+    *"configuration committed"*"endpoint business termination was not confirmed"*)
+      printf 'ZBOARD_CONFIG_RETIREMENT_UNCONFIRMED=1\n'
+      ;;
+    *)
+      exit "$reload_status"
+      ;;
+  esac
+fi
 phase acknowledged
 runtime_identity
 test "$core" = "$before_core"

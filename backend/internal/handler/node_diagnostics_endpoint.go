@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 )
@@ -35,8 +36,8 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	now := time.Now().UTC()
-	controlOnline := (node.ConnectorLastSeenAt != nil && !node.ConnectorLastSeenAt.Before(now.Add(-2*time.Minute))) ||
-		(node.ControlPullLastSeenAt != nil && !node.ControlPullLastSeenAt.Before(now.Add(-2*time.Minute)))
+	controlSession := h.controlLinkHub().Get(node.ID)
+	controlOnline := controlSession != nil || (node.ConnectorLastSeenAt != nil && !node.ConnectorLastSeenAt.Before(now.Add(-2*time.Minute)))
 	sshErr := h.validateNodeSSH(node)
 	if sshErr != nil && !controlOnline {
 		BadRequest(w, "节点尚未完成 SSH 验证且 Zero 控制面未在线，无法运行诊断")
@@ -54,6 +55,26 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 	}
 
 	snapshot := newNodeDiagnosticSnapshot(node.ID, endpoints)
+
+	// Priority 1: Zero's live outbound reverse control link (`api.control.connect`).
+	// Verifies runtime health and active listeners directly from Zero with zero SSH.
+	if controlSession != nil {
+		diagCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		client := controlSession.Client()
+		health, healthErr := client.HealthContext(diagCtx)
+		var cfg zeroadapter.ControlConfigSnapshot
+		var cfgErr error
+		if healthErr == nil && health.IsHealthy() {
+			cfg, cfgErr = client.ConfigContext(diagCtx)
+		}
+		cancel()
+		if healthErr == nil && health.IsHealthy() && cfgErr == nil {
+			evaluateNodeDiagnosticFromControlListeners(&snapshot, endpoints, cfg.Listeners)
+			OK(w, snapshot)
+			return
+		}
+	}
+
 	if sshErr != nil {
 		var pendingCount int64
 		_ = h.db.WithContext(r.Context()).Model(&model.NodeConfigPublish{}).Where("node_id = ?", node.ID).Count(&pendingCount).Error
@@ -62,8 +83,37 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 		OK(w, snapshot)
 		return
 	}
+
 	snapshot.Source = "ssh"
-	output, _, err := h.execNodeDiagnosticCommand(node, nodeDiagnosticCommand, normalizeSSHPrivilegeMode(node.SSHPrivilegeMode) != sshPrivilegeNone)
+	diagCtx, cancel := context.WithTimeout(r.Context(), nodeDiagnosticSnapshotTimeout)
+	defer cancel()
+	diagCtx, releaseSSH := withSharedNodeSSH(diagCtx, node.ID)
+	defer releaseSSH()
+	privileged := normalizeSSHPrivilegeMode(node.SSHPrivilegeMode) != sshPrivilegeNone
+
+	// Priority 2: SSH stream-local to Zero's local control socket + `ss` listeners.
+	if session, dialErr := (zeroKernelRemoteDialer{h: h, node: node}).Dial(diagCtx); dialErr == nil {
+		defer session.Close()
+		if opener, ok := session.(zeroadapter.ControlSocketOpener); ok {
+			probeCtx, probeCancel := context.WithTimeout(diagCtx, 3*time.Second)
+			health, healthErr := zeroadapter.ProbeControlHealth(probeCtx, opener)
+			probeCancel()
+			if healthErr == nil && health.IsHealthy() {
+				output, _, err := h.execSSHCommandWithPrivilegeContext(diagCtx, node, nodeDiagnosticListenersCommand, privileged)
+				if err != nil {
+					markNodeDiagnosticSSHUnavailable(&snapshot)
+					snapshot.Checks.Zero = nodeDiagnosticHealthy
+					OK(w, snapshot)
+					return
+				}
+				evaluateNodeDiagnosticListeners(&snapshot, endpoints, extractNodeDiagnosticSection(output, "SS"))
+				OK(w, snapshot)
+				return
+			}
+		}
+	}
+
+	output, _, err := h.execSSHCommandWithPrivilegeContext(diagCtx, node, nodeDiagnosticCommand, privileged)
 	if err != nil {
 		markNodeDiagnosticSSHUnavailable(&snapshot)
 		if controlOnline {
@@ -74,10 +124,4 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 	}
 	evaluateNodeDiagnosticSnapshot(&snapshot, endpoints, output)
 	OK(w, snapshot)
-}
-
-func (h *handlers) execNodeDiagnosticCommand(node model.Node, command string, privileged bool) (string, time.Duration, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), nodeDiagnosticSnapshotTimeout)
-	defer cancel()
-	return h.execSSHCommandWithPrivilegeContext(ctx, node, command, privileged)
 }

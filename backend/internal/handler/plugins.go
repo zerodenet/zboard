@@ -182,6 +182,17 @@ func (h *handlers) AdminPluginOperationsHandler(w http.ResponseWriter, r *http.R
 	}
 	OK(w, items)
 }
+func (h *handlers) AdminPluginLogsHandler(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.requireAdmin(w, r); err != nil {
+		return
+	}
+	view, err := h.pluginManager.Logs(pathvar.Vars(r)["id"])
+	if err != nil {
+		pluginError(w, err)
+		return
+	}
+	OK(w, view)
+}
 func (h *handlers) AdminPluginMarketHandler(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.requireAdmin(w, r)
 	if err != nil {

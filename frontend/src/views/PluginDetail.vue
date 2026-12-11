@@ -41,6 +41,28 @@
         </div>
         <PluginDataPanel :plugin="plugin" />
       </section>
+      <section v-else-if="tab === 'logs'" class="plugin-detail">
+        <header>
+          <div>
+            <h2>运行日志</h2>
+            <p class="plugin-logs-subtitle">保留当前进程实例最近 200 条脱敏日志，仅驻留内存，宿主重启后清空。</p>
+          </div>
+          <UiButton variant="secondary" size="sm" :disabled="logsLoading" @click="loadLogs">刷新日志</UiButton>
+        </header>
+        <PageAlert v-if="logsError" tone="danger">{{ logsError }}</PageAlert>
+        <p v-if="logsLoading && !pluginLogs.lines.length" role="status">正在读取运行日志…</p>
+        <p v-else-if="!pluginLogs.lines.length && !logsError">暂无运行日志。仅当服务端插件进程输出诊断或告警信息时才会记录。</p>
+        <template v-else>
+          <p v-if="pluginLogs.truncated" class="plugin-logs-truncated">日志已超出环形缓冲上限，仅展示最新 {{ pluginLogs.lines.length }} 条。</p>
+          <div class="plugin-logs-panel" role="log" aria-live="off">
+            <div v-for="(entry, index) in pluginLogs.lines" :key="`${entry.timestamp}-${index}`" class="plugin-log-row">
+              <span class="plugin-log-time">{{ formatDateTime(entry.timestamp) }}</span>
+              <span class="plugin-log-stream" :data-stream="entry.stream">{{ entry.stream }}</span>
+              <span class="plugin-log-message">{{ entry.message }}</span>
+            </div>
+          </div>
+        </template>
+      </section>
       <section v-else class="plugin-detail">
         <header><h2>最近操作</h2><UiButton variant="secondary" :disabled="opsLoading" @click="loadOperations">刷新记录</UiButton></header>
         <PageAlert v-if="opsError" tone="danger">{{ opsError }}</PageAlert>
@@ -65,24 +87,38 @@ import AdminPageNavigation from '../components/AdminPageNavigation.vue'
 import PageAlert from '../components/PageAlert.vue'
 import UiButton from '../components/UiButton.vue'
 import TransientFeedback from '../components/TransientFeedback.vue'
-import { fetchPluginOperations, pluginStateLabel, surfaceLabel, pluginBusinessLabel, capabilityLabel } from '../api/plugins'
+import { fetchPluginLogs, fetchPluginOperations, pluginStateLabel, surfaceLabel, pluginBusinessLabel, capabilityLabel, type PluginLogsView } from '../api/plugins'
 import { useRemoteResource } from '../composables/useRemoteResource'
 import { usePluginDetail, usePluginActions, pluginDetailPath, hasPluginConfig, actionLabels, canPluginRun } from '../plugins/usePluginManagement'
 import '../styles/plugins.css'
 const route = useRoute()
 const { data: plugin, loading, error, load } = usePluginDetail()
-const tabs = [{ id: 'overview', label: '概览' }, { id: 'versions', label: '版本管理' }, { id: 'operations', label: '操作记录' }]
-const tab = computed(() => route.query.tab === 'data' ? 'versions' : ['versions', 'operations'].includes(String(route.query.tab)) ? String(route.query.tab) : 'overview')
+const tabs = [{ id: 'overview', label: '概览' }, { id: 'versions', label: '版本管理' }, { id: 'operations', label: '操作记录' }, { id: 'logs', label: '运行日志' }]
+const tab = computed(() => route.query.tab === 'data' ? 'versions' : ['versions', 'operations', 'logs'].includes(String(route.query.tab)) ? String(route.query.tab) : 'overview')
 const { data: operations, loading: opsLoading, error: opsError, load: loadOperations, reset: resetOperations } = useRemoteResource({
   initial: (): Awaited<ReturnType<typeof fetchPluginOperations>> => [],
   fetch: ({ signal }) => fetchPluginOperations(String(route.params.pluginId), signal), errorMessage: '无法读取操作记录，请重试。',
+})
+const { data: pluginLogs, loading: logsLoading, error: logsError, load: loadLogs, reset: resetLogs } = useRemoteResource<PluginLogsView>({
+  initial: () => ({ plugin_id: '', lines: [], truncated: false }),
+  fetch: ({ signal }) => fetchPluginLogs(String(route.params.pluginId), signal),
+  errorMessage: '无法读取运行日志，请重试。',
 })
 const operationPage = ref(1)
 const operationPages = computed(() => Math.max(1, Math.ceil(operations.value.length / 10)))
 const visibleOperations = computed(() => operations.value.slice((operationPage.value - 1) * 10, operationPage.value * 10))
 watch(operations, () => { operationPage.value = 1 })
-const { busy, error: actionError, message, act } = usePluginActions(async () => { await load(); if (tab.value === 'operations') await loadOperations() })
-watch(() => [route.params.pluginId, tab.value], () => { resetOperations(); if (tab.value === 'operations') void loadOperations() }, { immediate: true })
+const { busy, error: actionError, message, act } = usePluginActions(async () => {
+  await load()
+  if (tab.value === 'operations') await loadOperations()
+  if (tab.value === 'logs') await loadLogs()
+})
+watch(() => [route.params.pluginId, tab.value], () => {
+  resetOperations()
+  resetLogs()
+  if (tab.value === 'operations') void loadOperations()
+  if (tab.value === 'logs') void loadLogs()
+}, { immediate: true })
 watch(() => route.params.pluginId, () => { actionError.value = ''; message.value = '' })
 const operationStateLabels: Record<string, string> = { pending: '等待中', running: '进行中', succeeded: '已完成', completed: '已完成', failed: '失败', interrupted: '已中断' }
 </script>

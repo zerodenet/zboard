@@ -1,16 +1,18 @@
-export type PathProtocol = 'socks5' | 'shadowsocks' | 'vmess' | 'vless' | 'trojan' | 'hysteria2' | 'mieru'
+export type PathProtocol = 'socks5' | 'http' | 'shadowsocks' | 'vmess' | 'vless' | 'trojan' | 'hysteria2' | 'anytls' | 'tuic' | 'mieru'
 
 export const pathProtocolOptions = [
   { label: 'Shadowsocks', value: 'shadowsocks' }, { label: 'VMess', value: 'vmess' },
   { label: 'VLESS', value: 'vless' }, { label: 'Trojan', value: 'trojan' },
-  { label: 'Hysteria2', value: 'hysteria2' }, { label: 'SOCKS5', value: 'socks5' },
-  { label: 'Mieru', value: 'mieru' },
+  { label: 'Hysteria2', value: 'hysteria2' }, { label: 'AnyTLS', value: 'anytls' },
+  { label: 'TUIC v5', value: 'tuic' }, { label: 'SOCKS5', value: 'socks5' },
+  { label: 'HTTP', value: 'http' }, { label: 'Mieru', value: 'mieru' },
 ]
 
 export function emptyPathNode() {
   return { protocol: 'shadowsocks' as PathProtocol, server: '', port: 443, username: '', password: '', id: '',
     cipher: 'chacha20-ietf-poly1305', security: 'none', serverName: '', insecure: false, fingerprint: '',
-    publicKey: '', shortID: '', flow: '', transport: 'tcp', path: '/', host: '', serviceName: '' }
+    publicKey: '', shortID: '', flow: '', transport: 'tcp', path: '/', host: '', serviceName: '',
+    splitMode: 'auto', congestionControl: 'bbr', udpRelayMode: 'native' }
 }
 export type PathNodeForm = ReturnType<typeof emptyPathNode>
 
@@ -18,15 +20,16 @@ export function buildPathNode(form: PathNodeForm, validate = true): Record<strin
   if (validate) {
     if (!form.server.trim()) throw new Error('请填写代理节点地址。')
     if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) throw new Error('代理节点端口必须为 1–65535。')
-    if (['vless', 'vmess'].includes(form.protocol) && !form.id.trim()) throw new Error('请填写代理节点 UUID。')
-    if (['shadowsocks', 'trojan', 'hysteria2', 'mieru'].includes(form.protocol) && !form.password) throw new Error('请填写代理节点密码。')
+    if (['vless', 'vmess', 'tuic'].includes(form.protocol) && !form.id.trim()) throw new Error('请填写代理节点 UUID。')
+    if (['shadowsocks', 'trojan', 'hysteria2', 'anytls', 'tuic', 'mieru'].includes(form.protocol) && !form.password) throw new Error('请填写代理节点密码。')
     if (form.protocol === 'vless' && form.security === 'reality' && !form.publicKey.trim()) throw new Error('请填写 Reality 公钥。')
     if (form.transport === 'grpc' && ['vless', 'vmess'].includes(form.protocol) && !form.serviceName.trim()) throw new Error('请填写 gRPC 服务名。')
   }
   const protocol: Record<string, unknown> = { type: form.protocol, server: form.server.trim(), port: form.port }
   if (['vless', 'vmess'].includes(form.protocol)) protocol.id = form.id.trim()
-  if (['shadowsocks', 'trojan', 'hysteria2', 'mieru', 'socks5'].includes(form.protocol) && form.password) protocol.password = form.password
-  if (['socks5', 'mieru'].includes(form.protocol) && form.username.trim()) protocol.username = form.username.trim()
+  if (form.protocol === 'tuic') protocol.uuid = form.id.trim()
+  if (['shadowsocks', 'trojan', 'hysteria2', 'anytls', 'tuic', 'mieru', 'socks5', 'http'].includes(form.protocol) && form.password) protocol.password = form.password
+  if (['socks5', 'http', 'mieru'].includes(form.protocol) && form.username.trim()) protocol.username = form.username.trim()
   if (['shadowsocks', 'vmess'].includes(form.protocol)) protocol.cipher = form.cipher.trim()
   if (form.protocol === 'vless' && form.flow) protocol.flow = form.flow
   if (['vless', 'vmess'].includes(form.protocol)) {
@@ -41,6 +44,28 @@ export function buildPathNode(form: PathNodeForm, validate = true): Record<strin
     }
     if (form.transport === 'ws') protocol.ws = { path: form.path || '/', headers: form.host.trim() ? { Host: form.host.trim() } : {} }
     if (form.transport === 'grpc') protocol.grpc = { service_names: form.serviceName.split(',').map(s => s.trim()).filter(Boolean) }
+    if (form.protocol === 'vless' && form.transport === 'h2') protocol.h2 = { path: form.path || '/', ...(form.host.trim() ? { host: form.host.trim() } : {}) }
+    if (form.protocol === 'vless' && form.transport === 'http_upgrade') protocol.http_upgrade = { path: form.path || '/', ...(form.host.trim() ? { host: form.host.trim() } : {}) }
+    if (form.protocol === 'vless' && form.transport === 'split_http') protocol.split_http = { path: form.path || '/', ...(form.host.trim() ? { host: form.host.trim() } : {}), ...(form.splitMode ? { mode: form.splitMode } : {}) }
+  }
+  if (form.protocol === 'http' && form.security === 'tls') {
+    protocol.tls = {
+      ...(form.serverName.trim() ? { server_name: form.serverName.trim() } : {}), insecure: form.insecure,
+      ...(form.fingerprint.trim() ? { client_fingerprint: form.fingerprint.trim() } : {}),
+    }
+  }
+  if (form.protocol === 'anytls') {
+    protocol.tls = {
+      ...(form.serverName.trim() ? { server_name: form.serverName.trim() } : {}), insecure: form.insecure,
+      ...(form.fingerprint.trim() ? { client_fingerprint: form.fingerprint.trim() } : {}),
+    }
+  }
+  if (form.protocol === 'tuic') {
+    protocol.congestion_control = form.congestionControl || 'bbr'
+    protocol.udp_relay_mode = form.udpRelayMode || 'native'
+    protocol.insecure = form.insecure
+    if (form.serverName.trim()) protocol.server_name = form.serverName.trim()
+    if (form.fingerprint.trim()) protocol.client_fingerprint = form.fingerprint.trim()
   }
   if (['trojan', 'hysteria2'].includes(form.protocol)) {
     protocol.insecure = form.insecure

@@ -104,7 +104,7 @@
           <FormField
             label="限定协议类型（可选，逗号分隔）"
             :name="`${idPrefix}-protocols`"
-            hint="留空表示不限；例如：shadowsocks, trojan, vless, hysteria2"
+            hint="留空表示不限；例如：shadowsocks, trojan, vless, hysteria2, anytls, tuic, http"
           >
             <template #default="{ controlAttrs }">
               <UiInput

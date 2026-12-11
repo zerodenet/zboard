@@ -15,7 +15,7 @@
         <template #cell-name="{ row: group }"><div class="cell-title"><strong>{{ group.name }}</strong><TableText v-if="group.description" :value="group.description" /></div></template>
         <template #cell-code="{ row: group }"><TableText class="mono" :value="group.code" /></template>
         <template #cell-is_enabled="{ row: group }"><StatusBadge :tone="group.is_enabled ? 'success' : 'neutral'">{{ group.is_enabled ? '已启用' : '已停用' }}</StatusBadge></template>
-        <template #cell-protocol_endpoint_count="{ row: group }"><RouterLink :to="withAdminReturnTo('/admin/protocols', route.fullPath, { group: String(group.id) })">{{ group.protocol_endpoint_count || 0 }} 直连 / {{ group.network_entry_count || 0 }} 前置</RouterLink></template>
+        <template #cell-protocol_endpoint_count="{ row: group }"><RouterLink :to="withAdminReturnTo('/admin/protocols', route.fullPath, { group: String(group.id) })">{{ (group.protocol_endpoint_count || 0) + (group.network_entry_count || 0) }} 个服务</RouterLink></template>
         <template #cell-plan_count="{ row: group }">{{ group.plan_count || 0 }}</template>
         <template #cell-updated_at="{ row: group }"><TimeBadge :value="group.updated_at" /></template>
         <template #cell-actions="{ row: group }">
@@ -50,10 +50,10 @@
         <section v-if="form.id" class="group-members">
           <FormField
             v-slot="{ controlAttrs }"
-            label="协议节点与转发线路"
+            label="协议服务"
             name="node-group-endpoints"
             :error="editorErrors.fields.protocol_endpoint_ids || editorErrors.fields.network_entry_ids"
-            hint="直连协议与前置转发服务在此统一选择；勾选前置入口即可直接向订阅交付。"
+            hint="选择要向该权限组交付的协议服务。"
             full
           >
             <UnifiedServiceMultiLookup
@@ -265,7 +265,7 @@ async function save() {
 	const removedEndpointCount = form.id ? originalEndpointIDs.value.filter(id => !nextEndpointIDs.has(id)).length + originalEntryIDs.value.filter(id => !nextEntryIDs.has(id)).length : 0
 	if (removedEndpointCount > 0 && !await confirmAction({
 		title: `从权限组移除 ${removedEndpointCount} 个服务？`,
-		message: '保存后，引用该权限组的套餐和订阅将立即停止交付这些直连服务或前置线路，并触发相关凭证与节点配置对齐。',
+		message: '保存后，引用该权限组的套餐和订阅将立即停止交付这些协议服务，并触发相关凭证与节点配置对齐。',
 		confirmText: '确认保存变更',
 		tone: 'danger',
 	})) return

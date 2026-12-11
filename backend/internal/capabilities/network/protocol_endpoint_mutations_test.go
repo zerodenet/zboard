@@ -84,9 +84,23 @@ func TestNormalizeProtocolEndpointEgressConfig(t *testing.T) {
 	if kind, canonical, err = NormalizeProtocolEndpointEgressConfig(`{"type":"direct"}`); err != nil || kind != "" || canonical != "" {
 		t.Fatalf("direct kind=%q canonical=%q error=%v", kind, canonical, err)
 	}
+	for _, valid := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"type":"http","server":"proxy.example","port":8080}`, "http"},
+		{`{"type":"anytls","server":"any.example","port":443,"password":"secret"}`, "anytls"},
+		{`{"type":"tuic","server":"tuic.example","port":8443,"uuid":"11111111-2222-4333-8444-555555555555","password":"secret"}`, "tuic"},
+	} {
+		if got, _, err := NormalizeProtocolEndpointEgressConfig(valid.raw); err != nil || got != valid.want {
+			t.Fatalf("valid egress %s: got=%q err=%v", valid.raw, got, err)
+		}
+	}
 	for _, invalid := range []string{
-		`{"type":"http","server":"proxy.example","port":8080}`,
+		`{"type":"wireguard","server":"proxy.example","port":51820}`,
 		`{"type":"vmess","server":"proxy.example","port":443}`,
+		`{"type":"anytls","server":"any.example","port":443}`,
+		`{"type":"tuic","server":"tuic.example","port":8443,"password":"secret"}`,
 		`{"type":"shadowsocks","server":"proxy.example","port":8388,"password":"secret"}`,
 		`{"type":"socks5","server":"proxy.example","port":1.5}`,
 	} {

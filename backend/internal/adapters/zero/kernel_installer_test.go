@@ -31,6 +31,7 @@ type kernelRemoteSessionStub struct {
 	buildInfo      string
 	runErrorAt     int
 	runErrorOutput string
+	runOutputAt    map[int]string
 	uploadErr      int
 	eventStateMode string
 }
@@ -65,6 +66,9 @@ func (s *kernelRemoteSessionStub) Run(command string, privileged bool) (string, 
 			return s.runErrorOutput, errors.New("run failed")
 		}
 		return "remote failure", errors.New("run failed")
+	}
+	if out, ok := s.runOutputAt[len(s.runs)]; ok {
+		return out, nil
 	}
 	if strings.Contains(command, " build-info") || strings.Contains(command, " build_info") {
 		if s.buildInfo != "" {

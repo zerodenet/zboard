@@ -345,6 +345,9 @@ func (h *handlers) invalidateZeroEventCredential(nodeID uint) {
 	if h != nil && nodeID != 0 {
 		h.zeroEventAuthCache.Delete(nodeID)
 		h.zeroEventAuthFailures.Delete(nodeID)
+		if h.controlLink != nil {
+			h.controlLink.Disconnect(nodeID)
+		}
 	}
 }
 

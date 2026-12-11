@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/model"
 )
 
@@ -18,6 +19,12 @@ set +e
 printf '__ZBOARD_DIAG_STATUS_BEGIN__\n'
 timeout 3s /usr/local/bin/zero status --json --socket /run/zerodenet/control.sock 2>/dev/null | head -c 262144
 printf '\n__ZBOARD_DIAG_STATUS_END__\n'
+printf '__ZBOARD_DIAG_SS_BEGIN__\n'
+timeout 2s ss -H -lntu 2>/dev/null | head -n 2048
+printf '__ZBOARD_DIAG_SS_END__\n'`
+
+const nodeDiagnosticListenersCommand = `LC_ALL=C; export LC_ALL
+set +e
 printf '__ZBOARD_DIAG_SS_BEGIN__\n'
 timeout 2s ss -H -lntu 2>/dev/null | head -n 2048
 printf '__ZBOARD_DIAG_SS_END__\n'`
@@ -87,7 +94,13 @@ func evaluateNodeDiagnosticSnapshot(snapshot *nodeDiagnosticSnapshot, endpoints 
 	}
 
 	snapshot.Checks.Zero = nodeDiagnosticHealthy
-	listeners := parseNodeDiagnosticListeners(extractNodeDiagnosticSection(output, "SS"))
+	evaluateNodeDiagnosticListeners(snapshot, endpoints, extractNodeDiagnosticSection(output, "SS"))
+}
+
+func evaluateNodeDiagnosticListeners(snapshot *nodeDiagnosticSnapshot, endpoints []model.ProtocolEndpoint, ssOutput string) {
+	snapshot.Checks.SSH = nodeDiagnosticHealthy
+	snapshot.Checks.Zero = nodeDiagnosticHealthy
+	listeners := parseNodeDiagnosticListeners(ssOutput)
 	for index, endpoint := range endpoints {
 		if endpoint.Port <= 0 || endpoint.Port > 65535 {
 			snapshot.Protocols[index].Status = nodeDiagnosticError
@@ -103,6 +116,58 @@ func evaluateNodeDiagnosticSnapshot(snapshot *nodeDiagnosticSnapshot, endpoints 
 		snapshot.Protocols[index].Reason = "listener_unavailable"
 	}
 
+	snapshot.Status = nodeDiagnosticHealthy
+	for _, protocol := range snapshot.Protocols {
+		if protocol.Status != nodeDiagnosticHealthy {
+			snapshot.Status = nodeDiagnosticError
+			break
+		}
+	}
+}
+
+func evaluateNodeDiagnosticFromControlListeners(snapshot *nodeDiagnosticSnapshot, endpoints []model.ProtocolEndpoint, active []zeroadapter.ControlListenerSnapshot) {
+	snapshot.Source = "control_link"
+	snapshot.Checks.SSH = nodeDiagnosticSkipped
+	snapshot.Checks.Zero = nodeDiagnosticHealthy
+	listeners := make([]nodeDiagnosticListener, 0, len(active)*2)
+	seen := make(map[string]struct{}, len(active)*2)
+	add := func(network string, port uint16) {
+		if port == 0 {
+			return
+		}
+		key := network + "|" + strconv.Itoa(int(port))
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		listeners = append(listeners, nodeDiagnosticListener{Network: network, Port: port})
+	}
+	for _, listener := range active {
+		proto := strings.ToLower(strings.TrimSpace(listener.Protocol))
+		switch proto {
+		case "hysteria2", "tuic", "wireguard":
+			add("udp", listener.ListenPort)
+		default:
+			add("tcp", listener.ListenPort)
+			if listener.UDPEnabled {
+				add("udp", listener.ListenPort)
+			}
+		}
+	}
+	for index, endpoint := range endpoints {
+		if endpoint.Port <= 0 || endpoint.Port > 65535 {
+			snapshot.Protocols[index].Status = nodeDiagnosticError
+			snapshot.Protocols[index].Reason = "config_invalid"
+			continue
+		}
+		if nodeDiagnosticEndpointListening(endpoint, listeners) {
+			snapshot.Protocols[index].Status = nodeDiagnosticHealthy
+			snapshot.Protocols[index].Reason = ""
+			continue
+		}
+		snapshot.Protocols[index].Status = nodeDiagnosticError
+		snapshot.Protocols[index].Reason = "listener_unavailable"
+	}
 	snapshot.Status = nodeDiagnosticHealthy
 	for _, protocol := range snapshot.Protocols {
 		if protocol.Status != nodeDiagnosticHealthy {
@@ -263,7 +328,7 @@ func nodeDiagnosticEndpointNetworks(protocol string) []string {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "shadowsocks":
 		return []string{"tcp", "udp"}
-	case "hysteria2", "hysteria", "quic":
+	case "hysteria2", "hysteria", "tuic", "quic":
 		return []string{"udp"}
 	default:
 		return []string{"tcp"}

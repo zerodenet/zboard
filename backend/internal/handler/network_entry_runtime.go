@@ -119,14 +119,14 @@ func preserveNetworkEntryPeerIdentity(config map[string]interface{}, address, pr
 		}
 		ws["headers"] = headers
 	}
-	for _, key := range []string{"h2"} {
+	for _, key := range []string{"h2", "http_upgrade", "split_http"} {
 		if transport, ok := config[key].(map[string]interface{}); ok {
 			if value, _ := transport["host"].(string); value == "" {
 				transport["host"] = authority
 			}
 		}
 	}
-	peer := firstConfigString(configString(config, "sni"), configString(configMap(config, "tls"), "server_name"), configString(configMap(config, "reality"), "server_name"), configString(configMap(config, "quic"), "server_name"), address)
+	peer := firstConfigString(configString(config, "sni"), configString(config, "server_name"), configString(configMap(config, "tls"), "server_name"), configString(configMap(config, "reality"), "server_name"), configString(configMap(config, "quic"), "server_name"), address)
 	for _, key := range []string{"tls", "reality", "quic"} {
 		if section, ok := config[key].(map[string]interface{}); ok {
 			if value, _ := section["server_name"].(string); value == "" {
@@ -134,9 +134,23 @@ func preserveNetworkEntryPeerIdentity(config map[string]interface{}, address, pr
 			}
 		}
 	}
-	if protocol == "trojan" || protocol == "hysteria2" {
+	switch protocol {
+	case "trojan", "hysteria2":
 		if value, _ := config["sni"].(string); value == "" {
 			config["sni"] = peer
+		}
+	case "tuic":
+		if value, _ := config["server_name"].(string); value == "" {
+			config["server_name"] = peer
+		}
+	case "anytls":
+		tls, _ := config["tls"].(map[string]interface{})
+		if tls == nil {
+			tls = map[string]interface{}{}
+			config["tls"] = tls
+		}
+		if value, _ := tls["server_name"].(string); value == "" {
+			tls["server_name"] = peer
 		}
 	}
 }

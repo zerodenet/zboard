@@ -120,6 +120,9 @@ func (h *handlers) detachScheduledJob(id string) {
 // completion fences before file-spool ownership or database readers are closed.
 // Explicit domain/plugin disable remains a separate global revocation action.
 func (h *handlers) Shutdown(ctx context.Context) error {
+	if h.controlLink != nil {
+		h.controlLink.CloseAll()
+	}
 	err := h.services.Jobs.Drain(ctx)
 	h.CloseBackgroundJobs()
 	return errors.Join(err, h.CloseZeroEventSpool())

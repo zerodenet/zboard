@@ -19,7 +19,7 @@
             <DialogTitle>{{ title }}</DialogTitle>
             <DialogDescription :class="{ 'sr-only': !description }">{{ description || title }}</DialogDescription>
           </div>
-          <UiButton variant="ghost" icon type="button" aria-label="关闭弹窗" :disabled="busy" @click="requestClose">×</UiButton>
+          <UiButton variant="ghost" size="sm" icon type="button" class="app-dialog-close" aria-label="关闭弹窗" :disabled="busy" @click="requestClose"><UiIcon name="close" /></UiButton>
         </header>
         <div class="app-dialog-body"><slot /></div>
         <footer v-if="$slots.footer" class="app-dialog-footer"><slot name="footer" :request-close="requestClose" /></footer>
@@ -33,6 +33,7 @@ import { computed, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { confirmAction } from '../utils/feedback'
 import UiButton from './UiButton.vue'
+import UiIcon from './UiIcon.vue'
 
 const props = withDefaults(defineProps<{
   open: boolean

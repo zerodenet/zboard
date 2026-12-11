@@ -47,7 +47,7 @@ func (s PlanListing) list(ctx context.Context, actor uint, q commerce.PlanListQu
 		if err := query.Session(&gorm.Session{}).Count(&out.Total).Error; err != nil {
 			return err
 		}
-		query = query.Order("sort_order asc, id desc").Preload("NodeGroup")
+		query = query.Order("sort_order asc, id desc")
 		operation := q.Operation
 		if operation == "" {
 			operation = "purchase"
@@ -67,8 +67,32 @@ func (s PlanListing) list(ctx context.Context, actor uint, q commerce.PlanListQu
 			return err
 		}
 		ids := make([]uint, 0, len(plans))
+		groupIDSet := make(map[uint]struct{}, len(plans))
+		groupIDs := make([]uint, 0, len(plans))
 		for _, plan := range plans {
 			ids = append(ids, plan.ID)
+			if plan.NodeGroupID > 0 {
+				if _, seen := groupIDSet[plan.NodeGroupID]; !seen {
+					groupIDSet[plan.NodeGroupID] = struct{}{}
+					groupIDs = append(groupIDs, plan.NodeGroupID)
+				}
+			}
+		}
+		if len(groupIDs) > 0 {
+			var groups []model.NodeGroup
+			if err := tx.Where("id IN ?", groupIDs).Find(&groups).Error; err != nil {
+				return err
+			}
+			byID := make(map[uint]*model.NodeGroup, len(groups))
+			for index := range groups {
+				group := groups[index]
+				byID[group.ID] = &group
+			}
+			for index := range plans {
+				if group, ok := byID[plans[index].NodeGroupID]; ok {
+					plans[index].NodeGroup = group
+				}
+			}
 		}
 		extras, err := planExtraGroups(tx, ids)
 		if err != nil {

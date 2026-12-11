@@ -186,16 +186,16 @@ defineExpose({ close, show })
 <style scoped>
 .workbench-filter-chip,
 .workbench-filter-chip.active { border: 0; border-radius: 0; background: transparent; }
-.workbench-filter-chip-trigger { min-height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px dashed var(--border); border-radius: 999px; color: var(--text-secondary); background: transparent; font-size: 11px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; }
-.workbench-filter-chip-trigger:hover, .workbench-filter-chip-trigger[aria-expanded='true'] { border-color: var(--input); color: var(--foreground); background: var(--surface-subtle); }
+.workbench-filter-chip-trigger { min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text-secondary); background: var(--card); box-shadow: var(--control-shadow); font-size: 12px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
+.workbench-filter-chip-trigger:hover, .workbench-filter-chip-trigger[aria-expanded='true'] { border-color: var(--input-hover); color: var(--foreground); background: var(--surface-subtle); }
 .workbench-filter-chip-trigger:focus-visible, .workbench-filter-chip-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.workbench-filter-chip-trigger :deep(.ui-icon) { width: 12px; height: 12px; color: var(--muted-foreground); }
-.workbench-filter-chip-trigger strong { max-width: 150px; overflow: hidden; color: var(--foreground); font-weight: 500; text-overflow: ellipsis; }
+.workbench-filter-chip-trigger :deep(.ui-icon) { width: 13px; height: 13px; color: var(--muted-foreground); }
+.workbench-filter-chip-trigger strong { max-width: 150px; overflow: hidden; color: var(--foreground); font-weight: 600; text-overflow: ellipsis; }
 .workbench-filter-chip-trigger strong::before { content: ': '; color: var(--muted-foreground); font-weight: 400; }
-.workbench-filter-chip.active .workbench-filter-chip-trigger { border-style: solid; border-color: var(--border); border-radius: 999px 0 0 999px; background: var(--surface-subtle); }
-.workbench-filter-chip.active .workbench-filter-chip-trigger :deep(.ui-icon:last-child) { width: 10px; height: 10px; transform: rotate(90deg); }
-.workbench-filter-chip-clear { width: 25px; min-height: 28px; display: grid; place-items: center; padding: 0 5px 0 2px; border: 1px solid var(--border); border-left: 0; border-radius: 0 999px 999px 0; color: var(--muted-foreground); background: var(--surface-subtle); cursor: pointer; }
-.workbench-filter-chip-clear:hover { color: var(--foreground); background: var(--muted-surface); }
+.workbench-filter-chip.active .workbench-filter-chip-trigger { border-style: solid; border-color: var(--primary-border); border-radius: 7px 0 0 7px; color: var(--primary-strong); background: var(--primary-soft); box-shadow: none; }
+.workbench-filter-chip.active .workbench-filter-chip-trigger :deep(.ui-icon:last-child) { width: 11px; height: 11px; transform: rotate(90deg); }
+.workbench-filter-chip-clear { width: 26px; min-height: 30px; display: grid; place-items: center; padding: 0 5px 0 2px; border: 1px solid var(--primary-border); border-left: 0; border-radius: 0 7px 7px 0; color: var(--primary); background: var(--primary-soft); cursor: pointer; transition: background-color .15s ease, color .15s ease; }
+.workbench-filter-chip-clear:hover { color: var(--primary-strong); background: var(--primary-muted); }
 .workbench-filter-chip-clear :deep(.ui-icon) { width: 11px; height: 11px; }
 .workbench-filter-popover {
   display: flex;

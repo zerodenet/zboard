@@ -21,7 +21,7 @@ export interface NodeDiagnosticProtocol {
 
 export interface NodeDiagnosticSnapshot {
   node_id: number
-  source?: 'ssh' | 'connector'
+  source?: 'ssh' | 'connector' | 'control_link'
   status: NodeDiagnosticStatus
   checks: {
     ssh: NodeDiagnosticStatus

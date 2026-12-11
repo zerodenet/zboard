@@ -9,15 +9,13 @@
     :disabled="interactive ? disabled || loading : undefined"
     @click="interactive && $emit('select')"
   >
-    <span class="overview-card-icon metric-icon" aria-hidden="true"><UiIcon :name="icon" /></span>
-    <span class="overview-card-copy">
-      <span class="overview-card-heading">
-        <span class="overview-card-label metric-label">{{ label }}</span>
-        <strong class="overview-card-value metric-value"><slot name="value">{{ loading ? '—' : value }}</slot></strong>
-      </span>
-      <span v-if="description || $slots.description" class="overview-card-description" v-overflow-title="description"><slot name="description">{{ description }}</slot></span>
-    </span>
-    <span v-if="$slots.badge" class="overview-card-badge"><slot name="badge" /></span>
+    <div class="overview-card-top">
+      <span class="overview-card-label metric-label">{{ label }}</span>
+      <span v-if="$slots.badge" class="overview-card-badge"><slot name="badge" /></span>
+      <span v-else class="overview-card-icon metric-icon" aria-hidden="true"><UiIcon :name="icon" /></span>
+    </div>
+    <strong class="overview-card-value metric-value"><slot name="value">{{ loading ? '—' : value }}</slot></strong>
+    <span v-if="description || $slots.description" class="overview-card-description" v-overflow-title="description"><slot name="description">{{ description }}</slot></span>
   </component>
 </template>
 
@@ -52,48 +50,53 @@ defineEmits<{ select: [] }>()
 <style scoped>
 .overview-card {
   min-width: 0;
-  min-height: 84px;
+  min-height: 92px;
   position: relative;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
   align-content: start;
-  align-items: start;
-  gap: 10px;
-  padding: 14px;
+  gap: 8px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--text-body);
   background: var(--surface);
   box-shadow: none;
   font: inherit;
   text-align: left;
 }
+.overview-card-top {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
 .overview-card-icon {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  background: var(--surface-neutral);
+  flex: none;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  background: var(--surface-subtle);
 }
+.overview-card-icon .ui-icon { width: 14px; height: 14px; }
 .overview-card[data-tone='info'] .overview-card-icon { color: var(--primary); background: var(--primary-soft); }
 .overview-card[data-tone='success'] .overview-card-icon { color: var(--success); background: var(--success-soft); }
 .overview-card[data-tone='warning'] .overview-card-icon { color: var(--warning); background: var(--warning-soft); }
 .overview-card[data-tone='danger'] .overview-card-icon { color: var(--danger); background: var(--danger-soft); }
-.overview-card-copy { min-width: 0; display: grid; gap: 3px; }
-.overview-card-heading { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; }
-.overview-card-label { overflow: hidden; color: var(--text-secondary); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.overview-card-value { color: var(--text-strong); font-size: 24px; font-weight: 600; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-.overview-card-description { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
-.overview-card-badge { position: absolute; right: 12px; bottom: 12px; }
-.overview-card-with-badge { min-height: 108px; padding-bottom: 36px; }
+.overview-card-label { overflow: hidden; color: var(--muted-foreground); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.overview-card-value { color: var(--text-strong); font-size: 22px; font-weight: 600; line-height: 1.2; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-card-description { overflow: hidden; color: var(--muted-foreground); font-size: 12px; font-weight: 400; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.overview-card-badge { flex: none; }
 .overview-card-interactive {
   cursor: pointer;
   transition: border-color .15s ease-out, background-color .15s ease-out;
 }
 .overview-card-interactive:hover:not(:disabled) {
-  border-color: var(--input);
+  border-color: var(--input-hover);
   background: var(--surface-subtle);
 }
 .overview-card-interactive:focus-visible {
@@ -106,8 +109,4 @@ defineEmits<{ select: [] }>()
   background: var(--primary-soft);
 }
 .overview-card-interactive:disabled { cursor: not-allowed; opacity: .58; }
-
-@media (max-width: 560px) {
-  .overview-card-with-badge { min-height: 98px; }
-}
 </style>

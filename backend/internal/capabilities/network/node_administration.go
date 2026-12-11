@@ -51,9 +51,6 @@ type NodeAdministrationRecord struct {
 	SSHVerifiedAt           *time.Time      `json:"ssh_verified_at,omitempty"`
 	ConnectorLastSeenAt     *time.Time      `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline         bool            `json:"connector_online"`
-	ControlPullLastSeenAt   *time.Time      `json:"control_pull_last_seen_at,omitempty"`
-	ControlPullOnline       bool            `json:"control_pull_online"`
-	ControlPullSupported    bool            `json:"control_pull_supported"`
 	UptimeSeconds           uint64          `json:"uptime_seconds"`
 	Observation             CounterEvidence `json:"observation"`
 	ActiveFlows             uint64          `json:"active_flows"`

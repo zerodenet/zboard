@@ -43,9 +43,9 @@ func credentialMaterial(seed, purpose string, size int) ([]byte, error) {
 func RenderCredentialMaterial(seed, protocol, method string) (string, error) {
 	profile, size := "password", 32
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vmess", "vless":
+	case "vmess", "vless", "tuic":
 		profile, size = "uuid", 16
-	case "trojan", "hysteria2", "mieru":
+	case "trojan", "hysteria2", "mieru", "anytls", "tuic-password":
 	case "shadowsocks":
 		method = strings.ToLower(strings.TrimSpace(method))
 		if strings.HasPrefix(method, "2022-") {

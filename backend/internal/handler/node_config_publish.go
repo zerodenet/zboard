@@ -93,6 +93,27 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	}
 	if publication.Deployment.Status == "reconciling" {
 		pending := publication.Deployment
+		if controlSession := h.controlLinkHub().Get(node.ID); controlSession != nil {
+			checkCtx, checkCancel := context.WithTimeout(ctx, 8*time.Second)
+			health, healthErr := controlSession.Client().HealthContext(checkCtx)
+			checkCancel()
+			if healthErr == nil && health.IsHealthy() {
+				applied := h.controlLinkHub().MatchesApplied(node.ID, pending.DesiredConfigSHA256, health.CoreInstanceID)
+				finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
+				defer cancel()
+				if err := state.Resolve(finalizeCtx, pending, applied, "ZBOARD_CONTROL_LINK=ws\nZBOARD_CONFIG_RECONCILED=1"); err != nil {
+					return configurationDeploymentModel(pending), time.Since(started), err
+				}
+				return h.publishNodeConfigWithOwnerLocked(ctx, nodeID, triggerEndpointID, requestedBy, operationID, suppressMieruFallback, started)
+			}
+			if h.validateNodeSSH(node) != nil {
+				finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
+				defer cancel()
+				reconcileErr := fmt.Errorf("核对发布 #%d：%w", pending.ID, network.ConfigurationOutcomeUnknown(healthErr))
+				retained, err := state.Uncertain(finalizeCtx, pending, reconcileErr, "ZBOARD_CONTROL_LINK=ws")
+				return configurationDeploymentModel(retained), time.Since(started), err
+			}
+		}
 		check := zeroadapter.ConfigurationReconciliationRequest{DesiredSHA256: pending.DesiredConfigSHA256}
 		if publication.LaterCompleted != nil {
 			check.LaterCompletedSHA256 = publication.LaterCompleted.AppliedConfigSHA256
@@ -143,8 +164,10 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return deployment, time.Since(started), failureErr
 	}
-	if err := h.validateNodeSSH(node); err != nil {
-		return fail(err, "")
+	controlSession := h.controlLinkHub().Get(node.ID)
+	sshErr := h.validateNodeSSH(node)
+	if controlSession == nil && sshErr != nil {
+		return fail(sshErr, "")
 	}
 	probe, err := h.resolvePublicationKernelProbe(ctx, node)
 	if err != nil {
@@ -154,6 +177,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		return fail(fmt.Errorf("detect installed Zero before publishing config: Zero is not installed"), "")
 	}
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
+	controlLink := h.controlLinkForPublication(node, probe)
 	// Align credentials before creating connector state or rendering a payload.
 	if err := h.services.NodeCredentialReconciliation(h.credentialCipher, true).ReconcileNode(ctx, node.ID); err != nil {
 		cause := fmt.Errorf("reconcile node subscription credentials: %w", err)
@@ -187,7 +211,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return err
 	}
-	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad)
+	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink)
 	if err != nil {
 		return fail(err, "")
 	}
@@ -197,10 +221,25 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	}
 	deployment = configurationDeploymentModel(deploymentState)
 
-	remote, err := (zeroadapter.ConfigurationPublisher{Dialer: zeroKernelRemoteDialer{h: h, node: node}}).Publish(ctx, zeroadapter.ConfigurationPublishRequest{
-		DeploymentID: deployment.ID, RuntimeConfig: runtimeConfig, ConfigSHA256: configSHA,
-		ConnectorKey: credential.Raw, RequireEventStateOwner: node.LastSeenAt == nil,
-	})
+	var remote zeroadapter.ConfigurationPublishResult
+	usedControlLink := false
+	if controlSession != nil {
+		remote, err = publishViaControlLink(ctx, h.controlLinkHub(), controlSession, runtimeConfig, configSHA)
+		usedControlLink = true
+		// Only fall back to SSH when the reverse control link dropped BEFORE
+		// config.apply could possibly have been dispatched.
+		if err != nil && !remote.Committed && !remote.MayHaveApplied && !errors.Is(err, zeroadapter.ErrConfigurationCapabilityUnavailable) && errors.Is(err, zeroadapter.ErrControlTransport) && sshErr == nil {
+			usedControlLink = false
+		} else if err != nil && remote.MayHaveApplied {
+			err = network.ConfigurationOutcomeUnknown(err)
+		}
+	}
+	if !usedControlLink {
+		remote, err = (zeroadapter.ConfigurationPublisher{Dialer: zeroKernelRemoteDialer{h: h, node: node}}).Publish(ctx, zeroadapter.ConfigurationPublishRequest{
+			DeploymentID: deployment.ID, RuntimeConfig: runtimeConfig, ConfigSHA256: configSHA,
+			ConnectorKey: credential.Raw, RequireEventStateOwner: node.LastSeenAt == nil,
+		})
+	}
 	if err != nil {
 		// An SSH failure can lose the acknowledgement after config.apply commits.
 		// Keep the generated credential stable for durable recovery in that case.

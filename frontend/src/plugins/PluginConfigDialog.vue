@@ -29,6 +29,7 @@ import { fetchPluginConfig, savePluginConfig, type ConfigView } from '../api/plu
 import { useRemoteResource } from '../composables/useRemoteResource'
 import { useDirtyForm, useFormErrors, useUnsavedChangesGuard } from '../composables/useFormState'
 import { useReauthenticationDraft } from '../composables/useReauthenticationDraft'
+import { normalizeApiErrorMessage } from '../utils/apiError'
 const props = defineProps<{ pluginId: string }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const text = ref(''), saving = ref(false), formElement = ref<HTMLElement | null>(null)
@@ -61,7 +62,7 @@ async function save() {
   try {
     await savePluginConfig(props.pluginId, config.value.revision, value)
     if (!disposed) { text.value = ''; markClean(); emit('saved') }
-  } catch (cause) { if (!disposed) await formErrors.applyApiError(cause, '保存失败，请检查配置；如版本已变更，请重新打开此弹窗。', formElement) }
+  } catch (cause) { if (!disposed) await formErrors.applyApiError(cause, normalizeApiErrorMessage(cause, '保存失败，请检查配置；如版本已变更，请重新打开此弹窗。', 'plugin-management'), formElement) }
   finally { saving.value = false }
 }
 </script>

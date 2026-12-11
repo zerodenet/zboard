@@ -35,8 +35,11 @@ type Manager struct {
 	owner                       string
 	epoch                       atomic.Uint64
 	mu                          sync.Mutex
+	sessionMu                   sync.RWMutex
+	logsMu                      sync.RWMutex
 	marketMu                    sync.Mutex
 	processes                   map[string]*process
+	logs                        map[string]*pluginLogBuffer
 	marketReleases              map[string]marketReleaseCache
 	sessions                    map[string]Session
 	capabilityWindows           map[string]capabilityAdmissionWindow
@@ -84,7 +87,7 @@ func NewManager(db *gorm.DB, cipher *security.CredentialCipher, options Options,
 			return nil, err
 		}
 	}
-	m := &Manager{tasks: newPluginTaskRuntime(), db: db, cipher: cipher, options: options, fetch: fetchRemote, host: host, owner: uuid.NewString(), processes: map[string]*process{}, marketReleases: map[string]marketReleaseCache{}, sessions: map[string]Session{}, capabilityWindows: map[string]capabilityAdmissionWindow{}, done: make(chan struct{}), supervisorDone: make(chan struct{}), restarts: map[string]restartAttempt{}}
+	m := &Manager{tasks: newPluginTaskRuntime(), db: db, cipher: cipher, options: options, fetch: fetchRemote, host: host, owner: uuid.NewString(), processes: map[string]*process{}, logs: map[string]*pluginLogBuffer{}, marketReleases: map[string]marketReleaseCache{}, sessions: map[string]Session{}, capabilityWindows: map[string]capabilityAdmissionWindow{}, done: make(chan struct{}), supervisorDone: make(chan struct{}), restarts: map[string]restartAttempt{}}
 	now := time.Now().UTC()
 	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.PluginHostLease{ID: 1, Owner: "", ExpiresAt: now.Add(-time.Hour)}).Error; err != nil {
 		return nil, err

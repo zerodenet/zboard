@@ -21,7 +21,8 @@ func TestSubscriptionMaterialProfilesAndAttribution(t *testing.T) {
 		protocol, method string
 		size             int
 	}{
-		{"vless", "", 16}, {"vmess", "", 16}, {"trojan", "", 32}, {"hysteria2", "", 32}, {"mieru", "", 32},
+		{"vless", "", 16}, {"vmess", "", 16}, {"tuic", "", 16},
+		{"trojan", "", 32}, {"hysteria2", "", 32}, {"mieru", "", 32}, {"anytls", "", 32}, {"tuic-password", "", 32},
 		{"shadowsocks", "aes-128-gcm", 32}, {"shadowsocks", "2022-blake3-aes-128-gcm", 16},
 		{"shadowsocks", "2022-blake3-aes-256-gcm", 32}, {"shadowsocks", "2022-blake3-chacha20-poly1305", 32},
 	} {
@@ -38,7 +39,7 @@ func TestSubscriptionMaterialProfilesAndAttribution(t *testing.T) {
 			t.Fatal("different subscription shared material")
 		}
 		values[c.protocol+c.method] = got
-		if c.protocol == "vless" || c.protocol == "vmess" {
+		if c.protocol == "vless" || c.protocol == "vmess" || c.protocol == "tuic" {
 			id, e := uuid.Parse(got)
 			if e != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 {
 				t.Fatal("invalid UUID", e)

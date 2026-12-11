@@ -15,7 +15,7 @@
 
     <div v-if="editing" class="modal-backdrop" @click.self="closeEditor">
       <section class="editor-card" role="dialog" aria-modal="true" aria-label="公告编辑器">
-        <header><div><small>Announcement</small><h2>{{ form.id ? '编辑公告' : '新建公告' }}</h2></div><UiButton variant="ghost" icon type="button" aria-label="关闭" @click="closeEditor">×</UiButton></header>
+        <header><div><small>Announcement</small><h2>{{ form.id ? '编辑公告' : '新建公告' }}</h2></div><UiButton variant="ghost" size="sm" icon type="button" aria-label="关闭" @click="closeEditor"><UiIcon name="close" /></UiButton></header>
         <div class="stack">
           <PageAlert v-if="announcementRecoveryConflict" tone="warning" title="公告已发生变化">原草稿仍可查看，不能直接保存或删除。请另存内容，再关闭并重新打开当前公告。</PageAlert>
           <FormField v-slot="{ controlAttrs }" label="标题" name="announcement-title" required><UiInput v-model.trim="form.title" v-bind="controlAttrs" maxlength="160" /></FormField>
@@ -44,6 +44,7 @@ import PageAlert from '../components/PageAlert.vue'
 import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import TransientFeedback from '../components/TransientFeedback.vue'
+import UiIcon from '../components/UiIcon.vue'
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import { confirmAction } from '../utils/feedback'
 import { useReauthenticationDraft } from '../composables/useReauthenticationDraft'

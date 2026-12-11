@@ -18,7 +18,7 @@
     <div v-if="terminationResult" class="subscription-completed" role="status">
       <UiIcon name="check" /><span>{{ terminationResult.name }}已退订，{{ terminationResult.receipt.amount_minor === '0' ? '本次未退款' : `${refundLabel(terminationResult.receipt)} 已退回余额` }}。</span>
       <RouterLink :to="{ path: '/account/wallet', query: { currency: terminationResult.receipt.currency } }">余额流水</RouterLink>
-      <UiButton variant="ghost" icon aria-label="关闭退订结果" @click="terminationResult = null">×</UiButton>
+      <UiButton variant="ghost" size="sm" icon aria-label="关闭退订结果" @click="terminationResult = null"><UiIcon name="close" /></UiButton>
     </div>
 
     <div ref="accessPanel" class="subscription-access-panel" tabindex="-1">

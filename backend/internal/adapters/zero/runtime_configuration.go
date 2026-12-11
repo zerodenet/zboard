@@ -23,6 +23,7 @@ type RuntimeConfigurationRenderRequest struct {
 	ConnectorContract     string
 	SuppressMieruFallback bool
 	DeviceLoad            bool
+	ControlLink           bool
 	Now                   time.Time
 	Snapshot              network.RuntimeConfigurationSnapshot
 }
@@ -154,7 +155,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 	}
 	config["inbounds"] = inbounds
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
-		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad)
+		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
 		config["push"] = map[string]interface{}{
@@ -177,7 +178,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 
 func supportedRuntimeProtocol(protocol string) bool {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru":
+	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru", "anytls", "tuic":
 		return true
 	default:
 		return false
@@ -201,14 +202,14 @@ func applyRuntimeCertificate(protocol map[string]interface{}, protocolType strin
 			return errors.New("VLESS endpoint is not configured for TLS")
 		}
 		tls["cert_path"], tls["key_path"] = certificate.CertPath, certificate.KeyPath
-	case "vmess", "trojan":
+	case "vmess", "trojan", "anytls":
 		tls, _ := protocol["tls"].(map[string]interface{})
 		if tls == nil {
 			tls = make(map[string]interface{})
 			protocol["tls"] = tls
 		}
 		tls["cert_path"], tls["key_path"] = certificate.CertPath, certificate.KeyPath
-	case "hysteria2":
+	case "hysteria2", "tuic":
 		protocol["cert_path"], protocol["key_path"] = certificate.CertPath, certificate.KeyPath
 	default:
 		return fmt.Errorf("%s does not support managed certificates", protocolType)
@@ -227,6 +228,7 @@ func (r RuntimeConfigurationRenderer) renderEndpoint(endpoint network.RuntimeCon
 		listenAddress = "[" + listenAddress + "]"
 	}
 	endpoint.Credentials = append([]network.RuntimeConfigurationCredential(nil), endpoint.Credentials...)
+	tuicPasswords := make(map[uint]string)
 	for i := range endpoint.Credentials {
 		c := &endpoint.Credentials[i]
 		if c.MaterialVersion == 0 {
@@ -247,6 +249,13 @@ func (r RuntimeConfigurationRenderer) renderEndpoint(endpoint network.RuntimeCon
 		secret, e := entitlements.RenderCredentialMaterial(seed, endpoint.Protocol, method)
 		if e != nil {
 			return nil, e
+		}
+		if strings.EqualFold(strings.TrimSpace(endpoint.Protocol), "tuic") {
+			pass, passErr := entitlements.RenderCredentialMaterial(seed, "tuic-password", "")
+			if passErr != nil {
+				return nil, passErr
+			}
+			tuicPasswords[c.ID] = pass
 		}
 		c.Secret, e = r.Cipher.Encrypt(secret)
 		if e != nil {
@@ -297,7 +306,7 @@ func (r RuntimeConfigurationRenderer) renderEndpoint(endpoint network.RuntimeCon
 		}
 		protocol["users"] = users
 		return []map[string]interface{}{runtimeInbound(listenAddress, endpoint.Port, fmt.Sprintf("endpoint-%d", endpoint.ID), protocol)}, nil
-	case "trojan", "hysteria2":
+	case "trojan", "hysteria2", "anytls":
 		users := make([]interface{}, 0, len(credentials))
 		for _, credential := range credentials {
 			secret, err := r.decryptCredential(credential)
@@ -311,9 +320,35 @@ func (r RuntimeConfigurationRenderer) renderEndpoint(endpoint network.RuntimeCon
 			user["password"] = secret
 			users = append(users, user)
 		}
-		if kind == "hysteria2" && len(users) == 0 {
+		if (kind == "hysteria2" || kind == "anytls") && len(users) == 0 {
 			return []map[string]interface{}{}, nil
 		}
+		delete(protocol, "password")
+		protocol["users"] = users
+		return []map[string]interface{}{runtimeInbound(listenAddress, endpoint.Port, fmt.Sprintf("endpoint-%d", endpoint.ID), protocol)}, nil
+	case "tuic":
+		users := make([]interface{}, 0, len(credentials))
+		for _, credential := range credentials {
+			secret, err := r.decryptCredential(credential)
+			if err != nil {
+				return nil, err
+			}
+			user, err := managedAccessUserFields(credential)
+			if err != nil {
+				return nil, err
+			}
+			password := tuicPasswords[credential.ID]
+			if password == "" {
+				password = secret
+			}
+			user["uuid"] = secret
+			user["password"] = password
+			users = append(users, user)
+		}
+		if len(users) == 0 {
+			return []map[string]interface{}{}, nil
+		}
+		delete(protocol, "uuid")
 		delete(protocol, "password")
 		protocol["users"] = users
 		return []map[string]interface{}{runtimeInbound(listenAddress, endpoint.Port, fmt.Sprintf("endpoint-%d", endpoint.ID), protocol)}, nil
@@ -436,7 +471,18 @@ func mieruEndpointPassword(protocol map[string]interface{}) string {
 }
 
 func runtimeInbound(address string, port int, tag string, protocol map[string]interface{}) map[string]interface{} {
-	return map[string]interface{}{"tag": tag, "listen": map[string]interface{}{"address": address, "port": port}, "protocol": protocol}
+	inbound := map[string]interface{}{"tag": tag, "listen": map[string]interface{}{"address": address, "port": port}, "protocol": protocol}
+	if sniff, ok := protocol["sniff"].(bool); ok {
+		delete(protocol, "sniff")
+		if sniff {
+			inbound["sniff"] = true
+			if override, ok := protocol["sniff_override_destination"].(bool); ok && !override {
+				inbound["sniff_override_destination"] = false
+			}
+		}
+	}
+	delete(protocol, "sniff_override_destination")
+	return inbound
 }
 
 func BootstrapControlInbound() map[string]interface{} {
@@ -632,8 +678,8 @@ func (r RuntimeConfigurationRenderer) appendNetworkEntries(config map[string]int
 		if port == 0 {
 			port = entry.Landing.Port
 		}
-		if entry.Network == "tcp" && entry.Landing.Protocol == "hysteria2" {
-			return fmt.Errorf("入口 %d 的 Hysteria2 落地需要 TCP/UDP 转发", entry.ID)
+		if entry.Network == "tcp" && (entry.Landing.Protocol == "hysteria2" || entry.Landing.Protocol == "tuic") {
+			return fmt.Errorf("入口 %d 的 %s 落地需要 TCP/UDP 转发", entry.ID, strings.ToUpper(entry.Landing.Protocol))
 		}
 		listenAddress, err := network.NormalizeProtocolListenAddress(entry.ListenAddress)
 		if err != nil {
@@ -683,23 +729,41 @@ func (r RuntimeConfigurationRenderer) decryptNetworkPath(ciphertext, decryptMess
 }
 
 func ConnectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure bool) map[string]interface{} {
-	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false)
+	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false)
 }
 
-func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad bool) map[string]interface{} {
+func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool) map[string]interface{} {
 	events := []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"}
 	if deviceLoad {
 		events = append(events, DeviceLoadEvent)
 	}
+	sourceID := fmt.Sprintf("node-%d", nodeID)
 	eventSink := map[string]interface{}{
 		"tag": "zboard", "type": "webhook", "url": strings.TrimRight(panelURL, "/") + "/api/zero/events",
 		"events":    events,
-		"source_id": fmt.Sprintf("node-%d", nodeID), "headers": map[string]string{"authorization": "Bearer " + apiKey},
+		"source_id": sourceID, "headers": map[string]string{"authorization": "Bearer " + apiKey},
 	}
 	if allowInsecure {
 		eventSink["allow_insecure"] = true
 	}
-	return map[string]interface{}{"event_sinks": []interface{}{eventSink}, "outbox_path": "/var/lib/zerodenet/event-outbox.jsonl"}
+	apiCfg := map[string]interface{}{
+		"event_sinks": []interface{}{eventSink},
+		"outbox_path": "/var/lib/zerodenet/event-outbox.jsonl",
+	}
+	if controlLink {
+		if wsURL, insecure, err := ControlLinkURL(panelURL); err == nil {
+			connect := map[string]interface{}{
+				"urls":      []string{wsURL},
+				"api_key":   apiKey,
+				"source_id": sourceID,
+			}
+			if insecure {
+				connect["allow_insecure"] = true
+			}
+			apiCfg["control"] = map[string]interface{}{"connect": connect}
+		}
+	}
+	return apiCfg
 }
 
 func LegacyEventAPIConfig(panelURL string, nodeID uint, allowInsecure bool) map[string]interface{} {

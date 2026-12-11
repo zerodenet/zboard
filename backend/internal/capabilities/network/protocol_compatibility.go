@@ -48,7 +48,7 @@ func (s ProtocolCompatibility) ValidateEndpoints(ctx context.Context, endpointID
 
 func IsRuntimeProtocolSupported(protocol string) bool {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru":
+	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru", "anytls", "tuic":
 		return true
 	default:
 		return false

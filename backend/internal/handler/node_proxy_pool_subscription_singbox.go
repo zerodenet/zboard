@@ -111,8 +111,18 @@ func singBoxPoolProtocol(src map[string]interface{}) (map[string]interface{}, er
 			}
 			copyConfigValue(p, src, "cipher", "security")
 		}
-	case "trojan", "hysteria2":
+	case "trojan", "hysteria2", "anytls":
 		copyConfigValue(p, src, "password", "password")
+	case "tuic":
+		copyConfigValue(p, src, "uuid", "uuid")
+		copyConfigValue(p, src, "password", "password")
+		copyConfigValue(p, src, "congestion_control", "congestion_control")
+		copyConfigValue(p, src, "udp_relay_mode", "udp_relay_mode")
+		copyConfigValue(p, src, "zero_rtt_handshake", "zero_rtt_handshake")
+	case "http":
+		copyConfigValue(p, src, "username", "username")
+		copyConfigValue(p, src, "password", "password")
+		copyConfigValue(p, src, "headers", "headers")
 	case "socks":
 		p["type"] = "socks5"
 		if version := clashString(src, "version"); version != "" && version != "5" {
@@ -150,8 +160,24 @@ func singBoxPoolProtocol(src map[string]interface{}) (map[string]interface{}, er
 			p["ws"] = ws
 		case "grpc":
 			p["grpc"] = map[string]interface{}{"service_names": []string{clashString(tr, "service_name")}}
+		case "http":
+			h2 := map[string]interface{}{"path": "/"}
+			copyConfigValue(h2, tr, "path", "path")
+			if hosts, ok := tr["host"].([]interface{}); ok && len(hosts) > 0 {
+				if first, ok := hosts[0].(string); ok && strings.TrimSpace(first) != "" {
+					h2["host"] = strings.TrimSpace(first)
+				}
+			} else if host := clashString(tr, "host"); host != "" {
+				h2["host"] = host
+			}
+			p["h2"] = h2
+		case "httpupgrade":
+			upgrade := map[string]interface{}{"path": "/"}
+			copyConfigValue(upgrade, tr, "path", "path")
+			copyConfigValue(upgrade, tr, "host", "host")
+			p["http_upgrade"] = upgrade
 		default:
-			return nil, errors.New("目前仅支持 TCP、WebSocket 和 gRPC 传输")
+			return nil, errors.New("目前仅支持 TCP、WebSocket、gRPC、HTTP/2 和 HTTPUpgrade 传输")
 		}
 	}
 	return p, nil
@@ -164,7 +190,7 @@ func singBoxPoolTLS(p, src map[string]interface{}) error {
 	}
 	enabled, _ := tls["enabled"].(bool)
 	if !enabled {
-		if p["type"] == "trojan" || p["type"] == "hysteria2" {
+		if p["type"] == "trojan" || p["type"] == "hysteria2" || p["type"] == "anytls" || p["type"] == "tuic" {
 			return errors.New("该协议需要启用 TLS")
 		}
 		return nil
@@ -175,7 +201,7 @@ func singBoxPoolTLS(p, src map[string]interface{}) error {
 		}
 	}
 	kind := p["type"]
-	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "hysteria2" {
+	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "hysteria2" && kind != "anytls" && kind != "tuic" && kind != "http" {
 		return errors.New("该协议暂不支持 TLS")
 	}
 	target := map[string]interface{}{}
@@ -210,6 +236,12 @@ func singBoxPoolTLS(p, src map[string]interface{}) error {
 		}
 		copyConfigValue(p, target, key, "server_name")
 		copyConfigValue(p, target, "insecure", "insecure")
+		copyConfigValue(p, target, "client_fingerprint", "client_fingerprint")
+	} else if kind == "tuic" {
+		copyConfigValue(p, target, "server_name", "server_name")
+		copyConfigValue(p, target, "insecure", "insecure")
+		copyConfigValue(p, target, "alpn", "alpn")
+		copyConfigValue(p, target, "disable_sni", "disable_sni")
 		copyConfigValue(p, target, "client_fingerprint", "client_fingerprint")
 	} else {
 		p["tls"] = target

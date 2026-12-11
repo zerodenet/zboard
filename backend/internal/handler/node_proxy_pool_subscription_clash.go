@@ -108,6 +108,46 @@ func clashProxyPoolOutbound(source map[string]interface{}) (map[string]interface
 		if insecure, ok := clashBool(source, "skip-cert-verify"); ok {
 			protocol["insecure"] = insecure
 		}
+	case "anytls":
+		protocol["type"] = "anytls"
+		copyString("password", "password")
+		tls := map[string]interface{}{}
+		if sni := firstConfigString(clashString(source, "sni"), clashString(source, "servername")); sni != "" {
+			tls["server_name"] = sni
+		}
+		if insecure, ok := clashBool(source, "skip-cert-verify"); ok {
+			tls["insecure"] = insecure
+		}
+		if fingerprint := firstConfigString(clashString(source, "client-fingerprint"), clashString(source, "fingerprint")); fingerprint != "" {
+			tls["client_fingerprint"] = fingerprint
+		}
+		if alpn, ok := source["alpn"]; ok && alpn != nil {
+			tls["alpn"] = alpn
+		}
+		if len(tls) > 0 {
+			protocol["tls"] = tls
+		}
+	case "tuic":
+		protocol["type"] = "tuic"
+		copyString("uuid", "uuid")
+		copyString("password", "password")
+		copyString("congestion_control", "congestion-controller")
+		copyString("udp_relay_mode", "udp-relay-mode")
+		if reduceRTT, ok := clashBool(source, "reduce-rtt"); ok {
+			protocol["zero_rtt_handshake"] = reduceRTT
+		}
+		if sni := firstConfigString(clashString(source, "sni"), clashString(source, "servername")); sni != "" {
+			protocol["server_name"] = sni
+		}
+		if insecure, ok := clashBool(source, "skip-cert-verify"); ok {
+			protocol["insecure"] = insecure
+		}
+		if fingerprint := firstConfigString(clashString(source, "client-fingerprint"), clashString(source, "fingerprint")); fingerprint != "" {
+			protocol["client_fingerprint"] = fingerprint
+		}
+		if alpn, ok := source["alpn"]; ok && alpn != nil {
+			protocol["alpn"] = alpn
+		}
 	case "socks", "socks5":
 		protocol["type"] = "socks5"
 		copyString("username", "username")
@@ -116,6 +156,16 @@ func clashProxyPoolOutbound(source map[string]interface{}) (map[string]interface
 		protocol["type"] = "http"
 		copyString("username", "username")
 		copyString("password", "password")
+		if tlsEnabled, _ := clashBool(source, "tls"); tlsEnabled {
+			tls := map[string]interface{}{}
+			if sni := firstConfigString(clashString(source, "sni"), clashString(source, "servername")); sni != "" {
+				tls["server_name"] = sni
+			}
+			if insecure, ok := clashBool(source, "skip-cert-verify"); ok {
+				tls["insecure"] = insecure
+			}
+			protocol["tls"] = tls
+		}
 	default:
 		return nil, fmt.Errorf("Clash 订阅包含不支持的代理类型：%s", kind)
 	}
@@ -163,6 +213,20 @@ func applyClashSecurityAndTransport(protocol, source map[string]interface{}, kin
 				}
 			}
 		}
+	}
+	if network := strings.ToLower(clashString(source, "network")); network == "h2" {
+		h2 := map[string]interface{}{"path": "/"}
+		if options, ok := source["h2-opts"].(map[interface{}]interface{}); ok {
+			if value, ok := options["path"].(string); ok && value != "" {
+				h2["path"] = value
+			}
+			if hosts, ok := options["host"].([]interface{}); ok && len(hosts) > 0 {
+				if first, ok := hosts[0].(string); ok && strings.TrimSpace(first) != "" {
+					h2["host"] = strings.TrimSpace(first)
+				}
+			}
+		}
+		protocol["h2"] = h2
 	}
 	if kind == "vless" {
 		if options, ok := source["reality-opts"].(map[interface{}]interface{}); ok {

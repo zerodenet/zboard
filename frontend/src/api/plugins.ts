@@ -23,6 +23,35 @@ export interface PluginVersion {
   created_at: string;
 }
 export interface PluginMigration { id: string; epoch: number; version: number; checksum: string; digest: string; actor: string; created_at: string }
+export interface PluginConfigSchemaProperty {
+  type: 'string' | 'number' | 'integer' | 'boolean'
+  title?: string
+  description?: string
+  enum?: Array<string | number>
+  format?: string
+  placeholder?: string
+  default?: string | number | boolean
+  minimum?: number
+  maximum?: number
+  'x-secret'?: boolean
+}
+export interface PluginConfigSchema {
+  type: 'object'
+  title?: string
+  description?: string
+  required?: string[]
+  properties: Record<string, PluginConfigSchemaProperty>
+}
+export interface PluginLogEntry {
+  timestamp: string
+  stream: string
+  message: string
+}
+export interface PluginLogsView {
+  plugin_id: string
+  lines: PluginLogEntry[]
+  truncated: boolean
+}
 export interface Plugin {
   admission: { accepted: boolean; capabilities: string[] };
   data: { version: number; target_version: number; epoch: number; revision: number; stored: boolean; compatible: boolean; migration_required: boolean };
@@ -39,6 +68,7 @@ export interface Plugin {
   last_error: string;
   manifest: {
     data?: { version: number; min_compatible_version: number; migrations: Array<{ version: number; changes: Array<{ target: string; operation: string; key: string; to?: string }> }> };
+    config_schema?: PluginConfigSchema;
     description?: string;
     surfaces: Surface[];
     capabilities: string[];
@@ -185,6 +215,8 @@ export const fetchPluginOperations = (id: string, signal?: AbortSignal) =>
         }>
       >,
     );
+export const fetchPluginLogs = (id: string, signal?: AbortSignal) =>
+  api.get(`/admin/plugins/${id}/logs`, { signal }).then(data<PluginLogsView>);
 export const fetchPluginMarket = (signal?: AbortSignal) =>
   api.get("/admin/plugin-market", { signal }).then(data<Market>);
 export const installMarketPlugin = (entry: MarketEntry) =>

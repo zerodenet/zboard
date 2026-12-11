@@ -84,7 +84,7 @@
                 <FormField v-if="!form.fixed_batch_target" v-slot="{ controlAttrs }" :label="group.kind === 'range' && !group.fixedTarget ? '目标起始端口' : '目标端口'" :name="`forward-target-port-${group.id}`">
                   <UiInput v-model.trim="group.target" v-bind="controlAttrs" inputmode="numeric" placeholder="24311" />
                 </FormField>
-                <UiButton v-if="form.groups.length > 1 || group.kind === 'range'" type="button" variant="ghost" icon :aria-label="`移除第 ${index + 1} 组端口`" @click="removeGroup(index)">×</UiButton>
+                <UiButton v-if="form.groups.length > 1 || group.kind === 'range'" type="button" variant="ghost" size="sm" icon :aria-label="`移除第 ${index + 1} 组端口`" @click="removeGroup(index)"><UiIcon name="close" /></UiButton>
               </div>
               <div v-if="group.kind === 'range'" class="batch-range-options">
                 <FormField v-slot="{ controlAttrs }" label="取号间隔" :name="`forward-step-${group.id}`">
@@ -149,6 +149,7 @@ import TableText from './TableText.vue'
 import TransientFeedback from './TransientFeedback.vue'
 import UiButton from './UiButton.vue'
 import UiCheckbox from './UiCheckbox.vue'
+import UiIcon from './UiIcon.vue'
 import UiInput from './UiInput.vue'
 import UiSegmentedControl from './UiSegmentedControl.vue'
 import UiSelect from './UiSelect.vue'

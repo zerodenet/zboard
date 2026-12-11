@@ -1,19 +1,21 @@
 <template>
  <section class="stack" aria-label="节点共享代理池">
   <template v-if="showList">
- <header class="pool-heading"><div><h3>{{ nodeId ? '已引用的代理池' : '代理池列表' }}</h3><p v-if="nodeId">引用不会改变现有流量路径，前置服务可按需选用。</p></div><div><UiButton variant="ghost" :disabled="loading" @click="load">刷新</UiButton><UiButton v-if="nodeId" variant="secondary" @click="chooseReference">引用已有池</UiButton><UiButton @click="edit()">新建代理池</UiButton></div></header>
+ <header class="pool-heading"><div><h3>{{ nodeId ? '已引用的代理池' : '代理池列表' }}</h3><p v-if="nodeId">引用不会改变现有流量路径，协议服务可按需选用。</p></div><div class="pool-heading-actions"><UiButton variant="secondary" size="sm" :loading="loading" @click="load"><UiIcon name="refresh" />刷新</UiButton><UiButton v-if="nodeId" variant="secondary" size="sm" @click="chooseReference">引用已有池</UiButton><UiButton size="sm" @click="edit()"><UiIcon name="plus" />新建代理池</UiButton></div></header>
   <PageAlert v-if="error" tone="danger" title="代理池操作失败">{{error}}</PageAlert>
-  <p v-if="loading">正在加载代理池…</p>
-  <p v-else-if="!pools.length">尚未配置代理池。前置入口默认直连落地，不需要创建池。</p>
-  <article v-for="pool in pools" :key="pool.id" class="pool-heading"><div><strong>{{pool.name}}</strong><p>{{pool.nodes?.map(node => node.name).join('、') || '暂无服务器引用'}}</p><p>{{pool.entry_count}} 条前置服务使用<span v-if="pool.subscription_configured"> · 订阅维护 · {{pool.subscription_node_count || 0}} 个节点</span></p><p v-if="pool.subscription_configured" class="pool-sync-time"><span>最近成功同步</span><TimeBadge v-if="pool.last_sync_at" :value="pool.last_sync_at" mode="exact" /><span v-else>尚未同步成功</span></p><p v-if="pool.subscription_configured && pool.auto_sync && pool.next_sync_at" class="pool-sync-time"><span>{{ isOverdue(pool) ? '等待自动同步' : '下次自动同步' }}</span><TimeBadge :value="pool.next_sync_at" mode="exact" /></p><p v-if="pool.last_sync_error" class="pool-sync-error">最近同步失败：{{pool.last_sync_error}}</p></div><div><UiButton v-if="pool.subscription_configured" variant="secondary" :loading="syncingID === pool.id" @click="sync(pool)">同步</UiButton><UiButton variant="secondary" @click="edit(pool)">编辑</UiButton><UiButton :variant="nodeId ? 'secondary' : 'danger'" @click="remove(pool)">{{ nodeId ? '取消引用' : '删除' }}</UiButton></div></article>
+  <p v-if="loading && !pools.length" class="pool-loading">正在加载代理池…</p>
+  <EmptyState v-else-if="!pools.length" icon="network" title="尚未配置共享代理池" description="协议服务默认直连出站；需要链式代理、分流或故障转移时可按需创建共享代理池。">
+   <template #actions><UiButton v-if="nodeId" variant="secondary" @click="chooseReference">引用已有池</UiButton><UiButton @click="edit()"><UiIcon name="plus" />新建代理池</UiButton></template>
+  </EmptyState>
+  <article v-for="pool in pools" :key="pool.id" class="pool-card"><div><strong>{{pool.name}}</strong><p>{{pool.nodes?.map(node => node.name).join('、') || '暂无服务器引用'}}</p><p>{{pool.entry_count}} 条服务使用<span v-if="pool.subscription_configured"> · 订阅维护 · {{pool.subscription_node_count || 0}} 个节点</span></p><p v-if="pool.subscription_configured" class="pool-sync-time"><span>最近成功同步</span><TimeBadge v-if="pool.last_sync_at" :value="pool.last_sync_at" mode="exact" /><span v-else>尚未同步成功</span></p><p v-if="pool.subscription_configured && pool.auto_sync && pool.next_sync_at" class="pool-sync-time"><span>{{ isOverdue(pool) ? '等待自动同步' : '下次自动同步' }}</span><TimeBadge :value="pool.next_sync_at" mode="exact" /></p><p v-if="pool.last_sync_error" class="pool-sync-error">最近同步失败：{{pool.last_sync_error}}</p></div><div class="pool-card-actions"><UiButton v-if="pool.subscription_configured" variant="secondary" size="sm" :loading="syncingID === pool.id" @click="sync(pool)">同步</UiButton><UiButton variant="secondary" size="sm" @click="edit(pool)">编辑</UiButton><UiButton :variant="nodeId ? 'secondary' : 'danger'" size="sm" @click="remove(pool)">{{ nodeId ? '取消引用' : '删除' }}</UiButton></div></article>
  </template>
  <ModalDialog :open="referenceOpen" title="引用共享代理池" :busy="savingReference" @close="referenceOpen = false">
-  <div class="stack"><PageAlert v-if="referenceError" tone="danger" title="引用未完成">{{ referenceError }}</PageAlert><p>引用现有配置，后续更新会同步应用到使用该池的前置服务。</p><FormField label="共享代理池"><UiSelect v-model="referenceID" :options="availablePools.map(pool => ({value: pool.id, label: pool.name + (pool.nodes?.length ? ' · ' + pool.nodes.map(node => node.name).join('、') : '')}))" placeholder="选择已有代理池" /></FormField></div>
+  <div class="stack"><PageAlert v-if="referenceError" tone="danger" title="引用未完成">{{ referenceError }}</PageAlert><p>引用现有配置，后续更新会同步应用到使用该池的协议服务。</p><FormField label="共享代理池"><UiSelect v-model="referenceID" :options="availablePools.map(pool => ({value: pool.id, label: pool.name + (pool.nodes?.length ? ' · ' + pool.nodes.map(node => node.name).join('、') : '')}))" placeholder="选择已有代理池" /></FormField></div>
   <template #footer><UiButton variant="secondary" @click="referenceOpen = false">取消</UiButton><UiButton :disabled="!referenceID" :loading="savingReference" @click="attachReference">引用到此服务器</UiButton></template>
  </ModalDialog>
   <ModalDialog :open="open" :title="editing ? '编辑共享代理池' : '创建共享代理池'" :busy="saving" size="xl" @close="close">
    <div class="stack"><PageAlert v-if="formError" tone="danger" title="无法保存代理池">{{formError}}</PageAlert>
-    <p v-if="editing?.nodes && editing.nodes.length > 1" class="field-hint">此池由 {{ editing.nodes.length }} 台服务器共用，配置变更会更新所有正在使用的前置服务。</p><FormField label="代理池名称" required><UiInput v-model.trim="name" maxlength="80" /></FormField>
+    <p v-if="editing?.nodes && editing.nodes.length > 1" class="field-hint">此池由 {{ editing.nodes.length }} 台服务器共用，配置变更会更新所有正在使用的协议服务。</p><FormField label="代理池名称" required><UiInput v-model.trim="name" maxlength="80" /></FormField>
     <p v-if="configLoading">正在读取现有代理和凭据…</p>
     <div v-if="open && !configLoading && configReady" class="pool-mode-actions" role="tablist" aria-label="代理池维护方式"><UiButton :variant="maintenanceMode === 'subscription' ? 'primary' : 'secondary'" role="tab" :aria-selected="maintenanceMode === 'subscription'" @click="maintenanceMode = 'subscription'">订阅维护</UiButton><UiButton :variant="maintenanceMode === 'manual' ? 'primary' : 'secondary'" role="tab" :aria-selected="maintenanceMode === 'manual'" @click="maintenanceMode = 'manual'">原始配置导入</UiButton></div>
     <section v-if="open && !configLoading && configReady && maintenanceMode === 'subscription'" class="stack pool-subscription">
@@ -47,9 +49,11 @@
 import {ref,watch,onBeforeUnmount} from 'vue'
 import {setNodeProxyPoolReference,fetchNodeProxyPools,fetchNodeProxyPoolConfig,fetchNodeProxyPoolRuntime,saveNodeProxyPool,syncNodeProxyPool,type NodeProxyPool,type NodeProxyPoolRuntime,type NodeProxyPoolSubscription} from '../api/client'
 import {confirmAction} from '../utils/feedback'
+import EmptyState from './EmptyState.vue'
 import FormField from './FormField.vue'
 import TimeBadge from './TimeBadge.vue'
 import UiButton from './UiButton.vue'
+import UiIcon from './UiIcon.vue'
 import UiInput from './UiInput.vue'
 import UiSelect from './UiSelect.vue'
 import UiTextarea from './UiTextarea.vue'
@@ -143,4 +147,31 @@ watch(()=>props.nodeId,()=>{close();referenceOpen.value=false;referenceID.value=
 defineExpose({openCreate:()=>edit()})
 onBeforeUnmount(()=>{generation++;editGeneration++})
 </script>
-<style scoped>.pool-subscription-support{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.6}.pool-subscription-support>div{display:grid;gap:2px}.pool-subscription-support strong{font-weight:600;color:var(--text)}.pool-subscription-support span{color:var(--muted)}.pool-subscription-support a{flex-shrink:0;color:var(--primary);text-decoration:none}.pool-subscription-support a:hover{text-decoration:underline}@media(max-width:480px){.pool-subscription-support{align-items:flex-start;flex-direction:column;gap:8px}}.pool-runtime{margin-top:20px}.pool-hash{overflow-wrap:anywhere;font-size:11px;color:var(--muted)}.pool-runtime textarea{font-family:var(--font-mono);width:100%}.pool-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px;border-bottom:1px solid var(--line)}.pool-heading>div:last-child,.pool-mode-actions,.pool-sync-status,.pool-sync-status>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pool-heading p{color:var(--muted);font-size:12px;line-height:1.7}.pool-sync-time{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pool-heading .pool-sync-error{color:var(--danger)}.pool-heading h3{margin:0}.pool-subscription{padding:16px;border:1px solid var(--line);border-radius:12px}.pool-sync-status{justify-content:space-between}.pool-sync-status p{margin:0;color:var(--muted);font-size:12px}@media(max-width:640px){.pool-heading{align-items:stretch;flex-direction:column}}</style>
+<style scoped>
+.pool-subscription-support{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.6}
+.pool-subscription-support>div{display:grid;gap:2px}
+.pool-subscription-support strong{font-weight:600;color:var(--text)}
+.pool-subscription-support span{color:var(--muted)}
+.pool-subscription-support a{flex-shrink:0;color:var(--primary);text-decoration:none}
+.pool-subscription-support a:hover{text-decoration:underline}
+@media(max-width:480px){.pool-subscription-support{align-items:flex-start;flex-direction:column;gap:8px}}
+.pool-runtime{margin-top:20px}
+.pool-hash{overflow-wrap:anywhere;font-size:11px;color:var(--muted)}
+.pool-runtime textarea{font-family:var(--font-mono);width:100%}
+.pool-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:0 0 14px;border-bottom:1px solid var(--border)}
+.pool-heading h3{margin:0;font-size:15px;font-weight:600}
+.pool-heading p{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.pool-heading-actions,.pool-card-actions,.pool-mode-actions,.pool-sync-status,.pool-sync-status>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pool-loading{margin:0;padding:24px 0;color:var(--muted);font-size:13px;text-align:center}
+.pool-card{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 16px;border:1px solid var(--border);border-radius:9px;background:var(--surface-subtle);transition:border-color .15s ease,background-color .15s ease}
+.pool-card:hover{border-color:var(--input-hover);background:var(--card)}
+.pool-card>div:first-child{min-width:0;display:grid;gap:3px}
+.pool-card strong{font-size:14px;font-weight:600;color:var(--text-strong)}
+.pool-card p{margin:0;color:var(--muted);font-size:12px;line-height:1.55}
+.pool-sync-time{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pool-card .pool-sync-error{color:var(--danger)}
+.pool-subscription{padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface-subtle)}
+.pool-sync-status{justify-content:space-between}
+.pool-sync-status p{margin:0;color:var(--muted);font-size:12px}
+@media(max-width:640px){.pool-heading,.pool-card{align-items:stretch;flex-direction:column}}
+</style>

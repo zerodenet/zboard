@@ -23,7 +23,7 @@ const (
 
 func protocolUsesSubscriptionCredential(protocol string) bool {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vless", "vmess", "shadowsocks", "trojan", "hysteria2":
+	case "vless", "vmess", "shadowsocks", "trojan", "hysteria2", "anytls", "tuic":
 		return true
 	default:
 		return false
@@ -58,9 +58,15 @@ func normalizeManagedProtocolTemplates(protocol, serverConfig, clientConfig stri
 		}
 		server["users"] = defaults
 		delete(client, "id")
-	case "trojan", "hysteria2":
+	case "trojan", "hysteria2", "anytls":
 		delete(server, "password")
 		server["users"] = []interface{}{}
+		delete(client, "password")
+	case "tuic":
+		delete(server, "uuid")
+		delete(server, "password")
+		server["users"] = []interface{}{}
+		delete(client, "uuid")
 		delete(client, "password")
 	default:
 		return serverConfig, clientConfig, nil
@@ -103,17 +109,17 @@ func (h *handlers) protocolUsesSubscriptionCredential(protocol string) bool {
 
 func (h *handlers) runtimeCredentialProtocols() []string {
 	if h.zeroMieruAccess {
-		return []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2", "mieru"}
+		return []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2", "anytls", "tuic", "mieru"}
 	}
 	if h.zeroNativeAccess {
-		return []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2"}
+		return []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2", "anytls", "tuic"}
 	}
 	return []string{"vless", "vmess", "shadowsocks"}
 }
 
 func (h *handlers) storedSubscriptionCredentialProtocols() []string {
-	protocols := make([]string, 0, 6)
-	for _, protocol := range []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2", "mieru"} {
+	protocols := make([]string, 0, 8)
+	for _, protocol := range []string{"vless", "vmess", "shadowsocks", "trojan", "hysteria2", "anytls", "tuic", "mieru"} {
 		if h.protocolStoresSubscriptionCredential(protocol) {
 			protocols = append(protocols, protocol)
 		}
@@ -275,7 +281,7 @@ func (h *handlers) ReconcileMieruEndpointCredentials() error {
 			}
 		}
 	}
-	managedTargets, err := h.services.ManagedPublicationInventory.Targets(context.Background(), []string{"trojan", "hysteria2"})
+	managedTargets, err := h.services.ManagedPublicationInventory.Targets(context.Background(), []string{"trojan", "hysteria2", "anytls", "tuic"})
 	if err != nil {
 		return err
 	}
@@ -331,10 +337,11 @@ func (h *handlers) credentialClientConfig(endpoint model.ProtocolEndpoint, crede
 	if err := json.Unmarshal([]byte(endpoint.ClientConfig), &client); err != nil || client == nil {
 		return nil, errors.New("endpoint client config is invalid")
 	}
-	secret, err := h.credentialCipher.Decrypt(credential.Secret)
+	rawSeed, err := h.credentialCipher.Decrypt(credential.Secret)
 	if err != nil {
 		return nil, err
 	}
+	secret := rawSeed
 	if credential.MaterialVersion > 0 {
 		method := ""
 		if strings.EqualFold(endpoint.Protocol, "shadowsocks") {
@@ -348,7 +355,7 @@ func (h *handlers) credentialClientConfig(endpoint model.ProtocolEndpoint, crede
 			}
 			method, _ = server["cipher"].(string)
 		}
-		secret, err = entitlements.RenderCredentialMaterial(secret, endpoint.Protocol, method)
+		secret, err = entitlements.RenderCredentialMaterial(rawSeed, endpoint.Protocol, method)
 		if err != nil {
 			return nil, err
 		}
@@ -358,8 +365,18 @@ func (h *handlers) credentialClientConfig(endpoint model.ProtocolEndpoint, crede
 	switch strings.ToLower(endpoint.Protocol) {
 	case "vless", "vmess":
 		client["id"] = secret
-	case "shadowsocks", "trojan", "hysteria2", "mieru":
+	case "shadowsocks", "trojan", "hysteria2", "mieru", "anytls":
 		client["password"] = secret
+	case "tuic":
+		client["uuid"] = secret
+		password := secret
+		if credential.MaterialVersion > 0 {
+			password, err = entitlements.RenderCredentialMaterial(rawSeed, "tuic-password", "")
+			if err != nil {
+				return nil, err
+			}
+		}
+		client["password"] = password
 	}
 	payload, err := json.Marshal(client)
 	return json.RawMessage(payload), err

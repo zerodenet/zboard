@@ -659,6 +659,64 @@ func zeroOutboundProtocol(endpoint subscriptionTemplateEndpoint) (map[string]int
 		outbound["password"] = password
 		copyConfigValue(outbound, config, "insecure", "insecure")
 		copyConfigValue(outbound, config, "client_fingerprint", "client_fingerprint")
+	case "anytls":
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		outbound["password"] = password
+		for _, key := range []string{
+			"idle_session_check_interval_secs", "idle_session_timeout_secs", "min_idle_session",
+		} {
+			copyConfigValue(outbound, config, key, key)
+		}
+		copySanitizedMap(outbound, config, "tls", []string{
+			"server_name", "disable_sni", "ca_cert_path", "insecure", "alpn", "client_fingerprint",
+		})
+		tlsMap, _ := outbound["tls"].(map[string]interface{})
+		if tlsMap == nil {
+			tlsMap = map[string]interface{}{}
+		}
+		if _, exists := tlsMap["server_name"]; !exists {
+			if sni := firstConfigString(configString(config, "sni"), configString(config, "server_name")); sni != "" {
+				tlsMap["server_name"] = sni
+			}
+		}
+		if _, exists := tlsMap["insecure"]; !exists {
+			if insecure, ok := config["insecure"].(bool); ok {
+				tlsMap["insecure"] = insecure
+			}
+		}
+		if _, exists := tlsMap["client_fingerprint"]; !exists {
+			if fp := configString(config, "client_fingerprint"); fp != "" {
+				tlsMap["client_fingerprint"] = fp
+			}
+		}
+		if len(tlsMap) > 0 {
+			outbound["tls"] = tlsMap
+		}
+	case "tuic":
+		uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
+		if err != nil {
+			return nil, err
+		}
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		outbound["uuid"] = uuid
+		outbound["password"] = password
+		for _, key := range []string{
+			"congestion_control", "udp_relay_mode", "zero_rtt_handshake",
+			"heartbeat_secs", "alpn", "server_name", "disable_sni", "insecure", "client_fingerprint",
+		} {
+			copyConfigValue(outbound, config, key, key)
+		}
+		if _, exists := outbound["server_name"]; !exists {
+			if sni := firstConfigString(configString(config, "sni"), configString(configMap(config, "tls"), "server_name")); sni != "" {
+				outbound["server_name"] = sni
+			}
+		}
 	case "shadowsocks":
 		password, err := requiredConfigString(endpoint, config, "password")
 		if err != nil {
@@ -731,6 +789,35 @@ func clashProxy(endpoint subscriptionTemplateEndpoint) (map[string]interface{}, 
 			return nil, err
 		}
 		proxy["password"] = password
+	case "anytls":
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		proxy["password"] = password
+		proxy["udp"] = true
+		copyConfigValue(proxy, config, "idle-session-check-interval", "idle_session_check_interval_secs")
+		copyConfigValue(proxy, config, "idle-session-timeout", "idle_session_timeout_secs")
+		copyConfigValue(proxy, config, "min-idle-session", "min_idle_session")
+	case "tuic":
+		uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
+		if err != nil {
+			return nil, err
+		}
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		proxy["uuid"] = uuid
+		proxy["password"] = password
+		proxy["congestion-controller"] = configStringDefault(config, "bbr", "congestion_control")
+		proxy["udp-relay-mode"] = configStringDefault(config, "native", "udp_relay_mode")
+		copyConfigValue(proxy, config, "reduce-rtt", "zero_rtt_handshake")
+		if alpn, ok := config["alpn"]; ok && alpn != nil {
+			proxy["alpn"] = alpn
+		} else if alpn, ok := configMap(config, "tls")["alpn"]; ok && alpn != nil {
+			proxy["alpn"] = alpn
+		}
 	case "mieru":
 		password, err := requiredConfigString(endpoint, config, "password")
 		if err != nil {
@@ -794,6 +881,26 @@ func singBoxOutbound(endpoint subscriptionTemplateEndpoint) (map[string]interfac
 			return nil, err
 		}
 		outbound["password"] = password
+	case "anytls":
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		outbound["password"] = password
+	case "tuic":
+		uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
+		if err != nil {
+			return nil, err
+		}
+		password, err := requiredConfigString(endpoint, config, "password")
+		if err != nil {
+			return nil, err
+		}
+		outbound["uuid"] = uuid
+		outbound["password"] = password
+		outbound["congestion_control"] = configStringDefault(config, "bbr", "congestion_control")
+		outbound["udp_relay_mode"] = configStringDefault(config, "native", "udp_relay_mode")
+		copyConfigValue(outbound, config, "zero_rtt_handshake", "zero_rtt_handshake")
 	default:
 		return nil, fmt.Errorf("endpoint %d uses unsupported sing-box protocol %q", endpoint.ID, endpoint.Protocol)
 	}
@@ -829,12 +936,13 @@ func addClashTLS(proxy, config map[string]interface{}, protocol string) {
 	}
 	serverName := firstConfigString(
 		configString(config, "sni"),
+		configString(config, "server_name"),
 		configString(tls, "server_name"),
 		configString(reality, "server_name"),
 	)
 	if serverName != "" {
 		proxy["servername"] = serverName
-		if protocol == "trojan" || protocol == "hysteria2" {
+		if protocol == "trojan" || protocol == "hysteria2" || protocol == "anytls" || protocol == "tuic" {
 			proxy["sni"] = serverName
 		}
 	}
@@ -875,19 +983,40 @@ func addClashTransport(proxy, config map[string]interface{}) {
 			options["grpc-service-name"] = serviceName
 		}
 		proxy["grpc-opts"] = options
+		return
+	}
+	if h2 := configMap(config, "h2"); len(h2) > 0 {
+		proxy["network"] = "h2"
+		options := map[string]interface{}{}
+		copyConfigValue(options, h2, "path", "path")
+		if host := configString(h2, "host"); host != "" {
+			options["host"] = []string{host}
+		}
+		proxy["h2-opts"] = options
+		return
+	}
+	if upgrade := configMap(config, "http_upgrade"); len(upgrade) > 0 {
+		proxy["network"] = "ws"
+		options := map[string]interface{}{"v2ray-http-upgrade": true}
+		copyConfigValue(options, upgrade, "path", "path")
+		if host := configString(upgrade, "host"); host != "" {
+			options["headers"] = map[string]interface{}{"Host": host}
+		}
+		proxy["ws-opts"] = options
 	}
 }
 
 func singBoxTLS(config map[string]interface{}, protocol string) map[string]interface{} {
 	source := configMap(config, "tls")
 	reality := configMap(config, "reality")
-	required := protocol == "trojan" || protocol == "hysteria2"
+	required := protocol == "trojan" || protocol == "hysteria2" || protocol == "anytls" || protocol == "tuic"
 	if !required && len(source) == 0 && len(reality) == 0 {
 		return nil
 	}
 	tls := map[string]interface{}{"enabled": true}
 	serverName := firstConfigString(
 		configString(config, "sni"),
+		configString(config, "server_name"),
 		configString(source, "server_name"),
 		configString(reality, "server_name"),
 	)
@@ -896,6 +1025,13 @@ func singBoxTLS(config map[string]interface{}, protocol string) map[string]inter
 	}
 	if insecure, ok := firstConfigBool(config, source, "insecure"); ok {
 		tls["insecure"] = insecure
+	}
+	if alpn, ok := source["alpn"]; ok && alpn != nil {
+		tls["alpn"] = alpn
+	} else if alpn, ok := config["alpn"]; ok && alpn != nil {
+		tls["alpn"] = alpn
+	} else if protocol == "tuic" {
+		tls["alpn"] = []string{"h3"}
 	}
 	fingerprint := firstConfigString(
 		configString(config, "client_fingerprint"),
@@ -931,6 +1067,20 @@ func singBoxTransport(config map[string]interface{}) map[string]interface{} {
 		if serviceName := firstGrpcServiceName(grpc); serviceName != "" {
 			transport["service_name"] = serviceName
 		}
+		return transport
+	}
+	if h2 := configMap(config, "h2"); len(h2) > 0 {
+		transport := map[string]interface{}{"type": "http"}
+		copyConfigValue(transport, h2, "path", "path")
+		if host := configString(h2, "host"); host != "" {
+			transport["host"] = []string{host}
+		}
+		return transport
+	}
+	if upgrade := configMap(config, "http_upgrade"); len(upgrade) > 0 {
+		transport := map[string]interface{}{"type": "httpupgrade"}
+		copyConfigValue(transport, upgrade, "path", "path")
+		copyConfigValue(transport, upgrade, "host", "host")
 		return transport
 	}
 	return nil

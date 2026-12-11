@@ -41,7 +41,6 @@
       <template #filters>
         <WorkbenchFilterBar v-if="!orderingOpen" :active="Boolean(filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all')" @clear="resetFilters">
           <WorkbenchFilterInput v-model="filters.q" label="搜索" placeholder="服务名称或对外地址" @apply="applyFilters" />
-          <WorkbenchFilterSelect v-model="serviceKind" label="接入方式" :options="serviceKindFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.protocol" label="协议类型" :options="protocolFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.node" kind="node" label="服务器" placeholder="搜索服务器" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.group" kind="group" label="节点组" placeholder="搜索节点组" @apply="applyFilters" />
@@ -70,12 +69,12 @@
           <tbody>
             <template v-for="(endpoint, index) in displayedEndpoints" :key="`${endpoint.service_kind || 'listener'}-${endpoint.id}`">
             <tr v-if="groupedByNode && isFirstNodeGroup(index)" class="protocol-group-row"><td :colspan="visibleProtocolColumnCount"><div class="protocol-group-content"><UiIcon name="nodes" /><strong v-overflow-title="endpoint.node_name || `VPS #${endpoint.node_id}`">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</strong><span>节点 #{{ endpoint.node_id }}</span></div></td></tr>
-            <tr :data-order-key="orderingOpen ? endpointOrderKey(endpoint) : undefined" :draggable="orderingOpen && !orderingLoading && !orderingSaving" :tabindex="orderingOpen ? 0 : undefined" :aria-label="orderingOpen ? `拖动整行排序 ${endpoint.name}，或按上下方向键` : undefined" :class="{ 'batch-selected': !orderingOpen && endpoint.service_kind !== 'forward' && isEndpointSelected(endpoint.id), 'protocol-order-row': orderingOpen, 'protocol-order-drop-target': orderingDropKey === endpointOrderKey(endpoint) }" @dragstart="orderingOpen && startOrderingDrag($event, endpoint)" @dragend="stopOrderingDrag" @dragover="orderingOpen && allowOrderingDrop($event, endpoint)" @dragleave="orderingDropKey === endpointOrderKey(endpoint) && (orderingDropKey = '')" @drop="orderingOpen && dropOrderingOn($event, endpoint)" @keydown="handleOrderingRowKeydown($event, endpoint)">
-              <td class="selection-column"><span v-if="orderingOpen" class="protocol-order-row-number">{{ orderingPosition(endpoint) }}</span><UiCheckbox v-else :model-value="endpoint.service_kind !== 'forward' && isEndpointSelected(endpoint.id)" :disabled="selectionAllMatching || endpoint.service_kind === 'forward'" :aria-label="`选择协议服务 ${endpoint.name}`" @update:model-value="toggleEndpointSelection(endpoint.id, $event)" /></td>
-              <td class="table-primary-column"><div class="cell-title"><EntityDetailButton :title="endpoint.name" :data-protocol-detail-trigger="endpoint.id" @click="openDetail(endpoint)">{{ endpoint.name }}</EntityDetailButton><span>{{ protocolLabel(endpoint.protocol) }} · #{{ endpoint.id }}<template v-if="endpoint.service_kind === 'forward'"> · 转发至 #{{ endpoint.parent_protocol_id }}</template></span></div></td>
-              <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部转发' : 'Zero 转发') : 'Zero 监听' }} · {{ endpoint.node_online ? '服务器在线' : endpoint.node_last_seen_at ? '服务器离线' : '未收到心跳' }}</span></div></td>
-              <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部维护转发' : `内部端口 ${endpoint.port}` }}</span></div></td>
-              <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small></div></div></td>
+            <tr :data-order-key="orderingOpen ? endpointOrderKey(endpoint) : undefined" :draggable="orderingOpen && !orderingLoading && !orderingSaving" :tabindex="orderingOpen ? 0 : undefined" :aria-label="orderingOpen ? `拖动整行排序 ${endpoint.name}，或按上下方向键` : undefined" :class="{ 'batch-selected': !orderingOpen && isEndpointSelected(endpointOrderKey(endpoint)), 'protocol-order-row': orderingOpen, 'protocol-order-drop-target': orderingDropKey === endpointOrderKey(endpoint) }" @dragstart="orderingOpen && startOrderingDrag($event, endpoint)" @dragend="stopOrderingDrag" @dragover="orderingOpen && allowOrderingDrop($event, endpoint)" @dragleave="orderingDropKey === endpointOrderKey(endpoint) && (orderingDropKey = '')" @drop="orderingOpen && dropOrderingOn($event, endpoint)" @keydown="handleOrderingRowKeydown($event, endpoint)">
+              <td class="selection-column"><span v-if="orderingOpen" class="protocol-order-row-number">{{ orderingPosition(endpoint) }}</span><UiCheckbox v-else :model-value="isEndpointSelected(endpointOrderKey(endpoint))" :disabled="selectionAllMatching" :aria-label="`选择协议服务 ${endpoint.name}`" @update:model-value="toggleEndpointSelection(endpointOrderKey(endpoint), $event)" /></td>
+              <td class="table-primary-column"><div class="cell-title"><EntityDetailButton :title="endpoint.name" :data-protocol-detail-trigger="endpoint.id" @click="openDetail(endpoint)">{{ endpoint.name }}</EntityDetailButton><span>{{ protocolLabel(endpoint.protocol) }} · #{{ endpoint.id }}<template v-if="endpoint.service_kind === 'forward'"> → {{ endpoint.forward?.endpoint_name || `#${endpoint.parent_protocol_id}` }}</template></span></div></td>
+              <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部入口' : '跳板转发') : '直接承载' }} · {{ endpoint.node_online ? '在线' : endpoint.node_last_seen_at ? '离线' : '未连接' }}</span></div></td>
+              <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部入口' : `内部端口 ${endpoint.port}` }}</span></div></td>
+              <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small><RouterLink v-else-if="!endpoint.forward && endpoint.latest_deployment?.status === 'failed' && endpoint.latest_deployment?.has_error" class="protocol-inline-error" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })">发布失败 · 查看日志</RouterLink></div></div></td>
               <td>
                 <div class="protocol-load" :title="endpoint.forward ? (endpoint.forward.tunnel_observed ? '隧道独立观测流量（入站口字节），订阅计费仍由落地协议规则控制' : '父协议汇总，包含所有共享入口') : undefined">
                   <strong><span><UiIcon name="users" />{{ formatNumber(endpoint.usage?.active_users) }}</span><span><UiIcon name="link" />{{ formatNumber(endpoint.usage?.active_flows) }}</span></strong>
@@ -93,7 +92,7 @@
               <td data-column-priority="3"><TableText :value="endpoint.forward ? endpoint.forward.node_group_names?.join('、') || '未分配' : endpoint.node_group_memberships?.map(group=>group.name).join('、') || '未分配'" /></td>
               <td class="numeric-column" data-column-priority="3"><span v-if="endpoint.service_kind === 'forward'" class="protocol-multiplier-readonly">{{ formatMultiplierNumber(endpoint.multiplier_milli) }}</span><ProtocolMultiplierCell v-else :endpoint-id="endpoint.id" :multiplier-milli="endpoint.multiplier_milli" :name="endpoint.name" :disabled="orderingOpen" @saved="savedProtocolMultiplier" /></td>
               <td data-column-priority="3"><TimeBadge :value="endpoint.usage?.last_used_at" /></td>
-              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton size="sm" variant="ghost" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton size="sm" variant="danger" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
+              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton size="sm" variant="ghost" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton size="sm" variant="danger" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`为 ${endpoint.name} 添加转发入口`" @click="openAddRelay(endpoint)"><UiIcon name="plus" />添加转发</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
             </tr>
             </template>
           </tbody>
@@ -120,6 +119,7 @@
         <div v-if="selectedEndpointSummary" class="protocol-mobile-detail-actions" aria-label="协议服务操作">
           <UiButton variant="secondary" size="sm" type="button" @click="editSelectedEndpoint"><UiIcon name="edit" />编辑服务</UiButton>
           <template v-if="!selectedEndpointDetail.forward">
+            <UiButton variant="secondary" size="sm" type="button" @click="addRelayForSelectedEndpoint"><UiIcon name="plus" />添加转发入口</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" @click="copySelectedEndpoint"><UiIcon name="copy" />复制配置</UiButton>
             <UiButton as-child variant="ghost" size="sm" v-if="selectedEndpointSummary.latest_deployment?.has_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(selectedEndpointSummary.id) })"><UiIcon name="terminal" />发布记录</RouterLink></UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedEndpointDetail.kernel_supported" :title="selectedEndpointDetail.kernel_unsupported_reason" :loading="deployingID === selectedEndpointSummary.id" @click="deploy(selectedEndpointSummary)"><UiIcon name="play" />发布配置</UiButton>
@@ -201,43 +201,54 @@
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="usageResetSaving" @click="requestClose">取消</UiButton><UiButton type="button" :disabled="!usageResetReason.trim()" :loading="usageResetSaving" @click="saveUsageReset">确认重置</UiButton></template>
     </ModalDialog>
 
-    <ModalDialog :open="editorOpen" :dirty="editorState.dirty.value" :title="form.id ? '编辑协议服务' : copySourceID ? '复制协议配置' : '创建协议服务'" presentation="sheet" size="lg" :busy="saving" :return-focus-selector="!form.id && !copySourceID ? '[data-testid=protocol-create]' : undefined" @close="closeEditor">
+    <ModalDialog :open="editorOpen" :dirty="editorState.dirty.value" :title="form.id ? '编辑协议服务' : copySourceID ? '复制协议配置' : '创建协议服务'" :description="isForwardForm ? '配置中转入口与转发路径，自动继承落地服务认证与计费。' : '配置服务协议、承载 VPS 与对外入口，保存后自动发布到节点。'" presentation="sheet" size="lg" :busy="saving" :return-focus-selector="!form.id && !copySourceID ? '[data-testid=protocol-create]' : undefined" @close="closeEditor">
       <form id="protocol-form" ref="protocolFormElement" class="protocol-editor" novalidate @submit.prevent="save">
         <UiStepNav :steps="wizardSteps" :current="editorStep" :max-step="form.id ? 3 : editorStep" label="协议服务配置步骤" @select="goToStep" />
         <PageAlert v-if="editorErrors.formError.value || editorError" tone="danger" :title="editorErrors.formError.value || editorError" />
-        <PageAlert v-if="!selectedProtocolCapability.supported" tone="warning" title="当前内核不支持所选协议">
+        <PageAlert v-if="!isForwardForm && !selectedProtocolCapability.supported" tone="warning" title="当前内核不支持所选协议">
           {{ selectedProtocolCapability.reason }}<template v-if="form.id"> 此历史记录只能在关闭“启用服务”后保存，以便从节点配置中移除。</template>
         </PageAlert>
 
         <section v-if="editorStep === 1" class="wizard-panel">
           <section class="protocol-form-section" aria-labelledby="protocol-service-heading">
-            <h3 id="protocol-service-heading">服务信息</h3>
+            <header class="protocol-section-head">
+              <h3 id="protocol-service-heading">服务信息</h3>
+              <p>{{ isForwardForm ? '设置中转线路名称与承载跳板 VPS。' : '定义服务名称、协议类型与承载 VPS。' }}</p>
+            </header>
             <div class="form-grid">
-              <FormField v-if="!isForwardForm || form.deployment_mode === 'managed'" v-slot="{ controlAttrs }" :label="isForwardForm ? '入口承载 VPS' : '承载 VPS'" name="protocol-node" :hint="form.id && !isForwardForm ? '协议配置可切换承载 VPS。' : ''" :error="editorErrors.fields.node_id" required full>
-                <NodeLookup v-model="form.node_id" v-bind="controlAttrs" @select="handleNodeSelect" />
+              <FormField v-slot="{ controlAttrs }" label="服务名称" name="protocol-name" :error="editorErrors.fields.name" required :full="isForwardForm">
+                <UiInput v-model.trim="form.name" v-bind="controlAttrs" :placeholder="isForwardForm ? '例如广港专线 01' : '例如香港 VLESS 01'" />
               </FormField>
-              <PageAlert v-if="(!isForwardForm || form.deployment_mode === 'managed') && selectedNode?.is_enabled === false" class="field-full" tone="warning" title="所选 VPS 已停用" />
-              <FormField v-slot="{ controlAttrs }" label="协议类型" name="protocol-type" :hint="form.id ? '创建新服务可使用其他协议。' : '选择代理监听协议，或选择端口转发将入口流量转至现有落地服务。'" :error="editorErrors.fields.protocol" required>
-                <UiSelect v-model="form.protocol" v-bind="controlAttrs" :options="protocolOptions" :disabled="Boolean(form.id)" @change="handleProtocolChange" />
-              </FormField>
-              <FormField v-slot="{ controlAttrs }" label="服务名称" name="protocol-name" :error="editorErrors.fields.name" required>
-                <UiInput v-model.trim="form.name" v-bind="controlAttrs" :placeholder="isForwardForm ? '例如广港专线入口 01' : '例如香港 VLESS 01'" />
-              </FormField>
-              <template v-if="isForwardForm">
-                <FormField v-slot="{ controlAttrs }" label="转发部署方式" name="protocol-deployment-mode" full>
-                  <UiSelect v-model="form.deployment_mode" v-bind="controlAttrs" :options="[{ label: '面板托管（Zero 端口转发）', value: 'managed' }, { label: '外部转发（仅登记外部入口）', value: 'external' }]" />
+              <template v-if="!isForwardForm">
+                <FormField v-slot="{ controlAttrs }" label="协议类型" name="protocol-type" :hint="form.id ? '创建新服务可使用其他协议。' : ''" :error="editorErrors.fields.protocol" required>
+                  <UiSelect v-model="form.protocol" v-bind="controlAttrs" :options="protocolOptions" :disabled="Boolean(form.id)" @change="handleProtocolChange" />
                 </FormField>
-                <FormField v-slot="{ controlAttrs }" label="目标落地 VPS" name="protocol-landing-node" required>
-                  <NodeLookup v-model="form.landing_node_id" v-bind="controlAttrs" />
+                <FormField v-slot="{ controlAttrs }" label="承载 VPS" name="protocol-node" :hint="form.id ? '协议配置可切换承载 VPS。' : ''" :error="editorErrors.fields.node_id" required full>
+                  <NodeLookup v-model="form.node_id" v-bind="controlAttrs" @select="handleNodeSelect" />
                 </FormField>
-                <FormField v-slot="{ controlAttrs }" label="目标落地协议" name="protocol-parent-endpoint" :error="forwardLandingError || editorErrors.fields.endpoint_id || editorErrors.fields.parent_protocol_id" required>
-                  <UiSelect v-model="form.parent_protocol_id" v-bind="controlAttrs" :options="forwardLandingOptions" :disabled="!form.landing_node_id || forwardLandingLoading" :placeholder="forwardLandingLoading ? '正在加载落地协议…' : '选择落地协议'" />
-                </FormField>
+                <PageAlert v-if="selectedNode?.is_enabled === false" class="field-full" tone="warning" title="所选 VPS 已停用" />
               </template>
+              <template v-else>
+                <FormField v-slot="{ controlAttrs }" label="托管跳板转发" name="protocol-managed-relay" :hint="form.deployment_mode === 'managed' ? '由 Zero 在下方选定的跳板 VPS 自动监听并转发至落地服务。' : '仅登记外部入口地址与端口，不在 VPS 下发 Zero 监听配置。'" full>
+                  <UiSwitch :model-value="form.deployment_mode === 'managed'" v-bind="controlAttrs" @update:model-value="form.deployment_mode = $event ? 'managed' : 'external'" />
+                </FormField>
+                <FormField v-if="form.deployment_mode === 'managed'" v-slot="{ controlAttrs }" label="跳板 VPS" name="protocol-node" :error="editorErrors.fields.node_id" required full>
+                  <NodeLookup v-model="form.node_id" v-bind="controlAttrs" @select="handleNodeSelect" />
+                </FormField>
+                <PageAlert v-if="form.deployment_mode === 'managed' && selectedNode?.is_enabled === false" class="field-full" tone="warning" title="所选跳板 VPS 已停用" />
+              </template>
+              <div v-if="!copySourceID && (!form.id || isForwardForm)" class="protocol-form-secondary field-full">
+                <FormField v-slot="{ controlAttrs }" label="关联落地服务（可选）" name="protocol-parent-endpoint" :hint="isForwardForm ? '将继承所选服务的协议、认证与计费倍率。' : '留空即在本节点独立运行协议；选择已有服务即为其创建转发入口。'" :error="forwardLandingError || editorErrors.fields.endpoint_id || editorErrors.fields.parent_protocol_id" full>
+                  <UiSelect v-model="form.parent_protocol_id" v-bind="controlAttrs" :options="parentServiceSelectOptions" :disabled="forwardLandingLoading || Boolean(form.id)" />
+                </FormField>
+              </div>
             </div>
           </section>
           <section class="protocol-form-section" aria-labelledby="protocol-public-heading">
-            <h3 id="protocol-public-heading">对外入口</h3>
+            <header class="protocol-section-head">
+              <h3 id="protocol-public-heading">对外入口</h3>
+              <p>下发到用户订阅的客户端连接地址与端口。</p>
+            </header>
             <div class="form-grid">
               <FormField v-slot="{ controlAttrs }" label="对外地址" name="protocol-address" :error="editorErrors.fields.address" required>
                 <div class="input-with-action">
@@ -251,9 +262,12 @@
             </div>
           </section>
           <section v-if="!isForwardForm || form.deployment_mode === 'managed'" class="protocol-form-section" aria-labelledby="protocol-listen-heading">
-            <h3 id="protocol-listen-heading">VPS 监听</h3>
+            <header class="protocol-section-head">
+              <h3 id="protocol-listen-heading">VPS 监听</h3>
+              <p>Zero 内核在承载 VPS 本机绑定的监听地址与端口。</p>
+            </header>
             <div class="form-grid">
-              <FormField v-slot="{ controlAttrs }" label="监听地址" name="protocol-listen-address" :hint="form.listen_address === '::' ? '使用 IPv6 通配地址。能否同时接收 IPv4 由 VPS 的系统设置决定。' : ''" :error="editorErrors.fields.listen_address" required>
+              <FormField v-slot="{ controlAttrs }" label="监听地址" name="protocol-listen-address" :hint="form.listen_address === '::' ? '使用 IPv6 通配地址；是否同时接收 IPv4 取决于 VPS 系统设置。' : ''" :error="editorErrors.fields.listen_address" required>
                 <UiInput v-model.trim="form.listen_address" v-bind="controlAttrs" autocapitalize="off" spellcheck="false" placeholder="::" />
               </FormField>
               <FormField v-slot="{ controlAttrs }" label="服务监听端口" name="protocol-port" :error="editorErrors.fields.port" required>
@@ -293,9 +307,17 @@
             <FormField v-if="form.protocol === 'vmess'" v-slot="{ controlAttrs }" label="VMess 加密方式"><UiSelect v-model="structured.cipher" v-bind="controlAttrs" :options="vmessCipherOptions" /></FormField>
             <FormField v-if="form.protocol === 'shadowsocks'" v-slot="{ controlAttrs }" label="Shadowsocks 加密方式"><UiSelect v-model="structured.cipher" v-bind="controlAttrs" :options="shadowsocksCipherOptions" /></FormField>
             <FormField v-if="form.protocol === 'vless'" v-slot="{ controlAttrs }" label="传输安全"><UiSelect v-model="structured.security" v-bind="controlAttrs" :options="securityOptions" /></FormField>
-            <FormField v-if="supportsSelectableTransport" v-slot="{ controlAttrs }" label="传输方式" :hint="form.protocol === 'vless' && structured.security === 'reality' ? 'Reality 仅支持原始 TCP。' : 'TCP 不添加额外封装；WebSocket 和 gRPC 会同步写入服务端及订阅客户端。'"><UiSelect v-model="structured.transport" v-bind="controlAttrs" :options="effectiveTransportOptions" /></FormField>
-            <FormField v-if="supportsSelectableTransport && structured.transport === 'ws'" v-slot="{ controlAttrs }" label="WebSocket 路径" name="protocol-transport-path" :error="editorErrors.fields['structured.transport_path']" required><UiInput v-model.trim="structured.transport_path" v-bind="controlAttrs" placeholder="/proxy" /></FormField>
+            <FormField v-if="supportsSelectableTransport" v-slot="{ controlAttrs }" label="传输方式" :hint="form.protocol === 'vless' && structured.security === 'reality' ? 'Reality 仅支持原始 TCP。' : 'TCP 不添加额外封装；附加传输方式会同步写入服务端及订阅客户端。'"><UiSelect v-model="structured.transport" v-bind="controlAttrs" :options="effectiveTransportOptions" /></FormField>
+            <FormField v-if="supportsSelectableTransport && ['ws', 'h2', 'http_upgrade', 'split_http'].includes(structured.transport)" v-slot="{ controlAttrs }" label="传输路径" name="protocol-transport-path" :error="editorErrors.fields['structured.transport_path']" required><UiInput v-model.trim="structured.transport_path" v-bind="controlAttrs" placeholder="/proxy" /></FormField>
+            <FormField v-if="supportsSelectableTransport && ['h2', 'http_upgrade', 'split_http'].includes(structured.transport)" v-slot="{ controlAttrs }" label="传输 Host（可选）" name="protocol-transport-host" hint="留空表示不强制匹配 Host。"><UiInput v-model.trim="structured.transport_host" v-bind="controlAttrs" placeholder="cdn.example.com" /></FormField>
+            <FormField v-if="form.protocol === 'vless' && structured.transport === 'split_http'" v-slot="{ controlAttrs }" label="XHTTP 模式"><UiSelect v-model="structured.split_http_mode" v-bind="controlAttrs" :options="[{ label: 'auto（自动）', value: 'auto' }, { label: 'packet-up', value: 'packet-up' }, { label: 'stream-up', value: 'stream-up' }, { label: 'stream-one', value: 'stream-one' }]" /></FormField>
             <FormField v-if="supportsSelectableTransport && structured.transport === 'grpc'" v-slot="{ controlAttrs }" label="gRPC Service Name" name="protocol-grpc-service-name" :error="editorErrors.fields['structured.grpc_service_name']" required><UiInput v-model.trim="structured.grpc_service_name" v-bind="controlAttrs" placeholder="zboard" /></FormField>
+            <template v-if="form.protocol === 'tuic'">
+              <FormField v-slot="{ controlAttrs }" label="拥塞控制"><UiSelect v-model="structured.congestion_control" v-bind="controlAttrs" :options="[{ label: 'BBR（推荐）', value: 'bbr' }, { label: 'Cubic', value: 'cubic' }, { label: 'NewReno', value: 'new_reno' }]" /></FormField>
+              <FormField v-slot="{ controlAttrs }" label="UDP 中继模式"><UiSelect v-model="structured.udp_relay_mode" v-bind="controlAttrs" :options="[{ label: 'native（原生）', value: 'native' }, { label: 'quic', value: 'quic' }]" /></FormField>
+              <FormField v-slot="{ controlAttrs }" label="ALPN" hint="多个 ALPN 用逗号分隔，默认 h3。"><UiInput v-model.trim="structured.alpn" v-bind="controlAttrs" placeholder="h3" /></FormField>
+              <FormField label="0-RTT 握手"><div class="check-field"><UiCheckbox v-model="structured.zero_rtt_handshake" /><span>启用 Zero-RTT 握手</span></div></FormField>
+            </template>
             <template v-if="form.protocol === 'vless' && structured.security === 'reality'">
               <div class="field-full"><UiButton variant="secondary" type="button" :loading="realityKeyBusy" @click="regenerateRealityKeys">重新生成密钥</UiButton></div>
               <FormField v-slot="{ controlAttrs }" label="一键场景模板" hint="模板填入预设 SNI、客户端指纹及新密钥；域名是否适合当前 VPS，可用下方在线探测确认。" full><div class="input-with-action"><UiSelect v-model="realityPreset" v-bind="controlAttrs" :options="realityPresetOptions" /><UiButton variant="secondary" type="button" :loading="realityTemplateBusy" @click="applyRealityTemplate">应用模板</UiButton></div></FormField>
@@ -313,6 +335,10 @@
               <FormField v-if="form.protocol !== 'hysteria2'" v-slot="{ controlAttrs }" :label="form.protocol === 'trojan' ? 'TLS 域名（SNI）' : '证书域名'" hint="通常与对外地址一致；使用 IP 连接时请填写证书对应域名。" full><UiInput v-model.trim="structured.server_name" v-bind="controlAttrs" :placeholder="form.address || 'edge.example.com'" /></FormField>
               <p v-if="managedCertificateOptions.length <= 1" class="protocol-form-note field-full">本节点暂无可选证书。可在 <RouterLink to="/admin/certificates">免费证书</RouterLink> 页面申请。</p>
             </template>
+            <FormField v-slot="{ controlAttrs }" label="入站首包嗅探（Sniff）" name="protocol-sniff" hint="开启后识别 HTTP/TLS/QUIC 域名用于路由分流；关闭时不写入配置字段，兼容旧版 Zero 内核。">
+              <UiSwitch v-model="structured.sniff" v-bind="controlAttrs" />
+            </FormField>
+            <FormField v-if="structured.sniff" label="嗅探覆盖目标"><div class="check-field"><UiCheckbox v-model="structured.sniff_override_destination" /><span>用嗅探到的域名覆盖连接目标地址</span></div></FormField>
             <section class="protocol-form-section endpoint-egress field-full" aria-labelledby="protocol-egress-heading">
               <h3 id="protocol-egress-heading">流量出口</h3>
               <FormField v-slot="{ controlAttrs }" label="自定义出口" name="protocol-egress-enabled" :hint="egress.enabled ? '' : '默认由 VPS 直连目标。'">
@@ -331,7 +357,7 @@
                 />
                 <template v-else-if="egress.mode === 'import'">
                   <PageAlert v-if="egressImportError" tone="danger" title="无法解析出口">{{ egressImportError }}</PageAlert>
-                  <FormField v-slot="{ controlAttrs }" label="分享链接或 Zero 出口 JSON" name="protocol-egress-import" hint="支持 SOCKS5、SS、VLESS、VMess、Trojan、Hysteria2 分享链接，也可粘贴单个 Zero protocol/outbound JSON。" full>
+                  <FormField v-slot="{ controlAttrs }" label="分享链接或 Zero 出口 JSON" name="protocol-egress-import" hint="支持 SOCKS5、HTTP、SS、VLESS、VMess、Trojan、Hysteria2、AnyTLS、TUIC 分享链接，也可粘贴单个 Zero protocol/outbound JSON。" full>
                     <UiTextarea v-model="egress.import_text" v-bind="controlAttrs" rows="5" spellcheck="false" placeholder="socks5://user:pass@proxy.example:1080" />
                   </FormField>
                   <div class="endpoint-egress-actions"><UiButton type="button" variant="secondary" :loading="egressParsing" :disabled="!egress.import_text.trim()" @click="parseEgressImport">解析并载入</UiButton></div>
@@ -345,13 +371,14 @@
                   </template>
                   <FormField v-if="egress.protocol !== 'direct'" v-slot="{ controlAttrs }" label="出口服务器" name="protocol-egress-server" :error="editorErrors.fields['egress.server']" required><UiInput v-model.trim="egress.server" v-bind="controlAttrs" placeholder="proxy.example.com" /></FormField>
                   <FormField v-if="egress.protocol !== 'direct'" v-slot="{ controlAttrs }" label="出口端口" name="protocol-egress-port" :error="editorErrors.fields['egress.port']" required><PortInput v-model="egress.port" v-bind="controlAttrs" /></FormField>
-                  <FormField v-if="['socks5', 'mieru'].includes(egress.protocol)" v-slot="{ controlAttrs }" label="用户名（可选）"><UiInput v-model.trim="egress.username" v-bind="controlAttrs" autocomplete="off" /></FormField>
-                  <FormField v-if="['shadowsocks', 'trojan', 'hysteria2', 'mieru'].includes(egress.protocol) || egress.protocol === 'socks5'" v-slot="{ controlAttrs }" :label="egress.protocol === 'socks5' ? '密码（可选）' : '密码'" name="protocol-egress-password" :error="editorErrors.fields['egress.password']" :required="egress.protocol !== 'socks5'"><UiInput v-model="egress.password" v-bind="controlAttrs" type="password" autocomplete="new-password" /></FormField>
+                  <FormField v-if="['socks5', 'http', 'mieru'].includes(egress.protocol)" v-slot="{ controlAttrs }" label="用户名（可选）"><UiInput v-model.trim="egress.username" v-bind="controlAttrs" autocomplete="off" /></FormField>
+                  <FormField v-if="['vless', 'vmess', 'tuic'].includes(egress.protocol)" v-slot="{ controlAttrs }" label="用户 ID (UUID)" name="protocol-egress-id" :error="editorErrors.fields['egress.id']" required><UiInput v-model.trim="egress.id" v-bind="controlAttrs" class="mono" /></FormField>
+                  <FormField v-if="['shadowsocks', 'trojan', 'hysteria2', 'anytls', 'tuic', 'mieru'].includes(egress.protocol) || ['socks5', 'http'].includes(egress.protocol)" v-slot="{ controlAttrs }" :label="['socks5', 'http'].includes(egress.protocol) ? '密码（可选）' : '密码'" name="protocol-egress-password" :error="editorErrors.fields['egress.password']" :required="!['socks5', 'http'].includes(egress.protocol)"><UiInput v-model="egress.password" v-bind="controlAttrs" type="password" autocomplete="new-password" /></FormField>
                   <FormField v-if="egress.protocol === 'shadowsocks'" v-slot="{ controlAttrs }" label="加密方式" required><UiSelect v-model="egress.cipher" v-bind="controlAttrs" :options="shadowsocksCipherOptions" /></FormField>
-                  <FormField v-if="['vless', 'vmess'].includes(egress.protocol)" v-slot="{ controlAttrs }" label="用户 ID" name="protocol-egress-id" :error="editorErrors.fields['egress.id']" required><UiInput v-model.trim="egress.id" v-bind="controlAttrs" class="mono" /></FormField>
                   <FormField v-if="egress.protocol === 'vmess'" v-slot="{ controlAttrs }" label="VMess 加密方式"><UiSelect v-model="egress.cipher" v-bind="controlAttrs" :options="vmessCipherOptions" /></FormField>
-                  <FormField v-if="['vless', 'vmess', 'trojan', 'hysteria2'].includes(egress.protocol)" v-slot="{ controlAttrs }" label="TLS / Reality 域名（可选）"><UiInput v-model.trim="egress.server_name" v-bind="controlAttrs" :placeholder="egress.server" /></FormField>
-                  <FormField v-if="['vless', 'vmess', 'trojan', 'hysteria2'].includes(egress.protocol)" label="证书校验"><div class="check-field"><UiCheckbox v-model="egress.insecure" /><span>允许不安全证书</span></div></FormField>
+                  <FormField v-if="egress.protocol === 'tuic'" v-slot="{ controlAttrs }" label="拥塞控制"><UiSelect v-model="egress.congestion_control" v-bind="controlAttrs" :options="[{ label: 'BBR', value: 'bbr' }, { label: 'Cubic', value: 'cubic' }, { label: 'NewReno', value: 'new_reno' }]" /></FormField>
+                  <FormField v-if="['vless', 'vmess', 'trojan', 'hysteria2', 'anytls', 'tuic', 'http'].includes(egress.protocol)" v-slot="{ controlAttrs }" :label="egress.protocol === 'http' ? 'HTTPS 域名（留空为明文 HTTP）' : 'TLS / Reality 域名（可选）'"><UiInput v-model.trim="egress.server_name" v-bind="controlAttrs" :placeholder="egress.protocol === 'http' ? '留空表示不启用 TLS' : egress.server" /></FormField>
+                  <FormField v-if="['vless', 'vmess', 'trojan', 'hysteria2', 'anytls', 'tuic', 'http'].includes(egress.protocol)" label="证书校验"><div class="check-field"><UiCheckbox v-model="egress.insecure" /><span>允许不安全证书</span></div></FormField>
                   <PageAlert v-if="Object.keys(egress.base || {}).some(key => !['type', 'server', 'port', 'username', 'password', 'cipher', 'id', 'server_name', 'sni', 'insecure', 'dial'].includes(key))" tone="info" title="已保留导入扩展参数">TLS、Reality、WebSocket、gRPC 等扩展字段会原样保留；上方修改只覆盖对应基础字段。</PageAlert>
                 </div>
               </div>
@@ -361,15 +388,16 @@
 
         <section v-else class="wizard-panel">
           <dl class="protocol-review">
-            <div><dt>服务</dt><dd>{{ form.name }} · {{ protocolLabel(form.protocol) }}</dd></div>
             <template v-if="isForwardForm">
-              <div><dt>部署方式</dt><dd>{{ form.deployment_mode === 'external' ? '外部转发' : `Zero 托管转发 · ${selectedNode?.name || '未选择'}` }}</dd></div>
-              <div><dt>目标落地</dt><dd>{{ forwardLandingOptions.find(opt => opt.value === form.parent_protocol_id)?.label || `协议 #${form.parent_protocol_id || '未选择'}` }}</dd></div>
+              <div><dt>中转线路</dt><dd>{{ form.name }}</dd></div>
+              <div><dt>继承落地协议</dt><dd>{{ forwardLandingOptions.find(opt => opt.value === form.parent_protocol_id)?.label || `协议 #${form.parent_protocol_id || '未选择'}` }}</dd></div>
+              <div><dt>中转承载</dt><dd>{{ form.deployment_mode === 'external' ? '外部转发（仅登记入口）' : `Zero 跳板转发 · ${selectedNode?.name || '未选择'}` }}</dd></div>
               <div><dt>对外入口</dt><dd class="mono">{{ publicAddressPreview }}:{{ form.public_port }}</dd></div>
-              <div v-if="form.deployment_mode === 'managed'"><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
+              <div v-if="form.deployment_mode === 'managed'"><dt>跳板监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
               <div><dt>转发出口</dt><dd>{{ form.deployment_mode === 'external' ? '外部维护' : form.forward_path_mode === 'pool' ? `共享代理池 #${form.egress_proxy_pool_id || '未选择'}` : form.forward_path_mode === 'keep' ? '保留现有代理路径' : '直连落地' }}</dd></div>
             </template>
             <template v-else>
+              <div><dt>服务</dt><dd>{{ form.name }} · {{ protocolLabel(form.protocol) }}</dd></div>
               <div><dt>承载 VPS</dt><dd>{{ selectedNode?.name || '未选择' }}</dd></div>
               <div><dt>对外入口</dt><dd class="mono">{{ publicAddressPreview }}:{{ form.public_port }}</dd></div>
               <div><dt>VPS 监听</dt><dd class="mono">{{ listenAddressPreview }}:{{ form.port }}</dd></div>
@@ -412,6 +440,7 @@
       </form>
       <template #footer="{ requestClose }">
         <UiButton variant="secondary" type="button" :disabled="saving" @click="editorStep === 1 ? requestClose() : editorStep--">{{ editorStep === 1 ? '取消' : '上一步' }}</UiButton>
+        <UiButton v-if="form.id && editorStep < 3" form="protocol-form" variant="secondary" type="submit" :disabled="protocolRecoveryConflict || !canSaveSelectedProtocol || membershipRevisionConflict" :loading="saving">保存更改</UiButton>
         <UiButton v-if="editorStep < 3" type="button" @click="nextStep">下一步</UiButton>
         <UiButton v-else form="protocol-form" type="submit" :disabled="protocolRecoveryConflict || !canSaveSelectedProtocol || membershipRevisionConflict" :title="!canSaveSelectedProtocol ? selectedProtocolCapability.reason : ''" :loading="saving">{{ copySourceID ? '保存为新服务' : '保存协议服务' }}</UiButton>
       </template>
@@ -432,7 +461,7 @@ import TableText from '../components/TableText.vue'
 import UiTabs from '../components/UiTabs.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createProtocolBatchDeployment, createProtocolEndpoint, deployProtocolEndpoint, fetchManagedCertificatesPage, fetchNodesPage, fetchProtocolDeployments, fetchProtocolEndpoint, fetchProtocolEndpoints, fetchProtocolEndpointUsageResets, fetchSubscriptionDeliveryOrder, fetchProtocolEndpointsPage, generateRealityKeyPair, generateRealityTemplate, getVersion, parseProtocolEndpointEgress, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpoint, updateSubscriptionDeliveryOrder, updateProtocolEndpointsBatch, type AdminNodeListItem, type ManagedCertificate, type ProtocolEndpointListItem, type ProtocolEndpointNodeGroupMembership, type ProtocolEndpointUsageReset, type SubscriptionDeliveryOrderItem, type ProtocolKernelCapability } from '../api/client'
+import { createProtocolBatchDeployment, createProtocolEndpoint, deployProtocolEndpoint, fetchManagedCertificatesPage, fetchNodesPage, fetchProtocolDeployments, fetchProtocolEndpoint, fetchProtocolEndpointUsageResets, fetchSubscriptionDeliveryOrder, fetchProtocolEndpointsPage, generateRealityKeyPair, generateRealityTemplate, getVersion, parseProtocolEndpointEgress, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpoint, updateSubscriptionDeliveryOrder, updateProtocolEndpointsBatch, type AdminNodeListItem, type ManagedCertificate, type ProtocolEndpointListItem, type ProtocolEndpointNodeGroupMembership, type ProtocolEndpointUsageReset, type SubscriptionDeliveryOrderItem, type ProtocolKernelCapability } from '../api/client'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import DataTable from '../components/DataTable.vue'
 import TableSkeleton from '../components/TableSkeleton.vue'
@@ -484,7 +513,7 @@ const protocolColumns: { width?: number; priority?: number }[] = [
  {width:140,priority:3},{width:70,priority:3},{width:128,priority:3},{width:52},
 ]
 const visibleProtocolColumnCount = ref(10)
-const protocols = ['vmess', 'vless', 'trojan', 'shadowsocks', 'hysteria2', 'mieru']
+const protocols = ['vmess', 'vless', 'trojan', 'shadowsocks', 'hysteria2', 'anytls', 'tuic', 'mieru']
 const defaultMieruUnavailableReason = '面板暂时无法确认 Mieru 协议能力，请刷新后重试。'
 const protocolCapabilities = reactive<Record<string, ProtocolKernelCapability>>({
   vmess: { supported: true },
@@ -492,22 +521,15 @@ const protocolCapabilities = reactive<Record<string, ProtocolKernelCapability>>(
   trojan: { supported: true },
   shadowsocks: { supported: true },
   hysteria2: { supported: true },
+  anytls: { supported: true },
+  tuic: { supported: true },
   mieru: { supported: false, reason: defaultMieruUnavailableReason },
-  forward: { supported: true },
 })
-const protocolOptions = computed(() => [
-  ...protocols.map(value => ({
-    label: value === 'mieru' && !protocolCapabilities.mieru?.supported ? 'Mieru（当前内核不支持）' : protocolLabel(value),
-    value,
-    disabled: !protocolCapabilities[value]?.supported,
-  })),
-  { label: '端口转发（L4 入口）', value: 'forward', disabled: false },
-])
-const serviceKindFilterOptions = [
-  { label: '全部方式', value: 'all' },
-  { label: '协议监听', value: 'listener' },
-  { label: '端口转发', value: 'forward' },
-]
+const protocolOptions = computed(() => protocols.map(value => ({
+  label: value === 'mieru' && !protocolCapabilities.mieru?.supported ? 'Mieru（当前内核不支持）' : protocolLabel(value),
+  value,
+  disabled: !protocolCapabilities[value]?.supported,
+})))
 const protocolFilterOptions = [{ label: '全部协议', value: '' }, ...protocols.map(value => ({ label: protocolLabel(value), value }))]
 const deploymentFilterOptions = [{ label: '全部发布状态', value: '' }, { label: '发布失败', value: 'failed' }, { label: '发布中', value: 'running' }, { label: '等待发布', value: 'queued' }, { label: '发布成功', value: 'succeeded' }, { label: '尚未发布', value: 'never' }]
 function deploymentFilter(value: unknown) { return deploymentFilterOptions.some(option => option.value === value) ? String(value) : '' }
@@ -517,11 +539,14 @@ const shadowsocksCipherOptions = [{ label: 'AES-128-GCM', value: 'aes-128-gcm' }
 const egressProtocolOptions = [
   { label: 'Direct（直接出站）', value: 'direct' },
   { label: 'SOCKS5', value: 'socks5' },
+  { label: 'HTTP / HTTPS', value: 'http' },
   { label: 'Shadowsocks', value: 'shadowsocks' },
   { label: 'VLESS', value: 'vless' },
   { label: 'VMess', value: 'vmess' },
   { label: 'Trojan', value: 'trojan' },
   { label: 'Hysteria2', value: 'hysteria2' },
+  { label: 'AnyTLS', value: 'anytls' },
+  { label: 'TUIC v5', value: 'tuic' },
   { label: 'Mieru', value: 'mieru' },
 ]
 const securityOptions = [{ label: '无 TLS（直接连接）', value: 'none' }, { label: 'TLS 证书', value: 'tls' }, { label: 'Reality', value: 'reality' }]
@@ -529,6 +554,12 @@ const transportOptions = [
   { label: 'TCP（原始传输）', value: 'tcp' },
   { label: 'WebSocket', value: 'ws' },
   { label: 'gRPC', value: 'grpc' },
+]
+const vlessTransportOptions = [
+  ...transportOptions,
+  { label: 'HTTP/2 (h2)', value: 'h2' },
+  { label: 'HTTPUpgrade', value: 'http_upgrade' },
+  { label: 'XHTTP (SplitHTTP)', value: 'split_http' },
 ]
 const realityFingerprintOptions = [{ label: 'Chrome', value: 'chrome' }, { label: 'Firefox', value: 'firefox' }, { label: 'Safari', value: 'safari' }, { label: 'Edge', value: 'edge' }]
 const realityPresetOptions = [{ label: '通用兼容（推荐）', value: 'compatible' }, { label: '全球 CDN', value: 'cdn' }, { label: 'Apple 生态', value: 'apple' }]
@@ -583,45 +614,72 @@ const toggleTaskIDs = reactive<Record<number, number>>({})
 const message = ref(''), editorError = ref(''), deferredMessage = ref('')
 const protocolUsageRefreshIntervalMS = 15_000
 let protocolUsageRefreshTimer: number | undefined
-const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, landing_node_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
-const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
-const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', server_name: '', insecure: false, base: {} as Record<string, any> })
+const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
+const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', transport_host: '', split_http_mode: 'auto', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', congestion_control: 'bbr', udp_relay_mode: 'native', zero_rtt_handshake: false, alpn: 'h3', sniff: false, sniff_override_destination: true, reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
+const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', congestion_control: 'bbr', server_name: '', insecure: false, base: {} as Record<string, any> })
 const form = reactive<any>(emptyForm())
-const isForwardForm = computed(() => form.protocol === 'forward')
+const isForwardForm = computed(() => Number(form.parent_protocol_id) > 0)
 const forwardLandingOptions = ref<{ label: string; value: number }[]>([])
 const forwardLandingLoading = ref(false)
 const forwardLandingError = ref('')
 let forwardLandingSequence = 0
+const parentServiceSelectOptions = computed(() => [
+  { label: '无（独立协议服务）', value: 0 },
+  ...forwardLandingOptions.value,
+])
 const forwardPathOptions = computed(() => [
   ...(form.forward_has_path ? [{ label: '保留现有代理路径', value: 'keep' }] : []),
   { label: '直连落地', value: 'direct' },
   { label: '共享代理池', value: 'pool' },
 ])
-async function loadForwardLandingOptions(nodeID: number, preserveEndpointID = 0) {
+async function loadParentServiceOptions(preserveID = 0, fallbackLabel = '') {
   const sequence = ++forwardLandingSequence
-  forwardLandingOptions.value = []
   forwardLandingError.value = ''
-  if (!preserveEndpointID) form.parent_protocol_id = 0
-  forwardLandingLoading.value = Boolean(nodeID)
-  if (!nodeID) return
+  forwardLandingLoading.value = true
   try {
-    const rows = await fetchProtocolEndpoints(nodeID)
+    const page = await fetchProtocolEndpointsPage({ offset: 0, limit: 200, active: true, serviceKind: 'listener' })
     if (sequence !== forwardLandingSequence) return
-    forwardLandingOptions.value = rows.filter((row: any) => row.is_active && row.service_kind !== 'forward').map((row: any) => ({ label: row.name, value: row.id }))
-    if (preserveEndpointID && forwardLandingOptions.value.some(opt => opt.value === preserveEndpointID)) {
-      form.parent_protocol_id = preserveEndpointID
-    } else if (!preserveEndpointID && !forwardLandingOptions.value.some(opt => opt.value === form.parent_protocol_id)) {
-      form.parent_protocol_id = 0
+    const opts = (page.items || [])
+      .filter(item => item.service_kind !== 'forward')
+      .map(item => ({
+        label: `${item.name} · ${protocolLabel(item.protocol)}${item.node_name ? `（${item.node_name}）` : ''}`,
+        value: item.id,
+      }))
+    if (preserveID && !opts.some(opt => opt.value === preserveID)) {
+      opts.unshift({ label: fallbackLabel || `协议 #${preserveID}`, value: preserveID })
     }
+    forwardLandingOptions.value = opts
   } catch (cause: any) {
-    if (sequence === forwardLandingSequence) forwardLandingError.value = cause?.response?.data?.message || '落地协议列表加载失败。'
+    if (sequence === forwardLandingSequence) {
+      forwardLandingError.value = cause?.response?.data?.message || '落地服务列表加载失败。'
+      if (preserveID) forwardLandingOptions.value = [{ label: fallbackLabel || `协议 #${preserveID}`, value: preserveID }]
+    }
   } finally {
     if (sequence === forwardLandingSequence) forwardLandingLoading.value = false
   }
 }
-watch(() => form.landing_node_id, (id) => {
-  if (!isForwardForm.value) return
-  void loadForwardLandingOptions(Number(id) || 0, Number(form.parent_protocol_id) || 0)
+watch(() => Number(form.parent_protocol_id), (parentID, prevID) => {
+  if (form.id) return
+  editorErrors.clear()
+  const isRelay = parentID > 0
+  const wasRelay = Number(prevID) > 0
+  if (isRelay) {
+    if (!wasRelay) {
+      if (!form.port || form.port === 443) form.port = 10000
+      if (!form.public_port || form.public_port === 443) form.public_port = 10000
+      if (form.listen_address === '::') form.listen_address = '0.0.0.0'
+    }
+    const target = forwardLandingOptions.value.find(opt => opt.value === parentID)
+    if (target && (!form.name.trim() || (selectedNode.value && form.name === `${selectedNode.value.name} ${protocolLabel(form.protocol)}`))) {
+      const baseName = target.label.split(' · ')[0] || target.label
+      form.name = `${baseName} 中转`
+    }
+  } else if (wasRelay) {
+    if (form.port === 10000) form.port = 443
+    if (form.public_port === 10000) form.public_port = 443
+    if (form.listen_address === '0.0.0.0') form.listen_address = '::'
+    suggestName()
+  }
 })
 function formatHost(host: string) {
   const address = host.replace(/^\[(.*)\]$/, '$1')
@@ -758,7 +816,7 @@ const {
   togglePage: toggleCurrentEndpointPage,
   selectAllMatching,
   clear: clearSelection,
-} = useSelectionScope({ items: computed(()=>endpoints.value.filter(item=>item.service_kind!=='forward')), total: computed(()=>serviceKind.value === 'listener' && !filters.node && !filters.group && !filters.deployment ? total.value : endpoints.value.filter(item=>item.service_kind!=='forward').length), key: endpoint => endpoint.id })
+} = useSelectionScope({ items: endpoints, total: computed(() => serviceKind.value === 'listener' && !filters.node && !filters.group && !filters.deployment ? total.value : endpoints.value.length), key: endpointOrderKey })
 const { items: deployments, total: deploymentTotal, loading: deploymentLoading, error: deploymentError, load: loadDeployments } = useRemoteTable<any>({
   offset: deploymentOffset,
   limit: deploymentLimit,
@@ -768,12 +826,15 @@ const { items: deployments, total: deploymentTotal, loading: deploymentLoading, 
   errorMessage: (cause: any) => cause?.response?.data?.message || '发布历史加载失败。',
   onOffsetCorrected: () => syncURL(true),
 })
-const usesManagedCredentials = computed(() => ['vless', 'vmess', 'shadowsocks', 'trojan', 'hysteria2'].includes(form.protocol))
+const usesManagedCredentials = computed(() => ['vless', 'vmess', 'shadowsocks', 'trojan', 'hysteria2', 'anytls', 'tuic'].includes(form.protocol))
 const supportsSelectableTransport = computed(() => ['vless', 'vmess'].includes(form.protocol))
-const effectiveTransportOptions = computed(() => form.protocol === 'vless' && structured.security === 'reality'
-  ? transportOptions.map(option => ({ ...option, disabled: option.value !== 'tcp' }))
-  : transportOptions)
-const usesTLS = computed(() => ['vmess', 'trojan', 'hysteria2'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
+const effectiveTransportOptions = computed(() => {
+  const options = form.protocol === 'vless' ? vlessTransportOptions : transportOptions
+  return form.protocol === 'vless' && structured.security === 'reality'
+    ? options.map(option => ({ ...option, disabled: option.value !== 'tcp' }))
+    : options
+})
+const usesTLS = computed(() => ['vmess', 'trojan', 'hysteria2', 'anytls', 'tuic'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
 const requiresTLSFiles = computed(() => ['vmess', 'trojan'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
 const managedCertificateOptions = computed(() => [
   { label: '手动维护节点文件路径', value: 0 },
@@ -784,7 +845,7 @@ const managedCertificateOptions = computed(() => [
 const hasConfigError = computed(() => ['config', 'egress_config', 'client_config', 'optional_config', 'tags', 'parent_protocol_id', 'multiplier_milli', 'sort_order', 'node_group_membership_changes'].some(field => Boolean(editorErrors.fields[field])))
 const selectedProtocolCapability = computed<ProtocolKernelCapability>(() =>
   protocolCapabilities[form.protocol] || { supported: false, reason: '无法确认当前内核是否支持该协议。' })
-const canSaveSelectedProtocol = computed(() => selectedProtocolCapability.value.supported || (Boolean(form.id) && !form.is_active))
+const canSaveSelectedProtocol = computed(() => isForwardForm.value || selectedProtocolCapability.value.supported || (Boolean(form.id) && !form.is_active))
 const mieruUnavailableReason = computed(() => protocolCapabilities.mieru?.supported ? '' : protocolCapabilities.mieru?.reason || defaultMieruUnavailableReason)
 
 for (const field of Object.keys(protocolFieldMap)) {
@@ -811,7 +872,7 @@ watch(() => structured.security, value => {
 })
 const effectiveSortField = computed(() => groupedByNode.value ? 'node_id' : sortField.value)
 const effectiveSortDirection = computed<'asc' | 'desc'>(() => groupedByNode.value ? 'asc' : sortDirection.value)
-function protocolLabel(protocol: string) { return ({ forward: '端口转发', proxy_pool: '共享代理池', socks5: 'SOCKS5', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
+function protocolLabel(protocol: string) { return ({ forward: '端口转发', proxy_pool: '共享代理池', socks5: 'SOCKS5', http: 'HTTP', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', anytls: 'AnyTLS', tuic: 'TUIC v5', mieru: 'Mieru' } as Record<string, string>)[protocol] || protocol }
 function formatMultiplier(value: number) { return `${Number(value || 1000) / 1000}×` }
 function formatMultiplierNumber(value: number) { return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 }).format(Number(value || 1000) / 1000) }
 function multiplierEndpointID(endpoint: ProtocolEndpointListItem) {
@@ -829,17 +890,53 @@ function deploymentTone(status?: string): 'success' | 'warning' | 'danger' | 'ne
 function deploymentIcon(status?: string) { return status === 'succeeded' ? 'check' : status === 'failed' ? 'alert' : status === 'running' ? 'refresh' : status === 'queued' || status === 'deferred' || status === 'reconciling' || status === 'suspended' ? 'clock' : 'minus' }
 function deploymentSummary(item: any) { return truncateOutput(normalizeOutput(item.error || item.output), 360) }
 function isFirstNodeGroup(index: number) { return index === 0 || endpoints.value[index - 1]?.node_id !== endpoints.value[index]?.node_id }
-function protocolBatchScope() { return selectionAllMatching.value ? { all_matching: true, filters: { q: filters.q || undefined, protocol: filters.protocol || undefined, active: filters.active ? filters.active === 'active' : undefined } } : { protocol_endpoint_ids: selectedEndpointIDs.value } }
+function selectedListenerIDs() {
+  return selectedEndpointIDs.value
+    .filter(key => key.startsWith('protocol:'))
+    .map(key => Number(key.slice('protocol:'.length)))
+    .filter(id => id > 0)
+}
+function selectedForwardItems() {
+  const keys = new Set(selectedEndpointIDs.value)
+  return endpoints.value.filter(item => item.service_kind === 'forward' && item.forward && keys.has(endpointOrderKey(item)))
+}
+function protocolBatchScope() { return selectionAllMatching.value ? { all_matching: true, filters: { q: filters.q || undefined, protocol: filters.protocol || undefined, active: filters.active ? filters.active === 'active' : undefined } } : { protocol_endpoint_ids: selectedListenerIDs() } }
 
 async function runProtocolBatch(action: 'deploy' | 'enable' | 'disable') {
   const label = action === 'deploy' ? '发布协议配置' : action === 'enable' ? '启用协议服务' : '停用协议服务'
-  const accepted = await confirmAction({ title: `批量${label}`, message: `将对 ${selectedEndpointCount.value} 个协议服务创建后台任务。系统会按受影响节点去重，同一节点只发布一次完整配置并保留回滚；部分失败不会掩盖其他节点结果。`, confirmText: '创建任务', tone: action === 'disable' ? 'danger' : 'primary' })
+  const listenerIDs = selectedListenerIDs()
+  const forwards = selectionAllMatching.value ? [] : selectedForwardItems()
+  if (action === 'deploy' && !selectionAllMatching.value && !listenerIDs.length) {
+    error.value = '所选转发入口保存时自动触发发布，无需单独执行批量发布。'
+    return
+  }
+  const accepted = await confirmAction({ title: `批量${label}`, message: `将对 ${selectedEndpointCount.value} 个协议服务执行${label}。系统会按受影响节点去重，同一节点只发布一次完整配置并保留回滚；部分失败不会掩盖其他节点结果。`, confirmText: '确认执行', tone: action === 'disable' ? 'danger' : 'primary' })
   if (!accepted) return
   bulkBusy.value = action; error.value = ''; message.value = ''
   try {
-    const scope = protocolBatchScope()
-    const task = action === 'deploy' ? await createProtocolBatchDeployment(scope) : await updateProtocolEndpointsBatch({ ...scope, is_active: action === 'enable' })
-    trackAdminTask(task); clearSelection(); message.value = `后台任务 #${task.id} 已接受；最终结果会显示在任务托盘。`
+    const messages: string[] = []
+    if (selectionAllMatching.value || listenerIDs.length) {
+      const scope = protocolBatchScope()
+      const task = action === 'deploy' ? await createProtocolBatchDeployment(scope) : await updateProtocolEndpointsBatch({ ...scope, is_active: action === 'enable' })
+      trackAdminTask(task)
+      messages.push(`后台任务 #${task.id} 已接受`)
+    }
+    if (action !== 'deploy' && forwards.length) {
+      const enabled = action === 'enable'
+      for (const item of forwards) {
+        const entry = item.forward!
+        await saveNetworkEntry(entry.id, {
+          deployment_mode: entry.deployment_mode || 'managed', network: entry.network, name: entry.name,
+          node_id: entry.node_id, parent_protocol_id: entry.endpoint_id, endpoint_id: entry.endpoint_id,
+          address: entry.address, listen_address: entry.listen_address, port: entry.port, public_port: entry.public_port,
+          enabled, revision: entry.revision, node_group_membership_changes: [],
+        })
+      }
+      messages.push(`已更新 ${forwards.length} 条转发入口`)
+    }
+    clearSelection()
+    await refresh()
+    message.value = `${messages.join('，')}；最终结果会显示在列表与任务托盘。`
   } catch (e: any) { error.value = e?.response?.data?.message || '批量协议任务创建失败。' }
   finally { bulkBusy.value = '' }
 }
@@ -909,11 +1006,12 @@ function readEgressConfig() {
     interface: config.dial?.interface || '',
     source_ip: config.dial?.source_ip || '',
     server: config.server || '',
-    port: Number(config.port || (protocol === 'socks5' ? 1080 : 443)),
+    port: Number(config.port || (protocol === 'socks5' ? 1080 : protocol === 'http' ? 8080 : 443)),
     username: config.username || '',
     password: config.password || '',
     cipher: config.cipher || (protocol === 'vmess' ? 'aes-128-gcm' : 'chacha20-ietf-poly1305'),
-    id: config.id || '',
+    id: config.id || config.uuid || '',
+    congestion_control: config.congestion_control || 'bbr',
     server_name: tls.server_name || reality.server_name || config.server_name || config.sni || '',
     insecure: Boolean(tls.insecure ?? config.insecure),
     base: JSON.parse(JSON.stringify(config)),
@@ -944,6 +1042,12 @@ function buildEgressConfig() {
   if (egress.protocol === 'socks5') {
     if (egress.username) config.username = egress.username; else delete config.username
     if (egress.password) config.password = egress.password; else delete config.password
+  } else if (egress.protocol === 'http') {
+    if (egress.username) config.username = egress.username; else delete config.username
+    if (egress.password) config.password = egress.password; else delete config.password
+    if (egress.server_name || config.tls) {
+      config.tls = { ...(config.tls || {}), ...(egress.server_name ? { server_name: egress.server_name } : {}), insecure: Boolean(egress.insecure) }
+    }
   } else if (egress.protocol === 'shadowsocks') {
     config.password = egress.password
     config.cipher = egress.cipher
@@ -952,6 +1056,15 @@ function buildEgressConfig() {
     if (egress.protocol === 'vmess') config.cipher = egress.cipher || 'aes-128-gcm'
     if (config.reality && egress.server_name) config.reality = { ...config.reality, server_name: egress.server_name }
     else if (egress.server_name || config.tls) config.tls = { ...(config.tls || {}), server_name: egress.server_name || config.server, insecure: Boolean(egress.insecure) }
+  } else if (egress.protocol === 'anytls') {
+    config.password = egress.password
+    config.tls = { ...(config.tls || {}), server_name: egress.server_name || config.server, insecure: Boolean(egress.insecure) }
+  } else if (egress.protocol === 'tuic') {
+    config.uuid = egress.id
+    config.password = egress.password
+    config.congestion_control = egress.congestion_control || 'bbr'
+    config.server_name = egress.server_name || config.server
+    config.insecure = Boolean(egress.insecure)
   } else {
     config.password = egress.password
     if (egress.protocol === 'mieru') {
@@ -1098,6 +1211,7 @@ async function openDetail(endpoint: ProtocolEndpointListItem) {
 }
 async function closeDetail() { selectedEndpointDetail.value = null; selectedEndpointSummary.value = null; usageResets.value = []; deploymentOffset.value = 0; await syncURL() }
 async function editSelectedEndpoint() { const endpoint = selectedEndpointSummary.value; if (!endpoint) return; await closeDetail(); openEdit(endpoint) }
+async function addRelayForSelectedEndpoint() { const endpoint = selectedEndpointSummary.value; if (!endpoint || endpoint.forward) return; await closeDetail(); await openAddRelay(endpoint) }
 async function copySelectedEndpoint() { const endpoint = selectedEndpointSummary.value; if (!endpoint) return; await closeDetail(); await openCopy(endpoint) }
 async function changeDeploymentPage(value: { offset: number; limit: number }) { deploymentOffset.value = value.offset; deploymentLimit.value = value.limit; await syncURL(); await loadDeployments() }
 function handleNodeSelect(node: AdminNodeListItem | null) {
@@ -1111,20 +1225,11 @@ function handleNodeSelect(node: AdminNodeListItem | null) {
 function useNodeAddress() { if (selectedNode.value?.address) form.address = selectedNode.value.address }
 function suggestName() { if (!selectedNode.value) return; form.name = `${selectedNode.value.name} ${protocolLabel(form.protocol)}` }
 function handleProtocolChange() {
-  if (form.protocol === 'forward') {
-    if (!form.id) {
-      suggestName()
-      if (!form.port || form.port === 443) form.port = 10000
-      if (!form.public_port || form.public_port === 443) form.public_port = 10000
-      if (form.listen_address === '::') form.listen_address = '0.0.0.0'
-    }
-    return
-  }
   if (!form.id) suggestName()
   structured.cipher = form.protocol === 'shadowsocks' ? 'chacha20-ietf-poly1305' : 'aes-128-gcm'
   structured.security = form.protocol === 'vless' ? 'none' : 'tls'
   structured.transport = supportsSelectableTransport.value ? 'tcp' : ''
-  if (!['vless', 'vmess', 'trojan', 'hysteria2'].includes(form.protocol)) form.managed_certificate_id = 0
+  if (!['vless', 'vmess', 'trojan', 'hysteria2', 'anytls', 'tuic'].includes(form.protocol)) form.managed_certificate_id = 0
 }
 async function regenerateRealityKeys() {
   if (realityKeyBusy.value) return
@@ -1272,7 +1377,7 @@ async function saveOrdering() {
 }
 
 function closeEditor() { if (!saving.value) { protocolEditorGeneration++; editorOpen.value = false } }
-async function openCreate() {
+async function openCreate(preselectNodeID = 0) {
   protocolEditorGeneration++; protocolRecoveryConflict.value = false; protocolRecovered.value = false
   copySourceID.value = 0
   originalNodeID.value = 0
@@ -1289,14 +1394,48 @@ async function openCreate() {
   editorError.value = ''
   editorErrors.clear()
   try {
-    const node = (await fetchNodesPage({ enabled: true, limit: 1, sort: 'name', direction: 'asc' })).items[0] || null
+    const [nodePage] = await Promise.all([
+      preselectNodeID
+        ? fetchNodesPage({ nodeId: preselectNodeID, limit: 1 })
+        : fetchNodesPage({ enabled: true, limit: 1, sort: 'name', direction: 'asc' }),
+      loadParentServiceOptions(),
+    ])
+    const node = nodePage.items[0] || null
     selectedNode.value = node
-    Object.assign(form, { node_id: node?.id || 0, address: node?.address || '' })
-    await loadManagedCertificates(node?.id || 0)
+    Object.assign(form, { node_id: node?.id || preselectNodeID || 0, address: node?.address || '' })
+    await loadManagedCertificates(node?.id || preselectNodeID || 0)
     suggestName()
   } catch {
     editorError.value = '节点列表暂时无法加载；恢复连接后可在上方搜索并选择承载节点。'
   }
+  editorState.markClean()
+  recordProtocolRecoveryBase()
+  editorOpen.value = true
+}
+async function openAddRelay(endpoint: ProtocolEndpointListItem) {
+  protocolEditorGeneration++; protocolRecoveryConflict.value = false; protocolRecovered.value = false
+  copySourceID.value = 0
+  originalNodeID.value = 0
+  originalPort.value = 0
+  originalPublicPort.value = 0
+  originalNodeGroupMemberships.value = []
+  membershipRevisionConflict.value = false
+  selectedNode.value = null
+  Object.assign(form, emptyForm(), {
+    deployment_mode: 'managed',
+    parent_protocol_id: endpoint.id,
+    name: `${endpoint.name} 中转`,
+    listen_address: '0.0.0.0',
+    port: 10000,
+    public_port: 10000,
+  })
+  Object.assign(structured, emptyStructured())
+  Object.assign(egress, emptyEgress())
+  egressImportError.value = ''
+  editorStep.value = 1
+  editorError.value = ''
+  editorErrors.clear()
+  await loadParentServiceOptions(endpoint.id, `${endpoint.name} · ${protocolLabel(endpoint.protocol)}`)
   editorState.markClean()
   recordProtocolRecoveryBase()
   editorOpen.value = true
@@ -1318,15 +1457,15 @@ async function openEdit(endpoint: any) {
       originalPublicPort.value = entry.public_port || 0
       const memberships = (entry.node_group_memberships || []).map((item: ProtocolEndpointNodeGroupMembership) => ({ ...item }))
       originalNodeGroupMemberships.value = memberships.map((item: ProtocolEndpointNodeGroupMembership) => ({ ...item }))
+      const parentID = entry.endpoint_id || endpoint.parent_protocol_id || 0
       Object.assign(form, emptyForm(), {
         id: entry.id,
         node_id: entry.node_id || 0,
         name: entry.name || endpoint.name,
-        protocol: 'forward',
+        protocol: endpoint.protocol || 'vless',
         deployment_mode: entry.deployment_mode || 'managed',
         forward_network: entry.network || 'tcp_udp',
-        landing_node_id: entry.landing_node_id || 0,
-        parent_protocol_id: entry.endpoint_id || endpoint.parent_protocol_id || 0,
+        parent_protocol_id: parentID,
         address: entry.address || endpoint.address || '',
         listen_address: entry.listen_address || '0.0.0.0',
         port: entry.port || 10000,
@@ -1339,9 +1478,7 @@ async function openEdit(endpoint: any) {
         revision: entry.revision || 0,
         node_group_memberships: memberships,
       })
-      if (form.landing_node_id) {
-        await loadForwardLandingOptions(form.landing_node_id, form.parent_protocol_id)
-      }
+      await loadParentServiceOptions(parentID, entry.endpoint_name ? `${entry.endpoint_name} · ${protocolLabel(endpoint.protocol)}` : '')
       editorState.markClean()
       recordProtocolRecoveryBase()
       editorStep.value = 1
@@ -1463,13 +1600,22 @@ function readStructuredConfig() {
   structured.password = server.password || server.users?.[0]?.password || client.password || randomSecret()
   structured.cipher = server.cipher || server.users?.[0]?.cipher || client.cipher || (form.protocol === 'shadowsocks' ? 'chacha20-ietf-poly1305' : 'aes-128-gcm')
   structured.security = server.reality ? 'reality' : server.tls ? 'tls' : 'none'
-  structured.transport = server.ws || client.ws ? 'ws' : server.grpc || client.grpc ? 'grpc' : 'tcp'
-  structured.transport_path = server.ws?.path || client.ws?.path || '/'
+  structured.transport = server.ws || client.ws ? 'ws' : server.grpc || client.grpc ? 'grpc' : server.h2 || client.h2 ? 'h2' : server.http_upgrade || client.http_upgrade ? 'http_upgrade' : server.split_http || client.split_http ? 'split_http' : 'tcp'
+  structured.transport_path = server.ws?.path || client.ws?.path || server.h2?.path || client.h2?.path || server.http_upgrade?.path || client.http_upgrade?.path || server.split_http?.path || client.split_http?.path || '/'
+  structured.transport_host = server.h2?.host || client.h2?.host || server.http_upgrade?.host || client.http_upgrade?.host || server.split_http?.host || client.split_http?.host || ''
+  structured.split_http_mode = server.split_http?.mode || client.split_http?.mode || 'auto'
   const grpcNames = server.grpc?.service_names || client.grpc?.service_names || client.grpc?.service_name
   structured.grpc_service_name = (Array.isArray(grpcNames) ? grpcNames[0] : grpcNames) || 'zboard'
   structured.cert_path = server.tls?.cert_path || server.cert_path || ''
   structured.key_path = server.tls?.key_path || server.key_path || ''
-  structured.server_name = client.tls?.server_name || client.sni || server.sni || form.address || ''
+  structured.server_name = client.tls?.server_name || client.server_name || client.sni || server.sni || form.address || ''
+  structured.congestion_control = server.congestion_control || client.congestion_control || 'bbr'
+  structured.udp_relay_mode = client.udp_relay_mode || 'native'
+  structured.zero_rtt_handshake = Boolean(client.zero_rtt_handshake)
+  const rawAlpn = client.alpn || server.alpn
+  structured.alpn = Array.isArray(rawAlpn) ? rawAlpn.join(', ') : (typeof rawAlpn === 'string' && rawAlpn ? rawAlpn : 'h3')
+  structured.sniff = Boolean(server.sniff)
+  structured.sniff_override_destination = server.sniff_override_destination !== false
   structured.reality_private_key = server.reality?.private_key || ''
   structured.reality_public_key = client.reality?.public_key || ''
   structured.reality_short_id = client.reality?.short_id || server.reality?.short_ids?.[0] || ''
@@ -1481,14 +1627,30 @@ function buildGeneratedConfigs() {
   const server: any = String(existingServer.type || '').toLowerCase() === form.protocol ? { ...existingServer, type: form.protocol } : { type: form.protocol }
   const client: any = String(existingClient.type || '').toLowerCase() === form.protocol ? { ...existingClient, type: form.protocol } : { type: form.protocol }
   client.server = form.address; client.port = Number(form.public_port)
+  if (structured.sniff) {
+    server.sniff = true
+    if (!structured.sniff_override_destination) server.sniff_override_destination = false
+    else delete server.sniff_override_destination
+  } else {
+    delete server.sniff
+    delete server.sniff_override_destination
+  }
   if (supportsSelectableTransport.value) {
-    delete server.ws; delete server.grpc; delete client.ws; delete client.grpc
+    for (const key of ['ws', 'grpc', 'h2', 'http_upgrade', 'split_http']) { delete server[key]; delete client[key] }
     if (structured.transport === 'ws') {
       const ws = { path: structured.transport_path || '/' }
       server.ws = ws; client.ws = ws
     } else if (structured.transport === 'grpc') {
       const grpc = { service_names: [structured.grpc_service_name] }
       server.grpc = grpc; client.grpc = grpc
+    } else if (form.protocol === 'vless' && (structured.transport === 'h2' || structured.transport === 'http_upgrade')) {
+      const transport: Record<string, string> = { path: structured.transport_path || '/' }
+      if (structured.transport_host.trim()) transport.host = structured.transport_host.trim()
+      server[structured.transport] = { ...transport }; client[structured.transport] = { ...transport }
+    } else if (form.protocol === 'vless' && structured.transport === 'split_http') {
+      const transport: Record<string, string> = { path: structured.transport_path || '/', mode: structured.split_http_mode || 'auto' }
+      if (structured.transport_host.trim()) transport.host = structured.transport_host.trim()
+      server.split_http = { ...transport }; client.split_http = { ...transport }
     }
   }
   if (form.protocol === 'vless') {
@@ -1511,6 +1673,30 @@ function buildGeneratedConfigs() {
   else if (form.protocol === 'trojan') { delete server.password; server.users = []; Object.assign(server, { sni: structured.server_name || form.address, tls: { ...(server.tls || {}), cert_path: structured.cert_path, key_path: structured.key_path } }); delete client.password; Object.assign(client, { sni: structured.server_name || form.address }) }
   else if (form.protocol === 'shadowsocks') { Object.assign(server, { password: structured.password, cipher: structured.cipher }); Object.assign(client, { password: structured.password, cipher: structured.cipher }) }
   else if (form.protocol === 'hysteria2') { delete server.password; server.users = []; if (structured.cert_path) server.cert_path = structured.cert_path; else delete server.cert_path; if (structured.key_path) server.key_path = structured.key_path; else delete server.key_path; delete client.password; Object.assign(client, { insecure: false }) }
+  else if (form.protocol === 'anytls') {
+    delete server.password; server.users = []
+    if (structured.cert_path && structured.key_path) server.tls = { ...(server.tls || {}), cert_path: structured.cert_path, key_path: structured.key_path }
+    else if (!form.managed_certificate_id) delete server.tls
+    delete client.password
+    client.tls = { ...(client.tls || {}), server_name: structured.server_name || form.address, insecure: false }
+  }
+  else if (form.protocol === 'tuic') {
+    delete server.uuid; delete server.password; server.users = []
+    if (structured.cert_path) server.cert_path = structured.cert_path; else delete server.cert_path
+    if (structured.key_path) server.key_path = structured.key_path; else delete server.key_path
+    server.congestion_control = structured.congestion_control || 'bbr'
+    const alpn = String(structured.alpn || 'h3').split(',').map(item => item.trim()).filter(Boolean)
+    if (alpn.length) server.alpn = alpn; else delete server.alpn
+    delete client.uuid; delete client.password
+    Object.assign(client, {
+      congestion_control: structured.congestion_control || 'bbr',
+      udp_relay_mode: structured.udp_relay_mode || 'native',
+      zero_rtt_handshake: Boolean(structured.zero_rtt_handshake),
+      server_name: structured.server_name || form.address,
+      alpn: alpn.length ? alpn : ['h3'],
+      insecure: false,
+    })
+  }
   else if (form.protocol === 'mieru') { server.users = []; delete client.username; delete client.password }
   form.config = JSON.stringify(server, null, 2); form.client_config = JSON.stringify(client, null, 2)
 }
@@ -1550,11 +1736,11 @@ async function validateStep(step: number) {
     if (!usesManagedCredentials.value && form.protocol !== 'mieru' && !structured.password) fields['structured.password'] = '请输入连接密码。'
     if (!form.managed_certificate_id && requiresTLSFiles.value && !structured.cert_path.trim()) fields['structured.cert_path'] = '请选择托管证书或输入证书文件路径。'
     if (!form.managed_certificate_id && requiresTLSFiles.value && !structured.key_path.trim()) fields['structured.key_path'] = '请选择托管证书或输入私钥文件路径。'
-    if (!form.managed_certificate_id && form.protocol === 'hysteria2' && Boolean(structured.cert_path.trim()) !== Boolean(structured.key_path.trim())) {
+    if (!form.managed_certificate_id && ['hysteria2', 'anytls', 'tuic'].includes(form.protocol) && Boolean(structured.cert_path.trim()) !== Boolean(structured.key_path.trim())) {
       fields['structured.cert_path'] = '证书和私钥路径需要同时填写，或同时留空。'
       fields['structured.key_path'] = '证书和私钥路径需要同时填写，或同时留空。'
     }
-    if (supportsSelectableTransport.value && structured.transport === 'ws' && !String(structured.transport_path || '').trim().startsWith('/')) fields['structured.transport_path'] = 'WebSocket 路径必须以 / 开头。'
+    if (supportsSelectableTransport.value && ['ws', 'h2', 'http_upgrade', 'split_http'].includes(structured.transport) && !String(structured.transport_path || '').trim().startsWith('/')) fields['structured.transport_path'] = '传输路径必须以 / 开头。'
     if (supportsSelectableTransport.value && structured.transport === 'grpc' && !String(structured.grpc_service_name || '').trim()) fields['structured.grpc_service_name'] = '请输入 gRPC Service Name。'
     if (form.protocol === 'vless' && structured.security === 'reality') {
       if (!structured.reality_private_key || !structured.reality_public_key) fields['structured.reality_short_id'] = '请生成 Reality 密钥。'
@@ -1566,8 +1752,8 @@ async function validateStep(step: number) {
     } else if (egress.enabled && egress.protocol !== 'direct') {
       if (!String(egress.server || '').trim()) fields['egress.server'] = '请输入出口服务器地址。'
       if (!isIntegerInRange(egress.port, 1, 65535)) fields['egress.port'] = '出口端口必须为 1–65535 之间的整数。'
-      if (['shadowsocks', 'trojan', 'hysteria2', 'mieru'].includes(egress.protocol) && !String(egress.password || '')) fields['egress.password'] = '请输入出口密码。'
-      if (['vless', 'vmess'].includes(egress.protocol) && !String(egress.id || '').trim()) fields['egress.id'] = '请输入出口用户 ID。'
+      if (['shadowsocks', 'trojan', 'hysteria2', 'anytls', 'tuic', 'mieru'].includes(egress.protocol) && !String(egress.password || '')) fields['egress.password'] = '请输入出口密码。'
+      if (['vless', 'vmess', 'tuic'].includes(egress.protocol) && !String(egress.id || '').trim()) fields['egress.id'] = '请输入出口用户 ID。'
       if (egress.protocol === 'shadowsocks' && !String(egress.cipher || '').trim()) fields['egress.password'] = '请选择 Shadowsocks 加密方式。'
     }
   }
@@ -1792,6 +1978,13 @@ onMounted(async () => {
   await Promise.all([refresh(), loadProtocolCapabilities()])
   const endpointID = Number(route.query.endpoint) || 0
   if (endpointID) await loadDetail(endpointID)
+  if (route.query.create === '1') {
+    const preselectNodeID = Number(route.query.node) || 0
+    const nextQuery = { ...route.query }
+    delete nextQuery.create
+    void router.replace({ query: nextQuery })
+    await openCreate(preselectNodeID)
+  }
   protocolUsageRefreshTimer = window.setInterval(() => {
     if (!loading.value && !saving.value && !orderingOpen.value) void loadEndpoints()
   }, protocolUsageRefreshIntervalMS)
@@ -1807,26 +2000,45 @@ onBeforeUnmount(() => {
 .protocol-group-row td{height:34px!important;padding:7px 12px!important;color:var(--text);background:var(--surface-soft)!important}.protocol-group-content{display:flex;align-items:center;gap:7px;min-width:0}.protocol-group-row .ui-icon{flex:0 0 auto;color:var(--primary)}.protocol-group-row strong{min-width:0;overflow:hidden;font-size:11px;text-overflow:ellipsis;white-space:nowrap}.protocol-group-row span{flex:0 0 auto;color:var(--muted);font-size:12px}
 .protocol-metrics{margin-bottom:16px}.protocol-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.protocol-card{display:grid;overflow:hidden}.protocol-header{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:18px}.protocol-title{display:flex;gap:12px;min-width:0}.protocol-icon{width:40px;height:40px;display:grid;place-items:center;flex:0 0 auto;border-radius:10px;color:var(--primary);background:var(--primary-soft);font-size:19px}.title-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.title-line h2{margin:0;font-size:16px}.protocol-title p{margin:5px 0 0;color:var(--muted);font-family:var(--font-mono);font-size:11px;overflow-wrap:anywhere}.multiplier{color:var(--primary);font-size:18px}.protocol-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;padding:14px 18px;border-block:1px solid var(--line);background:var(--surface-soft)}.protocol-meta div{display:grid;gap:4px}.protocol-meta dt{color:var(--muted);font-size:12px}.protocol-meta dd{margin:0;font-size:11px;font-weight:600}.usage-summary{display:flex;flex-wrap:wrap;gap:14px;padding:10px 18px;color:var(--muted);border-bottom:1px solid var(--line);font-size:12px}.deployment-error{margin:12px 18px 0;padding:9px;border-radius:8px;color:var(--danger);background:var(--danger-soft);font-size:11px;overflow-wrap:anywhere}.protocol-actions{display:flex;justify-content:flex-end;gap:8px;padding:14px 18px}
 .protocol-order-editor{display:grid;gap:14px}.protocol-order-loading{padding:32px;text-align:center;color:var(--muted);font-size:11px}.protocol-order-list{display:grid;gap:8px;max-height:55vh;margin:0;padding:0;overflow:auto;list-style:none}.protocol-order-item{display:grid;grid-template-columns:34px minmax(0,1fr) auto auto;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}.protocol-order-position{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--foreground);background:var(--muted-surface);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}.protocol-order-content{display:grid;gap:3px;min-width:0}.protocol-order-content strong{font-size:12px;white-space:normal;overflow-wrap:anywhere}.protocol-order-content span{color:var(--muted);font-size:12px}.protocol-order-actions{display:flex;gap:3px}
-.protocol-editor, .wizard-panel { display: grid; gap: 20px; min-width: 0; }
-.protocol-form-section { display: grid; gap: 12px; min-width: 0; }
-.protocol-form-section + .protocol-form-section, .endpoint-egress {
-  border-top: 1px solid var(--border);
-  padding-top: 16px;
+.protocol-editor, .wizard-panel { display: grid; gap: 16px; min-width: 0; }
+.protocol-form-section {
+  display: grid; gap: 14px; min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
 }
-.protocol-form-section h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.protocol-section-head { display: grid; gap: 3px; }
+.protocol-section-head p { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
+.protocol-form-section h3 { margin: 0; color: var(--text-strong); font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.protocol-form-secondary {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
 .protocol-form-note { margin: 0; color: var(--muted-foreground); font-size: 12px; }
 .input-with-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .input-with-action > :first-child { flex: 1 1 12rem; min-width: 0; }
 .endpoint-egress-body, .advanced-body { display: grid; gap: 16px; min-width: 0; }
 .endpoint-egress-actions { display: flex; justify-content: flex-end; }
-.protocol-review { display: grid; gap: 8px; margin: 0; }
-.protocol-review > div { display: grid; grid-template-columns: minmax(5rem, 7rem) minmax(0, 1fr); gap: 12px; }
+.protocol-review {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.protocol-review > div { display: grid; gap: 3px; min-width: 0; }
 .protocol-review dt { color: var(--muted-foreground); font-size: 12px; }
-.protocol-review dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.protocol-review + .protocol-form-section, .advanced-settings { border-top: 1px solid var(--border); padding-top: 16px; }
-.advanced-settings summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 500; }
-.advanced-settings summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.advanced-body { padding-top: 16px; }
+.protocol-review dd { margin: 0; min-width: 0; color: var(--text-strong); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.advanced-settings {
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.advanced-settings summary { width: fit-content; cursor: pointer; color: var(--text-strong); font-size: 13px; font-weight: 500; }
+.advanced-settings summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.advanced-body { padding-top: 14px; }
 .config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 @media(min-width:721px) and (max-width:1100px){
   :deep(.protocol-table[data-show-secondary='false']){min-width:850px!important}
@@ -1853,5 +2065,5 @@ onBeforeUnmount(() => {
 .protocol-guidance p { max-width: 900px; margin: 5px 0 9px; line-height: 1.55; }
 
 
-.protocol-status-control{display:flex;align-items:center;gap:9px}.protocol-status-control .cell-title{min-width:0}.protocol-load{display:grid;gap:4px;min-width:0;font-variant-numeric:tabular-nums}.protocol-load strong,.protocol-load strong span,.protocol-load-traffic{display:flex;align-items:center;gap:5px;white-space:nowrap}.protocol-load strong{gap:14px;font-size:12px}.protocol-load .ui-icon{width:12px;height:12px;color:var(--muted)}.protocol-load-traffic{color:var(--muted);font-size:11px}.protocol-order-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0;padding:12px 14px;border:1px solid var(--primary-border);border-radius:10px;background:var(--primary-soft)}.protocol-order-toolbar>div:first-child{display:grid;gap:3px}.protocol-order-toolbar strong{font-size:12px}.protocol-order-toolbar span{color:var(--muted);font-size:12px}.protocol-order-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.protocol-order-toolbar :deep(.page-alert){flex-basis:100%}.protocol-order-row{cursor:grab}.protocol-order-row:active{cursor:grabbing}.protocol-order-row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}.protocol-order-row-number{display:inline-grid;min-width:24px;height:24px;place-items:center;border-radius:6px;color:var(--primary);background:var(--primary-soft);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.protocol-order-drop-target>td{background:var(--primary-soft)!important}.protocol-order-drop-target>td:first-child{box-shadow:inset 3px 0 var(--primary)}
+.protocol-status-control{display:flex;align-items:center;gap:9px}.protocol-status-control .cell-title{min-width:0}.protocol-inline-error{color:var(--danger)!important;font-size:11px;font-weight:500}.protocol-load{display:grid;gap:4px;min-width:0;font-variant-numeric:tabular-nums}.protocol-load strong,.protocol-load strong span,.protocol-load-traffic{display:flex;align-items:center;gap:5px;white-space:nowrap}.protocol-load strong{gap:14px;font-size:12px}.protocol-load .ui-icon{width:12px;height:12px;color:var(--muted)}.protocol-load-traffic{color:var(--muted);font-size:11px}.protocol-order-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0;padding:12px 14px;border:1px solid var(--primary-border);border-radius:10px;background:var(--primary-soft)}.protocol-order-toolbar>div:first-child{display:grid;gap:3px}.protocol-order-toolbar strong{font-size:12px}.protocol-order-toolbar span{color:var(--muted);font-size:12px}.protocol-order-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.protocol-order-toolbar :deep(.page-alert){flex-basis:100%}.protocol-order-row{cursor:grab}.protocol-order-row:active{cursor:grabbing}.protocol-order-row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}.protocol-order-row-number{display:inline-grid;min-width:24px;height:24px;place-items:center;border-radius:6px;color:var(--primary);background:var(--primary-soft);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.protocol-order-drop-target>td{background:var(--primary-soft)!important}.protocol-order-drop-target>td:first-child{box-shadow:inset 3px 0 var(--primary)}
 </style>

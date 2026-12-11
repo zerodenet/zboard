@@ -24,10 +24,11 @@ type ConfigurationPublishRequest struct {
 }
 
 type ConfigurationPublishResult struct {
-	Output         string
-	ActivatedAt    time.Time
-	Committed      bool
-	MayHaveApplied bool
+	Output                string
+	ActivatedAt           time.Time
+	Committed             bool
+	MayHaveApplied        bool
+	RetirementUnconfirmed bool
 }
 
 type ConfigurationPublisher struct {
@@ -47,28 +48,8 @@ func (p ConfigurationPublisher) Publish(ctx context.Context, request Configurati
 	defer session.Close()
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
-	info, err := session.Run("/usr/local/bin/zero build-info", true)
-	if err != nil {
-		if unsupportedConfigurationCapability(info) {
-			return ConfigurationPublishResult{Output: info}, fmt.Errorf("%w：%s", ErrConfigurationCapabilityUnavailable, truncateOutput(info))
-		}
-		return ConfigurationPublishResult{}, operationError(ctx, err)
-	}
-	capabilities, err := ParseNativeBuildInfo(info, request.RuntimeConfig)
-	if err != nil {
-		return ConfigurationPublishResult{}, err
-	}
-	if capabilities.FeaturesDeclared && !capabilities.Features["status-api"] {
-		return ConfigurationPublishResult{}, fmt.Errorf("%w：当前内核未编译配置热更新控制接口", ErrConfigurationCapabilityUnavailable)
-	}
-	if RequiresDirectInboundUDP(request.RuntimeConfig) {
-		output := info
-		if !SupportsDirectInboundUDP(output) {
-			if err := ctx.Err(); err != nil {
-				return ConfigurationPublishResult{Output: strings.TrimSpace(output)}, err
-			}
-			return ConfigurationPublishResult{Output: strings.TrimSpace(output)}, fmt.Errorf("%w：未确认 direct 入站 UDP 能力，未应用入口 UDP 设置", ErrConfigurationCapabilityUnavailable)
-		}
+	if output, err := verifyPublishCapabilities(ctx, session, request.RuntimeConfig); err != nil {
+		return ConfigurationPublishResult{Output: strings.TrimSpace(output)}, err
 	}
 	stageID := uuid.NewString()
 	if p.NewStageID != nil {
@@ -110,11 +91,13 @@ func (p ConfigurationPublisher) Publish(ctx context.Context, request Configurati
 		cause := operationError(ctx, fmt.Errorf("apply Zero config without restarting the service: %w: %s", err, truncateOutput(output)))
 		if strings.Contains(output, "ZBOARD_CONFIG_RECONCILE_BLOCKED=") {
 			cause = operationError(ctx, configurationReconciliationError(output, err))
+		} else if strings.Contains(output, "configuration committed") {
+			cause = operationError(ctx, fmt.Errorf("Zero 已提交新配置但收尾未完全确认，请核对节点当前状态：%w: %s", err, truncateOutput(output)))
 		}
 		if !configurationConfirmedUnapplied(output) {
 			cause = network.ConfigurationOutcomeUnknown(cause)
 		}
-		return ConfigurationPublishResult{Output: strings.TrimSpace(output), ActivatedAt: activatedAt, Committed: strings.Contains(output, "ZBOARD_CONFIG_COMMITTED="+request.ConfigSHA256), MayHaveApplied: !configurationConfirmedUnapplied(output)}, cause
+		return ConfigurationPublishResult{Output: strings.TrimSpace(output), ActivatedAt: activatedAt, Committed: strings.Contains(output, "ZBOARD_CONFIG_COMMITTED="+request.ConfigSHA256), MayHaveApplied: !configurationConfirmedUnapplied(output), RetirementUnconfirmed: strings.Contains(output, "ZBOARD_CONFIG_RETIREMENT_UNCONFIRMED=1")}, cause
 	}
 	if err := operationError(ctx, nil); err != nil {
 		return ConfigurationPublishResult{MayHaveApplied: true}, network.ConfigurationOutcomeUnknown(err)
@@ -122,7 +105,84 @@ func (p ConfigurationPublisher) Publish(ctx context.Context, request Configurati
 	if !strings.Contains(output, "ZBOARD_CONFIG_APPLIED="+request.ConfigSHA256) {
 		return ConfigurationPublishResult{MayHaveApplied: true}, network.ConfigurationOutcomeUnknown(errors.New("Zero configuration apply was not confirmed"))
 	}
-	return ConfigurationPublishResult{Output: strings.TrimSpace(output), ActivatedAt: activatedAt}, nil
+	return ConfigurationPublishResult{Output: strings.TrimSpace(output), ActivatedAt: activatedAt, Committed: true, RetirementUnconfirmed: strings.Contains(output, "ZBOARD_CONFIG_RETIREMENT_UNCONFIRMED=1")}, nil
+}
+
+// verifyPublishCapabilities prefers Zero's official control-plane handshake
+// (`health` -> `capabilities`) over SSH stream-local when available, and falls
+// back transparently to `zero build-info` for historical kernels, non-root
+// sudo SSH accounts without direct socket access, or stopped runtimes.
+func verifyPublishCapabilities(ctx context.Context, session KernelRemoteSession, runtimeConfig []byte) (string, error) {
+	if opener, ok := session.(ControlSocketOpener); ok {
+		if caps, health, err := probePublishControlCapabilities(ctx, opener); err == nil && len(caps.Protocols) > 0 {
+			info := caps.ToNativeBuildInfo(health.EngineBuildID)
+			if err := ValidateNativeBuildInfoConfig(info, runtimeConfig); err != nil {
+				return "", err
+			}
+			if info.FeaturesDeclared && !info.Features["status-api"] {
+				return "", fmt.Errorf("%w：当前内核未编译配置热更新控制接口", ErrConfigurationCapabilityUnavailable)
+			}
+			if RequiresDirectInboundUDP(runtimeConfig) && !caps.SupportsDirectInboundUDP() {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				return "", fmt.Errorf("%w：未确认 direct 入站 UDP 能力，未应用入口 UDP 设置", ErrConfigurationCapabilityUnavailable)
+			}
+			return "", nil
+		} else if err != nil {
+			if errors.Is(err, ErrControlContractIncompatible) {
+				return "", fmt.Errorf("%w：当前内核控制面契约版本过高，暂不兼容", ErrConfigurationCapabilityUnavailable)
+			}
+			if ctx.Err() != nil {
+				return "", operationError(ctx, ctx.Err())
+			}
+		}
+	}
+	info, err := session.Run("/usr/local/bin/zero build-info", true)
+	if err != nil {
+		if unsupportedConfigurationCapability(info) {
+			return info, fmt.Errorf("%w：%s", ErrConfigurationCapabilityUnavailable, truncateOutput(info))
+		}
+		return "", operationError(ctx, err)
+	}
+	capabilities, err := ParseNativeBuildInfo(info, runtimeConfig)
+	if err != nil {
+		return "", err
+	}
+	if capabilities.FeaturesDeclared && !capabilities.Features["status-api"] {
+		return "", fmt.Errorf("%w：当前内核未编译配置热更新控制接口", ErrConfigurationCapabilityUnavailable)
+	}
+	if RequiresDirectInboundUDP(runtimeConfig) {
+		if !SupportsDirectInboundUDP(info) {
+			if err := ctx.Err(); err != nil {
+				return info, err
+			}
+			return info, fmt.Errorf("%w：未确认 direct 入站 UDP 能力，未应用入口 UDP 设置", ErrConfigurationCapabilityUnavailable)
+		}
+	}
+	return "", nil
+}
+
+func probePublishControlCapabilities(ctx context.Context, opener ControlSocketOpener) (ControlCapabilities, ControlHealth, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := opener.OpenControlSocket(probeCtx, controlSocket)
+	if err != nil {
+		return ControlCapabilities{}, ControlHealth{}, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(probeCtx, func() { _ = conn.Close() })
+	defer stop()
+	client := NewControlClient(conn)
+	health, err := client.Health()
+	if err != nil {
+		return ControlCapabilities{}, ControlHealth{}, err
+	}
+	caps, err := client.Capabilities()
+	if err != nil {
+		return ControlCapabilities{}, health, err
+	}
+	return caps, health, nil
 }
 
 func unsupportedConfigurationCapability(output string) bool {

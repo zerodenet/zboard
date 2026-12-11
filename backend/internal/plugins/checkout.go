@@ -74,8 +74,10 @@ func (m *Manager) SessionCheckoutAction(ctx context.Context, token string, userI
 	return m.sessionAction(ctx, token, userID, admin, orderID, action, payload)
 }
 
-// m.mu must be held; native admission survives per-request catalog construction.
+// Thread-safe admission window protected by sessionMu; may be called with or without m.mu held.
 func (m *Manager) admitPluginCall(key string, limit int) error {
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
 	if m.capabilityWindows == nil {
 		m.capabilityWindows = map[string]capabilityAdmissionWindow{}
 	}

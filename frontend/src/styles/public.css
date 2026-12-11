@@ -3,7 +3,7 @@
 .public-header { position: sticky; top: 0; z-index: 50; min-height: 72px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 28px; padding: 0 max(24px, calc((100vw - 1200px) / 2)); background: var(--surface-glass-public); border-bottom: 1px solid var(--surface-glass-border); backdrop-filter: blur(16px); }
 .public-brand { display: inline-flex; align-items: center; gap: 11px; width: fit-content; color: var(--text-strong); text-decoration: none; }.public-brand .brand-mark { width: 34px; height: 34px; }.public-brand strong { font-size: 15px; }
 .public-header nav { display: flex; align-items: center; gap: 8px; }.public-header nav a { padding: 8px 13px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; text-decoration: none; }.public-header nav a:hover,.public-header nav a.router-link-exact-active { color: var(--text); background: var(--surface-soft); }
-.public-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.public-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .public-menu { display: none !important; }
 .public-footer { min-height: 150px; display: flex; justify-content: space-between; gap: 32px; padding: 36px max(24px, calc((100vw - 1200px) / 2)); border-top: 1px solid var(--line-subtle); background: var(--surface-soft); --public-footer-muted: var(--muted); }.public-footer p { margin: 10px 0 0; color: var(--public-footer-muted); font-size: 12px; }.public-footer .public-brand strong { color: var(--text-strong); }.public-footer > div:last-child { display: flex; align-items: center; gap: 24px; color: var(--public-footer-muted); font-size: 12px; }.public-footer a { text-decoration: none; }
 .landing-page { overflow: hidden; }

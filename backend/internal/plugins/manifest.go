@@ -20,6 +20,7 @@ import (
 
 const MaxPackageBytes int64 = 32 << 20
 const MaxConfigBytes = 64 << 10
+const MaxConfigSchemaBytes = 32 << 10
 
 var idPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)+$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -80,8 +81,9 @@ type Components struct {
 	} `json:"server,omitempty"`
 }
 type Manifest struct {
-	Data          *DataManifest `json:"data,omitempty"`
-	SchemaVersion int           `json:"schema_version"`
+	Data          *DataManifest   `json:"data,omitempty"`
+	ConfigSchema  json.RawMessage `json:"config_schema,omitempty"`
+	SchemaVersion int             `json:"schema_version"`
 	ID            string        `json:"id"`
 	Name          string        `json:"name"`
 	Description   string        `json:"description,omitempty"`
@@ -306,10 +308,68 @@ func (m Manifest) Validate() error {
 			return errors.New("invalid file declaration")
 		}
 	}
+	if err := m.validateConfigSchema(seen); err != nil {
+		return err
+	}
 	if err := m.validateTasks(); err != nil {
 		return err
 	}
 	return m.validateData()
+}
+
+func (m Manifest) validateConfigSchema(capabilities map[string]bool) error {
+	raw := bytes.TrimSpace(m.ConfigSchema)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if !(capabilities[ConfigCapability] || capabilities[ConfigReadCapability] || capabilities[ConfigWriteCapability]) {
+		return errors.New("config_schema requires config capability")
+	}
+	if len(raw) > MaxConfigSchemaBytes {
+		return errors.New("config_schema exceeds 32 KiB limit")
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return errors.New("config_schema must be a JSON object")
+	}
+	if typ, _ := root["type"].(string); typ != "object" {
+		return errors.New("config_schema root type must be object")
+	}
+	props, ok := root["properties"].(map[string]any)
+	if !ok || len(props) > 64 {
+		return errors.New("config_schema must declare an object properties map with at most 64 fields")
+	}
+	for name, entry := range props {
+		if strings.TrimSpace(name) == "" || len(name) > 128 {
+			return errors.New("config_schema contains invalid property name")
+		}
+		prop, ok := entry.(map[string]any)
+		if !ok {
+			return fmt.Errorf("config_schema property %q must be an object", name)
+		}
+		propType, _ := prop["type"].(string)
+		switch propType {
+		case "string", "number", "integer", "boolean":
+		default:
+			return fmt.Errorf("config_schema property %q has unsupported type %q", name, propType)
+		}
+	}
+	if reqRaw, hasReq := root["required"]; hasReq {
+		reqList, ok := reqRaw.([]any)
+		if !ok {
+			return errors.New("config_schema required must be an array of property names")
+		}
+		for _, item := range reqList {
+			field, ok := item.(string)
+			if !ok {
+				return errors.New("config_schema required entries must be strings")
+			}
+			if _, exists := props[field]; !exists {
+				return fmt.Errorf("config_schema required field %q is not declared in properties", field)
+			}
+		}
+	}
+	return nil
 }
 func (m Manifest) Compatibility(host string) Compatibility {
 	if m.Requires.Protocol != 1 || m.Requires.Bridge != 1 {

@@ -59,6 +59,8 @@ const icons: Record<string, string[]> = {
   filter: ['M4 6h16', 'M7 12h10', 'M10 18h4'],
   calendar: ['M4 5h16v16H4z', 'M8 3v4', 'M16 3v4', 'M4 10h16'],
   chevron: ['m9 18 6-6-6-6'],
+  'chevron-down': ['m6 9 6 6 6-6'],
+  'chevron-up': ['m18 15-6-6-6 6'],
   sort: ['M8 6h12', 'M8 12h9', 'M8 18h6', 'm4 5-2 2 2 2', 'M4 7v10', 'm2 15 2 2 2-2'],
   'arrow-up': ['M12 19V5', 'm6 11 6-6 6 6'],
   'arrow-down': ['M12 5v14', 'm6 13 6 6 6-6'],

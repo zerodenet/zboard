@@ -176,6 +176,7 @@ func (h *handlers) appendBufferedZeroEvent(ctx context.Context, node network.Eve
 		receivedAt = state.receivedAt.UTC()
 	}
 	envelope := zeroevent.Envelope{
+		SchemaID:       strings.TrimSpace(event.SchemaID),
 		ID:             strings.TrimSpace(event.EventID),
 		NodeID:         uint64(node.ID),
 		AssetTag:       node.AssetTag,

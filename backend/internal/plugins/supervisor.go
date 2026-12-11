@@ -32,7 +32,9 @@ func (m *Manager) stopProcesses() {
 		p.close()
 		delete(m.processes, id)
 	}
+	m.sessionMu.Lock()
 	m.sessions = map[string]Session{}
+	m.sessionMu.Unlock()
 }
 
 // A separate supervisor can wait for process cleanup without delaying renewal.
@@ -91,13 +93,17 @@ func (m *Manager) superviseOnce(ctx context.Context) {
 		}
 		return
 	}
+	m.sessionMu.Lock()
+	nowSweep := time.Now()
 	for token, s := range m.sessions {
-		if time.Now().After(s.ExpiresAt) {
+		if nowSweep.After(s.ExpiresAt) {
 			delete(m.sessions, token)
 		}
 	}
+	m.sessionMu.Unlock()
 	for id, p := range m.processes {
 		if p.client.Exited() {
+			m.recordLog(id, "host", "plugin process exited unexpectedly; scheduling automatic restart")
 			p.close()
 			delete(m.processes, id)
 			m.invalidate(id)

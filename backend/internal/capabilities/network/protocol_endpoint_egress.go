@@ -8,8 +8,8 @@ import (
 )
 
 var protocolEndpointEgressTypes = map[string]bool{
-	"socks5": true, "vless": true, "vmess": true, "trojan": true,
-	"shadowsocks": true, "hysteria2": true, "mieru": true,
+	"socks5": true, "http": true, "vless": true, "vmess": true, "trojan": true,
+	"shadowsocks": true, "hysteria2": true, "mieru": true, "anytls": true, "tuic": true,
 }
 
 // NormalizeProtocolEndpointEgressConfig validates and canonicalizes one Zero
@@ -74,7 +74,11 @@ func NormalizeProtocolEndpointEgressConfig(raw string) (string, string, error) {
 		if err := require("id", "该出口协议缺少用户 ID。"); err != nil {
 			return "", "", err
 		}
-	case "trojan", "hysteria2", "mieru":
+	case "tuic":
+		if err := require("uuid", "TUIC 出口缺少 UUID。"); err != nil {
+			return "", "", err
+		}
+	case "trojan", "hysteria2", "mieru", "anytls":
 		if err := require("password", "该出口协议缺少密码。"); err != nil {
 			return "", "", err
 		}

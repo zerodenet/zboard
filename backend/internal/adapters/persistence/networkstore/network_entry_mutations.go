@@ -161,8 +161,8 @@ func commitNetworkEntryMutation(tx *gorm.DB, actor uint, before *network.Network
 			return &network.NetworkEntryMutationValidation{Message: message}
 		}
 	}
-	if change.Entry.Network == "tcp" && strings.EqualFold(endpoint.Protocol, "hysteria2") {
-		return &network.NetworkEntryMutationValidation{Message: "Hysteria2 使用 UDP，请选择 TCP/UDP 转发"}
+	if change.Entry.Network == "tcp" && (strings.EqualFold(endpoint.Protocol, "hysteria2") || strings.EqualFold(endpoint.Protocol, "tuic")) {
+		return &network.NetworkEntryMutationValidation{Message: "Hysteria2 / TUIC 使用 UDP，请选择 TCP/UDP 转发"}
 	}
 	if change.Entry.Enabled && !endpoint.IsActive {
 		return &network.NetworkEntryMutationValidation{Message: "落地协议必须启用"}

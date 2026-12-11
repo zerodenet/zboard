@@ -79,6 +79,32 @@ func parseProtocolEndpointEgress(input string) (protocolEndpointEgressParseResul
 				protocol["password"] = password
 			}
 		}
+	} else if parsed, err := url.Parse(input); err == nil && (strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")) {
+		if parsed.Hostname() == "" {
+			return protocolEndpointEgressParseResult{}, errors.New("HTTP 代理链接缺少服务器地址。")
+		}
+		port := 80
+		if strings.EqualFold(parsed.Scheme, "https") {
+			port = 443
+		}
+		if parsed.Port() != "" {
+			port, err = strconv.Atoi(parsed.Port())
+			if err != nil || port < 1 || port > 65535 {
+				return protocolEndpointEgressParseResult{}, errors.New("HTTP 代理链接端口无效。")
+			}
+		}
+		protocol = map[string]interface{}{"type": "http", "server": parsed.Hostname(), "port": port}
+		if parsed.User != nil {
+			if username := parsed.User.Username(); username != "" {
+				protocol["username"] = username
+			}
+			if password, ok := parsed.User.Password(); ok {
+				protocol["password"] = password
+			}
+		}
+		if strings.EqualFold(parsed.Scheme, "https") {
+			protocol["tls"] = map[string]interface{}{"server_name": parsed.Hostname()}
+		}
 	} else {
 		path, count, err := proxyPoolPathFromLinks([]byte(input))
 		if err != nil {

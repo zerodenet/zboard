@@ -60,6 +60,7 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 	srv.AddRoute(newRoute(http.MethodHead, "/api/v1/files/:id", h.FileGetHandler), rest.WithTimeout(time.Minute))
 	srv.AddRoute(newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/upload", h.NodeKernelUploadHandler), rest.WithMaxBytes((128<<20)+(64<<10)), rest.WithTimeout(3*time.Minute))
 	srv.AddRoute(newRoute(http.MethodPost, "/api/v1/admin/protocol-endpoints/reality-probe", h.ProtocolRealityProbeHandler), rest.WithTimeout(25*time.Second))
+	srv.AddRoute(newRoute(http.MethodGet, "/api/zero/control/ws", h.ZeroControlLinkWSHandler), rest.WithTimeout(0))
 
 	srv.AddRoutes([]rest.Route{
 		newRoute(http.MethodDelete, "/api/v1/files/:id", h.FileDeleteHandler),
@@ -178,7 +179,6 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodPost, "/api/v1/nodes", h.NodeCreateHandler),
 		newRoute(http.MethodPost, "/api/v1/admin/node-operations", h.NodeBatchOperationHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/nodes/:id/address-candidates", h.NodeAddressCandidatesHandler),
-		newRoute(http.MethodGet, "/api/v1/admin/nodes/:id/pull-bootstrap", h.NodePullBootstrapHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id", h.NodeDetailHandler),
 		newRoute(http.MethodPut, "/api/v1/nodes/:id", h.NodeUpdateHandler),
 		newRoute(http.MethodDelete, "/api/v1/nodes/:id", h.NodeCascadeDeleteHandler),
@@ -341,8 +341,6 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodGet, "/api/v1/admin/traffic/reconciliation", h.TrafficReconciliationHandler),
 		newRoute(http.MethodPost, "/api/v1/traffic/report", h.TrafficReportHandler),
 		newRoute(http.MethodPost, "/api/zero/events", h.ZeroEventFairUseTelemetryHandler),
-		newRoute(http.MethodGet, "/api/zero/control/desired", h.ZeroControlDesiredHandler),
-		newRoute(http.MethodPost, "/api/zero/control/ack", h.ZeroControlAckHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/dashboard", h.DashboardHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/dashboard/overview", h.DashboardOverviewSystemCalendarHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/dashboard/traffic-rankings", h.DashboardTrafficRankingsHandler),
@@ -426,6 +424,7 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		pluginRoute(http.MethodPut, "/api/v1/admin/plugins/:id/config", h.AdminPluginConfigHandler),
 		pluginRoute(http.MethodPost, "/api/v1/admin/plugins/:id/test", h.AdminPluginTestHandler),
 		pluginRoute(http.MethodGet, "/api/v1/admin/plugins/:id/operations", h.AdminPluginOperationsHandler),
+		pluginRoute(http.MethodGet, "/api/v1/admin/plugins/:id/logs", h.AdminPluginLogsHandler),
 		pluginRoute(http.MethodGet, "/api/v1/admin/plugins/:id/migrations", h.AdminPluginMigrationsHandler),
 		pluginRoute(http.MethodGet, "/api/v1/admin/plugin-market", h.AdminPluginMarketHandler),
 		pluginRoute(http.MethodGet, "/api/v1/admin/plugin-market/:id", h.AdminPluginMarketDetailHandler),

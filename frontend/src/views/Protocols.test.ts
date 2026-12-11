@@ -318,29 +318,27 @@ it('applies and clears the node group filter on combined services', async () => 
   wrapper.unmount()
 })
 
-it('filters service kind in the unified filter bar without top split tabs', async () => {
-  const wrapper = await render()
-  const content = wrapper.get('.protocol-listener-content').element
+it('preserves route ?kind= filtering without rendering split tabs or extra mode filters', async () => {
+  const wrapper = await render({ kind: 'forward' })
   expect(wrapper.findComponent({ name: 'UiTabs' }).exists()).toBe(false)
-  const kindFilter = wrapper.findAllComponents({ name: 'WorkbenchFilterSelect' }).find(item => item.attributes('label') === '接入方式' || item.props('label') === '接入方式')!
-  kindFilter.vm.$emit('update:modelValue', 'forward')
-  kindFilter.vm.$emit('apply')
-  await flushPromises()
-  expect(wrapper.get('.protocol-listener-content').element).toBe(content)
+  expect(wrapper.findAllComponents({ name: 'WorkbenchFilterSelect' }).some(item => item.attributes('label') === '接入方式' || item.props('label') === '接入方式')).toBe(false)
   expect(fetchProtocolEndpointsPage).toHaveBeenLastCalledWith(expect.objectContaining({ serviceKind: 'forward' }), expect.anything())
   wrapper.unmount()
 })
 
-it('creates a port-forwarding service directly inside the unified protocol wizard', async () => {
+it('creates a forwarded service via optional parent protocol without mode tabs or polluting protocol types', async () => {
+  const landing = { id: 3, service_kind: 'listener', name: '落地 VLESS', node_id: 1, node_name: '香港 VPS', protocol: 'vless', address: 'hk.example.com', port: 443, public_port: 443, is_active: true, kernel_supported: true }
+  vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [landing], total: 1 } as any)
   const wrapper = await render()
-  await click(wrapper, '创建协议服务')
   const state = (wrapper.vm as any).$.setupState
-  state.form.protocol = 'forward'
-  state.handleProtocolChange()
-  state.form.name = '广港专线入口'
-  state.form.landing_node_id = 1
+  expect(state.protocolOptions.some((opt: any) => opt.value === 'forward')).toBe(false)
+
+  await wrapper.get('button[aria-label="为 落地 VLESS 添加转发入口"]').trigger('click')
   await flushPromises()
-  state.form.parent_protocol_id = 3
+  expect(state.isForwardForm).toBe(true)
+  expect(state.form.parent_protocol_id).toBe(3)
+  state.form.node_id = 2
+  state.form.name = '广港专线入口'
   state.form.address = 'entry.example.com'
   await click(wrapper, '下一步')
   await click(wrapper, '下一步')
@@ -348,6 +346,7 @@ it('creates a port-forwarding service directly inside the unified protocol wizar
   await flushPromises()
   expect(saveNetworkEntry).toHaveBeenCalledWith(0, expect.objectContaining({
     deployment_mode: 'managed',
+    node_id: 2,
     name: '广港专线入口',
     endpoint_id: 3,
     parent_protocol_id: 3,

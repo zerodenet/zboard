@@ -1,9 +1,7 @@
 package zero
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -22,21 +20,6 @@ type FlowRevocationGuard func(context.Context, string, func() error) (bool, erro
 
 type FlowControlResult struct{ ExaminedPrincipals, CloseCommands, ConfirmedClosed int }
 
-type nativeFlowControl struct {
-	conn     io.ReadWriteCloser
-	scan     *bufio.Scanner
-	sequence uint64
-	apiID    string
-	version  string
-}
-
-type nativeControlHealth struct {
-	Core    string `json:"core_instance_id"`
-	BuildID string `json:"engine_build_id"`
-	// Revision is populated on zero.api.v1 and intentionally omitted on zero.api.v2.
-	Revision uint64 `json:"config_revision"`
-}
-
 type nativeControlFlow struct {
 	Record *struct {
 		ID    string `json:"flow_id"`
@@ -48,28 +31,36 @@ type nativeControlFlow struct {
 }
 
 // DrainRevokedFlows consumes the existing native API on one continuous
-// connection. It neither applies configuration nor infers delivery from health.
-// confirmConfiguration must verify the expected configuration separately; health
-// brackets that check solely to fence process/configuration changes.
+// stream connection (e.g. SSH stream-local to `/run/zerodenet/control.sock`).
 func DrainRevokedFlows(ctx context.Context, conn io.ReadWriteCloser, confirmConfiguration func(context.Context) error, guard FlowRevocationGuard) (FlowControlResult, error) {
-	var result FlowControlResult
-	if conn == nil || confirmConfiguration == nil || guard == nil {
-		return result, ErrFlowControlUnavailable
+	if conn == nil {
+		return FlowControlResult{}, ErrFlowControlUnavailable
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	c := nativeFlowControl{conn: conn, scan: bufio.NewScanner(conn)}
-	c.scan.Buffer(make([]byte, 4096), 2<<20)
-	health, err := c.health()
+	return DrainRevokedFlowsWithClient(ctx, NewControlClient(conn), confirmConfiguration, guard)
+}
+
+// DrainRevokedFlowsWithClient consumes the native Zero control API over any
+// established ControlClient (SSH stream-local or outbound reverse control link).
+// It neither applies configuration nor infers delivery from health.
+// confirmConfiguration must verify the expected configuration separately; health
+// brackets that check solely to fence process/configuration changes.
+func DrainRevokedFlowsWithClient(ctx context.Context, c *ControlClient, confirmConfiguration func(context.Context) error, guard FlowRevocationGuard) (FlowControlResult, error) {
+	var result FlowControlResult
+	if c == nil || confirmConfiguration == nil || guard == nil {
+		return result, ErrFlowControlUnavailable
+	}
+	health, err := c.HealthContext(ctx)
 	if err != nil {
-		return result, err
+		return result, mapFlowControlError(err)
 	}
 	if err = confirmConfiguration(ctx); err != nil {
 		return result, err
 	}
-	if err = c.sameHealth(health); err != nil {
-		return result, err
+	if err = c.SameHealthContext(ctx, health); err != nil {
+		return result, mapFlowControlError(err)
 	}
 	var registry struct {
 		Core       string  `json:"core_instance_id"`
@@ -79,10 +70,10 @@ func DrainRevokedFlows(ctx context.Context, conn io.ReadWriteCloser, confirmConf
 			Count *uint64 `json:"active_flows"`
 		} `json:"principals"`
 	}
-	if err = c.query("principal_flows", struct{}{}, &registry); err != nil {
-		return result, err
+	if err = c.QueryContext(ctx, "principal_flows", struct{}{}, &registry); err != nil {
+		return result, mapFlowControlError(err)
 	}
-	if registry.Core != health.Core || registry.Revision == nil || registry.Principals == nil || len(registry.Principals) > 4096 {
+	if registry.Core != health.CoreInstanceID || registry.Revision == nil || registry.Principals == nil || len(registry.Principals) > 4096 {
 		return result, ErrFlowControlEvidence
 	}
 	for _, principal := range registry.Principals {
@@ -113,12 +104,12 @@ func DrainRevokedFlows(ctx context.Context, conn io.ReadWriteCloser, confirmConf
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
-			flows, err := c.flowsAfterClose(ctx, principal.Key, issued)
+			flows, err := activeFlowsAfterClose(ctx, c, principal.Key, issued)
 			if err != nil {
 				return result, err
 			}
-			if err := c.sameHealth(health); err != nil {
-				return result, err
+			if err := c.SameHealthContext(ctx, health); err != nil {
+				return result, mapFlowControlError(err)
 			}
 			if len(flows) == 0 {
 				result.ConfirmedClosed += len(issued)
@@ -133,15 +124,15 @@ func DrainRevokedFlows(ctx context.Context, conn io.ReadWriteCloser, confirmConf
 				}
 				closed := false
 				_, err := guard(ctx, principal.Key, func() error {
-					if err := c.sameHealth(health); err != nil {
-						return err
+					if err := c.SameHealthContext(ctx, health); err != nil {
+						return mapFlowControlError(err)
 					}
 					if result.CloseCommands >= 512 {
 						return ErrFlowControlPending
 					}
 					result.CloseCommands++
-					if err := c.command("flows.close", map[string]string{"flow_id": flow.Record.ID}); err != nil {
-						return err
+					if err := c.CommandContext(ctx, "flows.close", map[string]string{"flow_id": flow.Record.ID}); err != nil {
+						return mapFlowControlError(err)
 					}
 					issued[flow.Record.ID] = true
 					closed = true
@@ -158,17 +149,21 @@ func DrainRevokedFlows(ctx context.Context, conn io.ReadWriteCloser, confirmConf
 			// flows. A truncated/reordered page cannot confirm any missing ID.
 		}
 	}
-	return result, c.sameHealth(health)
+	return result, mapFlowControlError(c.SameHealthContext(ctx, health))
 }
 
 // Native cancellation is asynchronous. Recheck without replaying a command
 // while that exact flow is still observed. A timeout retains pending work.
-func (c *nativeFlowControl) flowsAfterClose(ctx context.Context, principal string, issued map[string]bool) ([]nativeControlFlow, error) {
+func activeFlowsAfterClose(ctx context.Context, c *ControlClient, principal string, issued map[string]bool) ([]nativeControlFlow, error) {
 	deadline := time.Now().Add(time.Second)
 	for {
-		flows, err := c.flows(principal)
+		var flows []nativeControlFlow
+		err := c.QueryContext(ctx, "active_flows", map[string]any{"limit": 64, "filter": map[string]string{"principal_key": principal}}, &flows)
 		if err != nil {
-			return nil, err
+			return nil, mapFlowControlError(err)
+		}
+		if len(flows) > 64 {
+			return nil, ErrFlowControlEvidence
 		}
 		outstanding := false
 		for _, flow := range flows {
@@ -192,100 +187,18 @@ func (c *nativeFlowControl) flowsAfterClose(ctx context.Context, principal strin
 	}
 }
 
-func (c *nativeFlowControl) health() (nativeControlHealth, error) {
-	var h nativeControlHealth
-	if err := c.query("health", struct{}{}, &h); err != nil {
-		return h, err
+func mapFlowControlError(err error) error {
+	if err == nil {
+		return nil
 	}
-	if h.Core == "" {
-		return h, ErrFlowControlEvidence
-	}
-	if c.apiID == "zero.api.v1" && h.Revision == 0 {
-		return h, ErrFlowControlEvidence
-	}
-	return h, nil
-}
-func (c *nativeFlowControl) sameHealth(expected nativeControlHealth) error {
-	h, err := c.health()
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrControlUnavailable):
+		return ErrFlowControlUnavailable
+	case errors.Is(err, ErrControlEvidence):
+		return ErrFlowControlEvidence
+	case errors.Is(err, ErrControlTransport):
+		return ErrFlowControlPending
+	default:
 		return err
 	}
-	if h.Core != expected.Core {
-		return ErrFlowControlEvidence
-	}
-	if c.apiID == "zero.api.v1" && h.Revision != expected.Revision {
-		return ErrFlowControlEvidence
-	}
-	return nil
-}
-func (c *nativeFlowControl) flows(principal string) ([]nativeControlFlow, error) {
-	var flows []nativeControlFlow
-	err := c.query("active_flows", map[string]any{"limit": 64, "filter": map[string]string{"principal_key": principal}}, &flows)
-	if len(flows) > 64 {
-		return nil, ErrFlowControlEvidence
-	}
-	return flows, err
-}
-func (c *nativeFlowControl) query(name string, params any, result any) error {
-	var wrapped map[string]json.RawMessage
-	if err := c.call(map[string]any{"type": "query", "request": map[string]any{name: params}}, &wrapped); err != nil {
-		return err
-	}
-	raw, ok := wrapped[name]
-	if !ok || string(raw) == "null" {
-		return ErrFlowControlEvidence
-	}
-	if err := json.Unmarshal(raw, result); err != nil {
-		return ErrFlowControlEvidence
-	}
-	return nil
-}
-func (c *nativeFlowControl) command(name string, params any) error {
-	return c.call(map[string]any{"type": "command", "method": name, "params": params}, nil)
-}
-func (c *nativeFlowControl) call(request map[string]any, result any) error {
-	c.sequence++
-	request["id"] = c.sequence
-	if err := json.NewEncoder(c.conn).Encode(request); err != nil {
-		return ErrFlowControlPending
-	}
-	if !c.scan.Scan() {
-		return ErrFlowControlPending
-	}
-	var response struct {
-		API     string          `json:"api_id"`
-		Version string          `json:"version"`
-		ID      uint64          `json:"id"`
-		OK      bool            `json:"ok"`
-		Result  json.RawMessage `json:"result"`
-		Error   *struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(c.scan.Bytes(), &response); err != nil {
-		return ErrFlowControlEvidence
-	}
-	if (response.API != "zero.api.v1" && response.API != "zero.api.v2") || response.ID != c.sequence {
-		return ErrFlowControlEvidence
-	}
-	if c.apiID == "" {
-		c.apiID = response.API
-	} else if c.apiID != response.API {
-		return ErrFlowControlEvidence
-	}
-	if response.Version != "" {
-		c.version = response.Version
-	}
-	if !response.OK {
-		if response.Error != nil && (response.Error.Code == "unsupported" || response.Error.Code == "permission_denied" || response.Error.Code == "unknown_method") {
-			return ErrFlowControlUnavailable
-		}
-		return ErrFlowControlPending
-	}
-	if result != nil {
-		if err := json.Unmarshal(response.Result, result); err != nil {
-			return ErrFlowControlEvidence
-		}
-	}
-	return nil
 }

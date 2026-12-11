@@ -92,8 +92,10 @@ type kernelProbe struct {
 	ConfigSHA256    string
 	ServiceStatus   string
 	ControlStatus   string
-	DeviceLoad      bool
-	DeviceLoadKnown bool
+	DeviceLoad       bool
+	DeviceLoadKnown  bool
+	ControlLink      bool
+	ControlLinkKnown bool
 }
 
 type preparedHandlerKernelReconciliation struct {
@@ -876,16 +878,17 @@ func (h *handlers) compileNodeRuntimeConfigWithCredentialTargets(ctx context.Con
 	return h.compileNodeRuntimeConfigForCapabilities(ctx, node, apiKey, suppressMieruFallback, false)
 }
 
-func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, node model.Node, apiKey string, suppressMieruFallback, deviceLoad bool) ([]byte, string, network.ConfigurationDeliveryTargets, error) {
+func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, node model.Node, apiKey string, suppressMieruFallback, deviceLoad bool, controlLink ...bool) ([]byte, string, network.ConfigurationDeliveryTargets, error) {
 	now := time.Now().UTC()
 	snapshot, err := h.services.RuntimeConfigurationSource().Load(ctx, node.ID, now, h.runtimeCredentialProtocols())
 	if err != nil {
 		return nil, "", network.ConfigurationDeliveryTargets{}, fmt.Errorf("load node runtime configuration source: %w", err)
 	}
+	enableControlLink := len(controlLink) > 0 && controlLink[0]
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
-		DeviceLoad: deviceLoad,
+		DeviceLoad: deviceLoad, ControlLink: enableControlLink,
 	})
 }
 
@@ -945,32 +948,60 @@ func (h *handlers) probeNodeKernel(node model.Node) (kernelProbe, error) {
 
 // resolvePublicationKernelProbe skips the full 40-line SSH kernel probe on
 // routine publications when the node is already known installed/healthy, has
-// fresh connector or pull telemetry, and has a cached device-load capability
-// matching the installed Zero binary SHA-256.
+// fresh connector telemetry, and has a cached device-load capability matching
+// the installed Zero binary SHA-256.
 func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model.Node) (kernelProbe, error) {
+	if session := h.controlLinkHub().Get(node.ID); session != nil {
+		probe := kernelProbe{
+			Systemd:          true,
+			Installed:        true,
+			Version:          strings.TrimPrefix(session.kernelVersion, "v"),
+			ServiceStatus:    "active",
+			ControlStatus:    "healthy",
+			ControlLink:      true,
+			ControlLinkKnown: true,
+		}
+		if node.KernelState != nil {
+			probe.OperatingSystem = node.KernelState.PlatformOS
+			probe.Architecture = node.KernelState.Architecture
+			probe.Libc = node.KernelState.Libc
+			if probe.Version == "" {
+				probe.Version = node.KernelState.InstalledVersion
+			}
+			probe.BinarySHA256 = node.KernelState.InstalledSHA256
+			probe.ConfigSHA256 = node.KernelState.AppliedConfigSHA256
+		}
+		if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && (probe.BinarySHA256 == "" || checked.BinarySHA256 == probe.BinarySHA256) {
+			probe.DeviceLoad = checked.Supported
+		}
+		return probe, nil
+	}
 	now := time.Now().UTC()
-	freshTelemetry := (node.ConnectorLastSeenAt != nil && now.Sub(*node.ConnectorLastSeenAt) <= 5*time.Minute) ||
-		(node.ControlPullLastSeenAt != nil && now.Sub(*node.ControlPullLastSeenAt) <= 5*time.Minute)
+	freshTelemetry := node.ConnectorLastSeenAt != nil && now.Sub(*node.ConnectorLastSeenAt) <= 5*time.Minute
 	if freshTelemetry && node.KernelState != nil &&
 		node.KernelState.InstalledVersion != "" &&
 		node.KernelState.InstalledSHA256 != "" &&
 		node.KernelState.ControlStatus == "healthy" &&
 		node.KernelState.ServiceStatus == "active" {
-		if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && checked.BinarySHA256 == node.KernelState.InstalledSHA256 {
-			return kernelProbe{
-				OperatingSystem: node.KernelState.PlatformOS,
-				Architecture:    node.KernelState.Architecture,
-				Libc:            node.KernelState.Libc,
-				Systemd:         true,
-				Installed:       true,
-				Version:         node.KernelState.InstalledVersion,
-				BinarySHA256:    node.KernelState.InstalledSHA256,
-				ConfigSHA256:    node.KernelState.AppliedConfigSHA256,
-				ServiceStatus:   node.KernelState.ServiceStatus,
-				ControlStatus:   node.KernelState.ControlStatus,
-				DeviceLoad:      checked.Supported,
-				DeviceLoadKnown: false,
-			}, nil
+		if controlLinkSupported, controlLinkKnown := h.controlLinkHub().Capability(node.ID, node.KernelState.InstalledSHA256); controlLinkKnown {
+			if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && checked.BinarySHA256 == node.KernelState.InstalledSHA256 {
+				return kernelProbe{
+					OperatingSystem:  node.KernelState.PlatformOS,
+					Architecture:     node.KernelState.Architecture,
+					Libc:             node.KernelState.Libc,
+					Systemd:          true,
+					Installed:        true,
+					Version:          node.KernelState.InstalledVersion,
+					BinarySHA256:     node.KernelState.InstalledSHA256,
+					ConfigSHA256:     node.KernelState.AppliedConfigSHA256,
+					ServiceStatus:    node.KernelState.ServiceStatus,
+					ControlStatus:    node.KernelState.ControlStatus,
+					DeviceLoad:       checked.Supported,
+					DeviceLoadKnown:  false,
+					ControlLink:      controlLinkSupported,
+					ControlLinkKnown: false,
+				}, nil
+			}
 		}
 	}
 	return h.probeNodeKernelContext(ctx, node)
@@ -1013,7 +1044,7 @@ if [ "$service_status" = "active" ]; then
     ''|*[!0-9]*) ;;
     *) if [ "$zero_path" -ef "/proc/$load_pid/exe" ]; then load_binary="/proc/$load_pid/exe"; fi ;;
   esac
-fi` + zeroadapter.DeviceLoadProbe
+fi` + zeroadapter.DeviceLoadProbe + zeroadapter.ControlLinkProbe
 	output, _, err := h.execSSHCommandWithPrivilegeContext(ctx, node, command, true)
 	if err != nil {
 		return kernelProbe{}, fmt.Errorf("probe Zero over SSH: %w: %s", err, truncateKernelError(output))
@@ -1068,7 +1099,9 @@ func parseKernelProbe(output string) (kernelProbe, error) {
 		Installed: values["ZBOARD_INSTALLED"] == "1", Version: strings.TrimPrefix(values["ZBOARD_VERSION"], "v"),
 		BinarySHA256: strings.ToLower(values["ZBOARD_BINARY_SHA"]), ConfigSHA256: strings.ToLower(values["ZBOARD_CONFIG_SHA"]),
 		ServiceStatus: values["ZBOARD_SERVICE"], ControlStatus: values["ZBOARD_CONTROL"], DeviceLoad: values["ZBOARD_DEVICE_LOAD"] == "1",
-		DeviceLoadKnown: values["ZBOARD_DEVICE_LOAD"] == "1" || values["ZBOARD_DEVICE_LOAD"] == "0",
+		DeviceLoadKnown:  values["ZBOARD_DEVICE_LOAD"] == "1" || values["ZBOARD_DEVICE_LOAD"] == "0",
+		ControlLink:      values["ZBOARD_CONTROL_LINK"] == "1",
+		ControlLinkKnown: values["ZBOARD_CONTROL_LINK"] == "1" || values["ZBOARD_CONTROL_LINK"] == "0",
 	}
 	if probe.Installed && (!sha256Pattern.MatchString(probe.BinarySHA256) || probe.Version == "") {
 		return kernelProbe{}, errors.New("installed Zero did not return a valid version or binary SHA-256")

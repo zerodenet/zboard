@@ -66,7 +66,50 @@ let controller = new AbortController(),
   loaded = false,
   verifying = false,
   timer: ReturnType<typeof setInterval> | undefined,
-  slotResizeTimer: ReturnType<typeof setTimeout> | undefined;
+  slotResizeTimer: ReturnType<typeof setTimeout> | undefined,
+  themeObserver: MutationObserver | undefined;
+
+const HOST_THEME_VARS = [
+  "--background",
+  "--card",
+  "--foreground",
+  "--muted-foreground",
+  "--border",
+  "--input",
+  "--primary",
+  "--primary-foreground",
+  "--destructive",
+  "--success",
+  "--radius-control",
+] as const;
+
+function hostThemePayload() {
+  const root = document.documentElement;
+  const mode = root.classList.contains("dark") ? "dark" : "light";
+  const tokens: Record<string, string> = {};
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(root);
+    for (const key of HOST_THEME_VARS) {
+      const value = style.getPropertyValue(key).trim();
+      if (value) tokens[key] = value;
+    }
+  }
+  return { mode, tokens };
+}
+
+function pushHostTheme() {
+  const s = session.value;
+  if (!s || !loaded || !frame.value?.contentWindow) return;
+  frame.value.contentWindow.postMessage(
+    {
+      source: "zboard-plugin-host",
+      bridge_token: s.bridge_token,
+      type: "theme.changed",
+      theme: hostThemePayload(),
+    },
+    "*",
+  );
+}
 const pending = reactive(new Set<string>());
 const failedReads = reactive(new Set<string>());
 const readError = computed(() => failedReads.size ? "数据暂时无法读取，请重新加载。" : "");
@@ -271,7 +314,11 @@ async function receive(event: MessageEvent) {
       }
       window.location.assign(target.href);
     }
-    respond({ ok: true, result });
+    const payloadResult =
+      message.type === "context.load"
+        ? { ...result, theme: hostThemePayload() }
+        : result;
+    respond({ ok: true, result: payloadResult });
   } catch (cause: any) {
     if (cause?.response?.status === 401) clearAccountConfirmation();
     const read = ['context.load','identity.providers.list','identity.bindings.list','capabilities.list'].includes(message.type) || message.type === 'capabilities.invoke' && ['metering.usage.query','subscriptions.owned.list','subscriptions.owned.get','messages.owned.list','messages.owned.get'].includes(message.operation);
@@ -339,12 +386,18 @@ watch(
 onMounted(() => {
   window.addEventListener("message", receive);
   window.addEventListener("focus", verify);
+  if (typeof MutationObserver !== "undefined") {
+    themeObserver = new MutationObserver(() => pushHostTheme());
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  }
   timer = setInterval(verify, 15_000);
   void load();
 });
 onBeforeUnmount(() => {
   clear(false);
   if (timer) clearInterval(timer);
+  themeObserver?.disconnect();
+  themeObserver = undefined;
   window.removeEventListener("message", receive);
   window.removeEventListener("focus", verify);
 });

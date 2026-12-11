@@ -49,28 +49,34 @@ function handleKeydown(event: KeyboardEvent) {
 .ui-segmented-control {
   display: inline-flex;
   align-items: center;
+  min-height: 32px;
   gap: 2px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--surface-neutral);
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--segment-track);
 }
 .ui-segmented-item {
-  min-height: 32px;
-  min-width: 64px;
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  min-width: 56px;
+  padding: 3px 11px;
   border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--text-secondary);
+  border-radius: 5px;
+  color: var(--muted-foreground);
   background: transparent;
   font: inherit;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color .16s ease-out, border-color .16s ease-out, color .16s ease-out, box-shadow .16s ease-out;
+  transition: background-color .15s ease-out, border-color .15s ease-out, color .15s ease-out, box-shadow .15s ease-out;
 }
-.ui-segmented-item:hover:not([data-state='checked']):not(:disabled) { color: var(--text-strong); background: var(--surface-hover); }
-.ui-segmented-item[data-state='checked'] { border-color: var(--line-soft); color: var(--text-strong); background: var(--surface); box-shadow: 0 1px 2px var(--line-strong); font-weight: 600; }
+.ui-segmented-item:hover:not([data-state='checked']):not(:disabled) { color: var(--text-strong); background: color-mix(in srgb, var(--segment-active-bg) 50%, transparent); }
+.ui-segmented-item[data-state='checked'] { border-color: var(--segment-active-border); color: var(--text-strong); background: var(--segment-active-bg); box-shadow: var(--segment-active-shadow); font-weight: 600; }
 .ui-segmented-item:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; z-index: 1; }
 .ui-segmented-item:disabled { cursor: not-allowed; opacity: .5; }
 @media (prefers-reduced-motion: reduce) { .ui-segmented-item { transition: none; } }

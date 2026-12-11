@@ -33,7 +33,7 @@
             <th class="selection-column"><UiCheckbox :model-value="allPageNodesSelected" :indeterminate="pageNodeSelectionIndeterminate" :disabled="selectionAllMatching || filters.lifecycle === 'archived'" aria-label="选择当前页全部节点" @update:model-value="toggleCurrentNodePage" /></th>
             <SortableHeader field="name" label="节点" :sort-field="sortField" :direction="sortDirection" pinned="start" @sort="setSort" />
             <SortableHeader field="region" label="区域" :sort-field="sortField" :direction="sortDirection" :priority="3" @sort="setSort" />
-            <th data-column-priority="2">状态</th><th>连接</th><th data-column-priority="3">SSH</th><th data-column-priority="2">版本</th><th class="numeric-column" data-column-priority="3" title="启用的直连协议与前置入口总数">服务数</th>
+            <th data-column-priority="2">状态</th><th>连接</th><th data-column-priority="3">SSH</th><th data-column-priority="2">版本</th><th class="numeric-column" data-column-priority="3" title="启用的协议服务总数">服务数</th>
             <th class="numeric-column" data-column-priority="2" title="Zero 上报的上下行流量合计">消耗流量</th>
             <SortableHeader field="last_seen_at" label="最近心跳" :sort-field="sortField" :direction="sortDirection" :priority="3" @sort="setSort" />
             <th class="table-action-column"><span class="sr-only">操作</span></th>
@@ -46,7 +46,7 @@
               <td data-column-priority="2"><StatusBadge :tone="lifecycleTone(node)" :icon="node.lifecycle_status === 'maintenance' ? 'settings' : undefined">{{ !node.is_enabled && !['archived', 'deleting', 'maintenance'].includes(node.lifecycle_status) ? '已禁用' : lifecycleLabel(node.lifecycle_status) }}</StatusBadge></td>
               <td><StatusBadge :tone="node.connector_online ? 'success' : node.connector_last_seen_at ? 'warning' : 'neutral'" :icon="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'">{{ node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接' }}</StatusBadge></td>
               <td data-column-priority="3">
-                <StatusBadge v-if="node.control_pull_online" tone="success" icon="wifi">免 SSH 拉取</StatusBadge>
+                <StatusBadge v-if="node.control_link_online" tone="success" icon="wifi">反向控制在线</StatusBadge>
                 <StatusBadge v-else :tone="node.ssh_verified_at ? 'success' : node.ssh_configured ? 'warning' : 'neutral'" icon="key">{{ node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置' }}</StatusBadge>
               </td>
               <td data-column-priority="2"><div class="kernel-list-cell"><StatusBadge v-if="node.kernel_state?.status !== 'healthy'" :tone="kernelListTone(node.kernel_state?.status)">{{ kernelListLabel(node.kernel_state?.status) }}</StatusBadge><span v-if="node.kernel_state?.installed_version" class="mono kernel-list-version" :title="node.kernel_state.installed_version">{{ compactZeroVersion(node.kernel_state.installed_version) }}</span></div></td>
@@ -70,11 +70,10 @@
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
             <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
-            <UiButton v-if="selectedNode.control_pull_supported || selectedNode.control_pull_online" variant="secondary" size="sm" type="button" :loading="pullBootstrapLoading" @click="openPullBootstrap(selectedNode)"><UiIcon name="wifi" />内核控制面凭证</UiButton>
             <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
             <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_pull_online" @click="diagnosticsOpen = true"><UiIcon name="search" />运行诊断</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online" @click="diagnosticsOpen = true"><UiIcon name="search" />运行诊断</UiButton>
             <UiButton v-if="selectedNode.ssh_host_key_fingerprint" variant="danger" size="sm" type="button" @click="resetSSHHostKey(selectedNode)">重新信任主机</UiButton>
             <UiButton v-if="selectedNode.traffic_usage && selectedNode.lifecycle_status !== 'deleting'" variant="ghost" size="sm" type="button" :disabled="resettingTraffic" @click="resetTraffic(selectedNode)"><UiIcon name="refresh" />重置流量</UiButton>
             <UiButton variant="danger" size="sm" type="button" @click="removeNode(selectedNode)"><UiIcon name="trash" />删除节点</UiButton>
@@ -91,6 +90,14 @@
         <UiTabs v-model="detailSection" :items="nodeDetailTabs" label="节点详情分区" />
 
         <section v-if="detailSection === 'overview'" class="node-health-strip" aria-label="节点状态概览">
+          <PageAlert v-if="selectedNode.ssh_verified_at && kernelState && kernelState.status !== 'healthy' && kernelState.status !== 'reconciling'" class="node-next-step" tone="info" title="下一步：安装或启动 Zero 内核">
+            SSH 已验证，前往「内核」分区即可安装并校准 Zero 运行时。
+            <template #actions><UiButton variant="secondary" size="sm" type="button" @click="detailSection = 'kernel'">前往安装内核</UiButton></template>
+          </PageAlert>
+          <PageAlert v-else-if="kernelState?.status === 'healthy' && !selectedNode.enabled_protocol_count" class="node-next-step" tone="success" title="Zero 内核已就绪">
+            当前节点还没有启用的协议服务，可直接为此节点创建第一条协议。
+            <template #actions><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />创建协议服务</RouterLink></UiButton></template>
+          </PageAlert>
           <StatusOverviewItem icon="activity" label="节点连接" :description="selectedNode.connector_last_seen_at ? '最近事件' : '尚未连接'" :tone="selectedNode.connector_online ? 'success' : selectedNode.connector_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接'">
             <template #description><template v-if="selectedNode.connector_last_seen_at">最近事件 <TimeBadge :value="selectedNode.connector_last_seen_at" mode="relative" /></template><template v-else>尚未收到节点上报</template></template>
           </StatusOverviewItem>
@@ -114,8 +121,8 @@
           </article>
           </SystemLoadPanel>
           <details class="node-technical-details node-connection-details"><summary>连接与验证</summary>
-          <StatusOverviewItem v-if="selectedNode.control_pull_supported || selectedNode.control_pull_last_seen_at" icon="wifi" label="免 SSH 拉取" :description="selectedNode.control_pull_last_seen_at ? '主动拉取已启用，常规发布免 SSH' : '内核支持原生拉取，等待接入'" :tone="selectedNode.control_pull_online ? 'success' : selectedNode.control_pull_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.control_pull_online ? '在线' : selectedNode.control_pull_last_seen_at ? '离线' : '待接入'" />
-          <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_pull_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_pull_online ? '可选' : '待验证'" />
+          <StatusOverviewItem v-if="selectedNode.control_link_online" icon="wifi" label="反向控制通道" description="Zero 已主动建立长连接，日常发布与诊断免 SSH" tone="success" status="在线" />
+          <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_link_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_link_online ? '备用' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
           <StatusOverviewItem icon="nodes" label="资产状态" :tone="selectedNode.is_enabled ? 'success' : 'neutral'" :status="selectedNode.is_enabled ? '启用' : '停用'" />
             <UiButton variant="ghost" size="sm" @click="detailSection = 'credentials'">管理连接凭证</UiButton>
@@ -207,7 +214,7 @@
 
         <NodeProxyPools v-else-if="detailSection === 'pools'" :key="selectedNode.id" :node-id="selectedNode.id" />
         <section v-else-if="detailSection === 'protocols'" class="panel node-protocols">
-          <header class="panel-header"><div><h2>协议服务</h2></div><span class="count-label">{{ formatNumber(nodeProtocolTotal) }}</span></header>
+          <header class="panel-header"><div><h2>协议服务</h2></div><div class="node-protocols-header-actions"><span class="count-label">{{ formatNumber(nodeProtocolTotal) }}</span><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />在此节点创建协议</RouterLink></UiButton></div></header>
           <RemoteReadStatus label="协议服务" :phase="protocolsResource.phase.value" :error="protocolsResource.error.value" :last-success-at="protocolsResource.lastSuccessAt.value" @retry="loadNodeProtocols(selectedNodeID)" />
           <DataTable v-if="nodeEndpoints.length" caption="当前节点协议服务与计费倍率" :row-count="nodeProtocolTotal" :min-width="820">
             <thead>
@@ -221,7 +228,7 @@
             <tbody>
               <tr v-for="endpoint in nodeEndpoints" :key="endpoint.id">
                 <td class="table-primary-column">
-                  <div class="cell-title"><strong>{{ endpoint.name }}</strong><span>{{ endpoint.protocol }} · #{{ endpoint.id }}</span></div>
+                  <div class="cell-title"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), endpoint: String(endpoint.id) })"><strong>{{ endpoint.name }}</strong></RouterLink><span>{{ endpoint.protocol }} · #{{ endpoint.id }}</span></div>
                 </td>
                 <td><NodeProtocolState :is-active="endpoint.is_active" :publication="endpoint.publication" :latest-deployment="endpoint.latest_deployment" /></td>
                 <td data-column-priority="2"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /></td>
@@ -230,7 +237,7 @@
             </tbody>
           </DataTable>
           <div v-else-if="nodeProtocolsLoading" class="panel-body muted">正在加载协议服务…</div>
-          <EmptyState v-else-if="protocolsResource.loaded.value && !protocolsResource.error.value" icon="activity" title="这台 VPS 还没有协议服务" description="请先在协议服务页面创建并绑定端点。" />
+          <EmptyState v-else-if="protocolsResource.loaded.value && !protocolsResource.error.value" icon="activity" title="这台 VPS 还没有协议服务" description="可直接为此节点创建第一条协议服务。"><template #actions><UiButton as-child size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />在此节点创建协议</RouterLink></UiButton></template></EmptyState>
           <TablePager v-if="nodeProtocolTotal" :total="nodeProtocolTotal" :offset="nodeProtocolOffset" :limit="nodeProtocolLimit" :loading="nodeProtocolsLoading" @change="changeNodeProtocolPage" />
         </section>
 
@@ -318,24 +325,7 @@
       <template #footer><UiButton type="button" @click="closeSecretModal">完成</UiButton></template>
     </ModalDialog>
 
-    <ModalDialog :open="pullBootstrapOpen" title="内核控制面接入参数（zero.control.v1）" description="供支持双向控制面的 Zero 或自研内核直接通过出站 HTTPS 拉取配置并回报交付回执，无需额外 Agent 或开放 SSH 端口。" size="lg" @close="pullBootstrapOpen = false">
-      <div v-if="pullBootstrap" class="stack">
-        <PageAlert v-if="!pullBootstrap.control_pull_supported && pullBootstrap.compatibility_note" tone="warning" title="当前内核暂不支持原生出站拉取">
-          {{ pullBootstrap.compatibility_note }}
-        </PageAlert>
-        <PageAlert :tone="pullBootstrap.pull_online ? 'success' : 'info'" :title="pullBootstrap.pull_online ? '内核控制面已在线' : '等待内核接入'">
-          节点标识 <code>{{ pullBootstrap.source_id }}</code> · 协议版本 <code>{{ pullBootstrap.schema_id }}</code> · 凭证前缀 <code>{{ pullBootstrap.connector_key_prefix }}…</code>
-        </PageAlert>
-        <div class="secret-card">
-          <strong>标准控制面接入配置（JSON）</strong>
-          <UiTextarea :value="pullBootstrap.control_config_json" rows="10" readonly />
-          <UiButton variant="secondary" size="sm" type="button" @click="copyPullText(pullBootstrap.control_config_json, 'cfg')"><UiIcon name="copy" />{{ pullCopied === 'cfg' ? '已复制配置' : '复制接入配置' }}</UiButton>
-        </div>
-      </div>
-      <template #footer><UiButton type="button" @click="pullBootstrapOpen = false">完成</UiButton></template>
-    </ModalDialog>
-
-    <NodeRuntimeDiagnosticsModal :open="diagnosticsOpen" :node-id="selectedNode?.id || 0" :node-name="selectedNode?.name" :ssh-ready="Boolean(selectedNode?.ssh_verified_at)" :control-ready="Boolean(selectedNode?.connector_online || selectedNode?.control_pull_online)" @close="diagnosticsOpen = false" />
+    <NodeRuntimeDiagnosticsModal :open="diagnosticsOpen" :node-id="selectedNode?.id || 0" :node-name="selectedNode?.name" :ssh-ready="Boolean(selectedNode?.ssh_verified_at)" :control-ready="Boolean(selectedNode?.connector_online || selectedNode?.control_link_online)" @close="diagnosticsOpen = false" />
     <NodeRetirementDialog :open="retirementOpen" :node-id="retirementTarget?.id || 0" :node-name="retirementTarget?.name || ''" @close="closeRetirement" @completed="retirementCompleted" />
     <SshTerminalDialog :open="terminalOpen" :node="terminalNode" @close="terminalOpen = false" />
   </section>
@@ -355,7 +345,7 @@ import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, fetchNodePullBootstrap, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type NodePullBootstrap, type ZeroReleaseOption } from '../api/client'
+import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
 import { enableNodeBBR, fetchNodeSystemActions, type NodeBBRState } from '../api/nodeSystemActions'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EndpointAddress from '../components/EndpointAddress.vue'
@@ -441,10 +431,6 @@ const loadResource = useRemoteResource<NodeLoadSnapshot | null>({ initial: () =>
 const { data: nodeLoad, loading: nodeLoadLoading, error: nodeLoadError } = loadResource
 const observationQueueOpen = ref(false)
 const diagnosticsOpen = ref(false)
-const pullBootstrapOpen = ref(false)
-const pullBootstrapLoading = ref(false)
-const pullBootstrap = ref<NodePullBootstrap | null>(null)
-const pullCopied = ref<'' | 'cfg'>('')
 const detailSection = ref<'overview' | 'kernel' | 'pools' | 'protocols' | 'credentials'>('overview')
 const nodeDetailTabs = [
   { value: 'overview', label: '概览' },
@@ -1051,23 +1037,6 @@ async function revokeConnector(node: any) { if (!await confirmAction({ title: '�
 async function rotateReport(node: any) { if (node.traffic_secret_prefix && !await confirmAction({ title: '轮换流量凭证', message: '轮换后旧流量上报凭证会立即失效。', confirmText: '确认轮换', tone: 'danger' })) return; detailError.value = ''; try { const result = await rotateNodeReportCredential(node.id); Object.assign(secretModal, { title: '流量上报凭证', value: result.secret, copied: false, nodeID: node.id }); await refreshSelectedNode(node.id, { traffic_secret_prefix: result.secret_prefix, traffic_secret_revoked_at: undefined }) } catch (e: any) { detailError.value = e?.response?.data?.message || '流量上报凭证操作失败。' } }
 async function revokeReport(node: any) { if (!await confirmAction({ title: '吊销流量凭证', message: '吊销后节点将无法继续提交可信流量记录。', confirmText: '确认吊销', tone: 'danger' })) return; detailError.value = ''; detailMessage.value = ''; try { await revokeNodeReportCredential(node.id); detailMessage.value = '流量上报凭证已吊销。'; await refreshSelectedNode(node.id, { traffic_secret_revoked_at: new Date().toISOString() }) } catch (e: any) { detailError.value = e?.response?.data?.message || '吊销失败。' } }
 async function copySecret() { try { await navigator.clipboard.writeText(secretModal.value); secretModal.copied = true } catch { secretModal.copied = false } }
-async function openPullBootstrap(node: any) {
-  detailError.value = ''
-  pullBootstrapLoading.value = true
-  pullCopied.value = ''
-  try {
-    pullBootstrap.value = await fetchNodePullBootstrap(node.id)
-    pullBootstrapOpen.value = true
-    await refreshSelectedNode(node.id, { node_credential_prefix: pullBootstrap.value.connector_key_prefix, node_credential_revoked_at: undefined })
-  } catch (e: any) {
-    detailError.value = e?.response?.data?.message || '获取免 SSH 接入配置失败。'
-  } finally {
-    pullBootstrapLoading.value = false
-  }
-}
-async function copyPullText(text: string, kind: 'cfg') {
-  try { await navigator.clipboard.writeText(text); pullCopied.value = kind } catch { pullCopied.value = '' }
-}
 
 watch([() => selectedNode.value?.id, detailSection, nodeProtocolOffset, nodeProtocolLimit], ([id, section], [previousID]) => {
   if (id !== previousID) {
@@ -1175,6 +1144,8 @@ onBeforeUnmount(stopKernelPolling)
 .node-load-grid span,.node-load-grid small { color: var(--muted); font-size: 12px; }
 .node-load-grid strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .node-protocols { overflow: hidden; }
+.node-protocols-header-actions { display: flex; align-items: center; gap: 10px; }
+.node-next-step { grid-column: 1 / -1; }
 .node-protocols :deep(.data-table-shell) { border: 0; border-radius: 0; }
 .node-protocols :deep(.ui-number-field) { min-width: 110px; max-width: 160px; }
 .count-label { color: var(--muted); font-size: 12px; }

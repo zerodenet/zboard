@@ -2,7 +2,7 @@
   <UiSection variant="outlined" :title="title" :description="`本期计费流量前 10 名 · ${comparisonLabel}`">
     <template #meta>
       <UiSelect class="ranking-period" :model-value="range" :aria-label="`${title}周期`" :options="periodOptions" @update:model-value="emit('update:range', $event as DashboardRange)" />
-      <UiButton size="sm" variant="ghost" :loading="loading" :aria-label="`刷新${title}`" @click="emit('refresh')"><UiIcon name="refresh" /></UiButton>
+      <UiButton size="sm" variant="secondary" icon :loading="loading" :aria-label="`刷新${title}`" @click="emit('refresh')"><UiIcon name="refresh" /></UiButton>
     </template>
     <div class="ranking-body">
       <div v-if="loading && !items.length" class="ranking-empty" role="status">正在加载流量排行…</div>
@@ -36,10 +36,10 @@ const readPhase = computed<ReadPhase>(() => props.loading ? (props.asOf ? 'refre
 const maximum = computed(() => Math.max(0, ...props.items.map(item => item.traffic_bytes)))
 </script>
 <style scoped>
-.ranking-body { padding: 20px; min-width: 0; }
-.ranking-updated { display: flex; justify-content: flex-end; height: 32px; margin: 20px 0 0; font-size: 11px; color: var(--muted-foreground); }
-:deep(.ui-section-actions) { flex-wrap: nowrap; flex-shrink: 0; }
-:deep(.ranking-period) { width: 116px; flex: 0 0 116px; }
+.ranking-body { padding: 4px 0 0; min-width: 0; }
+.ranking-updated { display: flex; justify-content: flex-end; min-height: 24px; margin: 16px 0 0; font-size: 11px; color: var(--muted-foreground); }
+:deep(.ui-section-actions) { flex-wrap: nowrap; flex-shrink: 0; align-items: center; }
+:deep(.ranking-period) { width: 108px; flex: 0 0 108px; min-height: 32px; height: 32px; font-size: 12px; }
 .ranking-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 20px; }
 .ranking-list > li { min-width: 0; }
 .ranking-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }

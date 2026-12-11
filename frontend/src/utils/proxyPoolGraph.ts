@@ -49,9 +49,10 @@ export function validateProxyPoolGraph(value: any): asserts value is ProxyPoolGr
 
 export function hydratePathNode(outbound: JSONObject): PathNodeForm {
   const p = outbound.protocol, form = emptyPathNode()
-  Object.assign(form, { protocol: p.type, server: p.server ?? '', port: p.port ?? 443, username: p.username ?? '', password: p.password ?? '', id: p.id ?? '', cipher: p.cipher ?? form.cipher, flow: p.flow ?? '' })
+  Object.assign(form, { protocol: p.type, server: p.server ?? '', port: p.port ?? 443, username: p.username ?? '', password: p.password ?? '', id: p.id ?? p.uuid ?? '', cipher: p.cipher ?? form.cipher, flow: p.flow ?? '', congestionControl: p.congestion_control ?? 'bbr', udpRelayMode: p.udp_relay_mode ?? 'native' })
   const security = p.reality || p.tls || p
-  Object.assign(form, { security: p.reality ? 'reality' : p.tls ? 'tls' : 'none', serverName: security.server_name ?? p.sni ?? '', insecure: security.insecure ?? false, fingerprint: security.client_fingerprint ?? '', publicKey: security.public_key ?? '', shortID: security.short_id ?? '', transport: p.ws ? 'ws' : p.grpc ? 'grpc' : 'tcp', path: p.ws?.path ?? '/', host: p.ws?.headers?.Host ?? '', serviceName: p.grpc?.service_names?.join(',') ?? '' })
+  const transport = p.ws ? 'ws' : p.grpc ? 'grpc' : p.h2 ? 'h2' : p.http_upgrade ? 'http_upgrade' : p.split_http ? 'split_http' : 'tcp'
+  Object.assign(form, { security: p.reality ? 'reality' : p.tls ? 'tls' : 'none', serverName: security.server_name ?? p.sni ?? '', insecure: security.insecure ?? false, fingerprint: security.client_fingerprint ?? '', publicKey: security.public_key ?? '', shortID: security.short_id ?? '', transport, path: p.ws?.path ?? p.h2?.path ?? p.http_upgrade?.path ?? p.split_http?.path ?? '/', host: p.ws?.headers?.Host ?? p.h2?.host ?? p.http_upgrade?.host ?? p.split_http?.host ?? '', serviceName: p.grpc?.service_names?.join(',') ?? '', splitMode: p.split_http?.mode ?? 'auto' })
   return form
 }
 // Apply only fields changed in the form. Unknown options, optional-field absence,

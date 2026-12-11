@@ -21,9 +21,11 @@
         @keydown.esc="clearUnselected"
         @blur="handleBlur"
       />
-      <span v-if="loading" class="ui-button-spinner" aria-label="搜索中" />
-      <button v-if="clearable && (query || selectedValue)" type="button" class="ui-autocomplete-clear" aria-label="清除选择" :disabled="disabled" @click="clear">×</button>
-      <ComboboxTrigger v-if="dropdown" class="ui-autocomplete-trigger" aria-label="展开建议" :disabled="disabled"><UiIcon name="chevron" /></ComboboxTrigger>
+      <div class="ui-autocomplete-actions">
+        <span v-if="loading" class="ui-button-spinner" aria-label="搜索中" />
+        <button v-if="clearable && (query || selectedValue)" type="button" class="ui-autocomplete-clear" aria-label="清除选择" :disabled="disabled" @click="clear"><UiIcon name="close" /></button>
+        <ComboboxTrigger v-if="dropdown" class="ui-autocomplete-trigger" aria-label="展开建议" :disabled="disabled"><UiIcon name="chevron-down" /></ComboboxTrigger>
+      </div>
     </ComboboxAnchor>
     <ComboboxPortal>
       <ComboboxContent class="ui-autocomplete-content" position="popper" :side-offset="5" :collision-padding="16">

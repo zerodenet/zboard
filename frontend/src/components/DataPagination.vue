@@ -1,5 +1,5 @@
 <template>
-  <nav class="table-pager data-pagination" :class="{ 'cursor-pager': mode === 'cursor' }" :data-variant="variant" :aria-label="ariaLabel">
+  <nav v-if="mode === 'cursor' || safeTotal > 0 || loading" class="table-pager data-pagination" :class="{ 'cursor-pager': mode === 'cursor' }" :data-variant="variant" :aria-label="ariaLabel">
     <span class="table-pager-summary" :class="{ 'cursor-pager-summary': mode === 'cursor' }">
       <slot name="summary" :first="firstItem" :last="lastItem" :total="total" :page="page" :page-count="pageCount">
         <template v-if="mode === 'cursor'">{{ count }} / {{ total ?? '—' }}</template>

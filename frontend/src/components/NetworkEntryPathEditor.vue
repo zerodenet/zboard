@@ -7,18 +7,24 @@
         <FormField label="代理协议"><UiSelect v-model="form.protocol" aria-label="代理协议" :options="pathProtocolOptions" @change="changeProtocol" /></FormField>
         <FormField label="代理节点地址" required><UiInput v-model.trim="form.server" aria-label="代理节点地址" placeholder="proxy.example.com" /></FormField>
         <FormField label="代理节点端口" required><UiInput v-model.number="form.port" aria-label="代理节点端口" type="number" min="1" max="65535" /></FormField>
-        <FormField v-if="['socks5', 'mieru'].includes(form.protocol)" label="用户名"><UiInput v-model="form.username" aria-label="代理用户名" autocomplete="off" /></FormField>
-        <FormField v-if="['vless', 'vmess'].includes(form.protocol)" label="UUID" required><UiInput v-model.trim="form.id" aria-label="代理 UUID" autocomplete="off" /></FormField>
-        <FormField v-else label="密码" :required="form.protocol !== 'socks5'"><UiInput v-model="form.password" aria-label="代理密码" type="password" autocomplete="new-password" /></FormField>
+        <FormField v-if="['socks5', 'http', 'mieru'].includes(form.protocol)" label="用户名"><UiInput v-model="form.username" aria-label="代理用户名" autocomplete="off" /></FormField>
+        <FormField v-if="['vless', 'vmess', 'tuic'].includes(form.protocol)" label="UUID" required><UiInput v-model.trim="form.id" aria-label="代理 UUID" autocomplete="off" /></FormField>
+        <FormField v-if="!['vless', 'vmess'].includes(form.protocol)" label="密码" :required="!['socks5', 'http'].includes(form.protocol)"><UiInput v-model="form.password" aria-label="代理密码" type="password" autocomplete="new-password" /></FormField>
         <FormField v-if="['shadowsocks', 'vmess'].includes(form.protocol)" label="加密方式" required hint="按代理节点配置填写，由 Zero 校验支持情况。"><UiInput v-model.trim="form.cipher" aria-label="代理加密方式" /></FormField>
+        <FormField v-if="form.protocol === 'http'" label="连接安全"><UiSelect v-model="form.security" aria-label="代理连接安全" :options="[{ label: '无（HTTP）', value: 'none' }, { label: 'TLS（HTTPS）', value: 'tls' }]" /></FormField>
+        <template v-if="form.protocol === 'tuic'">
+          <FormField label="拥塞控制"><UiSelect v-model="form.congestionControl" aria-label="TUIC 拥塞控制" :options="[{ label: 'BBR', value: 'bbr' }, { label: 'Cubic', value: 'cubic' }, { label: 'NewReno', value: 'new_reno' }]" /></FormField>
+          <FormField label="UDP 中继模式"><UiSelect v-model="form.udpRelayMode" aria-label="TUIC UDP 模式" :options="[{ label: 'native', value: 'native' }, { label: 'quic', value: 'quic' }]" /></FormField>
+        </template>
         <template v-if="['vless', 'vmess'].includes(form.protocol)">
           <FormField label="连接安全"><UiSelect v-model="form.security" aria-label="代理连接安全" :options="securityOptions" /></FormField>
-          <FormField label="传输方式"><UiSelect v-model="form.transport" aria-label="代理传输方式" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'WebSocket', value: 'ws' }, { label: 'gRPC', value: 'grpc' }]" /></FormField>
+          <FormField label="传输方式"><UiSelect v-model="form.transport" aria-label="代理传输方式" :options="transportSelectOptions" /></FormField>
           <FormField v-if="form.protocol === 'vless'" label="Flow"><UiSelect v-model="form.flow" aria-label="代理 Flow" :options="[{ label: '无', value: '' }, { label: 'xtls-rprx-vision', value: 'xtls-rprx-vision' }]" /></FormField>
-          <template v-if="form.transport === 'ws'">
-            <FormField label="WebSocket 路径"><UiInput v-model="form.path" aria-label="WebSocket 路径" placeholder="/" /></FormField>
-            <FormField label="WebSocket Host"><UiInput v-model.trim="form.host" aria-label="WebSocket Host" /></FormField>
+          <template v-if="['ws', 'h2', 'http_upgrade', 'split_http'].includes(form.transport)">
+            <FormField label="传输路径"><UiInput v-model="form.path" aria-label="传输路径" placeholder="/" /></FormField>
+            <FormField label="传输 Host"><UiInput v-model.trim="form.host" aria-label="传输 Host" /></FormField>
           </template>
+          <FormField v-if="form.protocol === 'vless' && form.transport === 'split_http'" label="XHTTP 模式"><UiSelect v-model="form.splitMode" aria-label="XHTTP 模式" :options="[{ label: 'auto', value: 'auto' }, { label: 'packet-up', value: 'packet-up' }, { label: 'stream-up', value: 'stream-up' }, { label: 'stream-one', value: 'stream-one' }]" /></FormField>
           <FormField v-if="form.transport === 'grpc'" label="gRPC 服务名" required hint="多个服务名用逗号分隔。"><UiInput v-model="form.serviceName" aria-label="gRPC 服务名" /></FormField>
         </template>
         <template v-if="tlsVisible">
@@ -58,7 +64,10 @@ const raw = ref(JSON.stringify(source, null, 2))
 const emit = defineEmits<{ summary: [value: string] }>()
 watch(() => `${form.protocol} · ${form.server || '未填写地址'}`, value => emit('summary', value), { immediate: true })
 const securityOptions = computed(() => [{ label: '无', value: 'none' }, { label: 'TLS', value: 'tls' }, ...(form.protocol === 'vless' ? [{ label: 'Reality', value: 'reality' }] : [])])
-const tlsVisible = computed(() => ['trojan', 'hysteria2'].includes(form.protocol) || (['vless', 'vmess'].includes(form.protocol) && form.security !== 'none'))
+const transportSelectOptions = computed(() => form.protocol === 'vless'
+  ? [{ label: 'TCP', value: 'tcp' }, { label: 'WebSocket', value: 'ws' }, { label: 'gRPC', value: 'grpc' }, { label: 'HTTP/2 (h2)', value: 'h2' }, { label: 'HTTPUpgrade', value: 'http_upgrade' }, { label: 'XHTTP (SplitHTTP)', value: 'split_http' }]
+  : [{ label: 'TCP', value: 'tcp' }, { label: 'WebSocket', value: 'ws' }, { label: 'gRPC', value: 'grpc' }])
+const tlsVisible = computed(() => ['trojan', 'hysteria2', 'anytls', 'tuic'].includes(form.protocol) || (['vless', 'vmess', 'http'].includes(form.protocol) && form.security !== 'none'))
 function changeProtocol() {
   form.cipher = form.protocol === 'shadowsocks' ? 'chacha20-ietf-poly1305' : 'aes-128-gcm'
   form.security = 'none'; form.transport = 'tcp'; form.flow = ''

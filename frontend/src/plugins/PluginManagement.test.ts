@@ -9,9 +9,9 @@ import PluginImportDialog from './PluginImportDialog.vue'
 import PluginConfigDialog from './PluginConfigDialog.vue'
 import UiFileUpload from '../components/UiFileUpload.vue'
 import type { Plugin } from '../api/plugins'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), config: vi.fn(), operations: vi.fn(), import: vi.fn(), preview: vi.fn(), save: vi.fn(), action: vi.fn(), confirm: vi.fn(), migrations: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), config: vi.fn(), operations: vi.fn(), logs: vi.fn(), import: vi.fn(), preview: vi.fn(), save: vi.fn(), action: vi.fn(), confirm: vi.fn(), migrations: vi.fn() }))
 vi.mock('../stores/app', () => ({ useAppStore: () => ({ token: '', user: { id: 0 }, reauthRequired: false, sessionEpoch: 0 }) }))
-vi.mock('../api/plugins', async importOriginal => ({ ...await importOriginal<typeof import('../api/plugins')>(), fetchPlugins: mocks.list, fetchPluginConfig: mocks.config, fetchPluginOperations: mocks.operations, importPlugin: mocks.import, previewPlugin: mocks.preview, savePluginConfig: mocks.save, pluginAction: mocks.action, fetchPluginMigrations: mocks.migrations }))
+vi.mock('../api/plugins', async importOriginal => ({ ...await importOriginal<typeof import('../api/plugins')>(), fetchPlugins: mocks.list, fetchPluginConfig: mocks.config, fetchPluginOperations: mocks.operations, fetchPluginLogs: mocks.logs, importPlugin: mocks.import, previewPlugin: mocks.preview, savePluginConfig: mocks.save, pluginAction: mocks.action, fetchPluginMigrations: mocks.migrations }))
 vi.mock('../utils/feedback', async importOriginal => ({ ...await importOriginal<typeof import('../utils/feedback')>(), confirmAction: mocks.confirm }))
 const plugin = (id = 'zboard.oauth'): Plugin => ({
   admission: { accepted: true, capabilities: ['zboard.ui.page.v1', 'zboard.config.v1'] }, data: { version: 0, target_version: 0, epoch: 0, revision: 0, stored: false, compatible: true, migration_required: false },
@@ -39,7 +39,7 @@ const clickText = async (wrapper: ReturnType<typeof mount>, label: string) => {
   expect(button, label).toBeDefined(); await button!.trigger('click'); await flushPromises()
 }
 beforeEach(() => {
-  mocks.list.mockResolvedValue([plugin()]); mocks.config.mockResolvedValue({ configured: true, revision: 7 }); mocks.operations.mockResolvedValue([])
+  mocks.list.mockResolvedValue([plugin()]); mocks.config.mockResolvedValue({ configured: true, revision: 7 }); mocks.operations.mockResolvedValue([]); mocks.logs.mockResolvedValue({ plugin_id: 'zboard.oauth', lines: [], truncated: false })
   mocks.preview.mockResolvedValue({ manifest: { ...plugin().manifest, id: plugin().id, name: plugin().name, version: plugin().version }, publisher: 'publisher', public_key: 'key', fingerprint: 'fingerprint', digest: 'digest', trusted: true, compatibility: plugin().compatibility }); mocks.import.mockResolvedValue(plugin()); mocks.save.mockResolvedValue({ revision: 8 }); mocks.confirm.mockResolvedValue(true); mocks.action.mockResolvedValue(plugin()); mocks.migrations.mockResolvedValue([])
 })
 afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); document.body.innerHTML = '' })
@@ -246,5 +246,48 @@ describe('plugin management navigation', () => {
     mocks.confirm.mockResolvedValueOnce(false)
     await router.push('/admin/plugins/second/configuration'); await flushPromises()
     expect(router.currentRoute.value.params.pluginId).toBe('zboard.oauth'); expect(wrapper.get('textarea').element.value).toContain('draft')
+  })
+  it('loads bounded runtime logs only when the logs tab is opened', async () => {
+    mocks.logs.mockResolvedValueOnce({
+      plugin_id: 'zboard.oauth',
+      truncated: true,
+      lines: [{ timestamp: '2026-12-11T06:00:00Z', stream: 'stderr', message: 'provider handshake failed' }],
+    })
+    const { wrapper, router } = await render('/admin/plugins/zboard.oauth')
+    expect(mocks.logs).not.toHaveBeenCalled()
+    await router.push('/admin/plugins/zboard.oauth?tab=logs'); await flushPromises()
+    expect(mocks.logs).toHaveBeenCalledWith('zboard.oauth', expect.any(AbortSignal))
+    expect(wrapper.text()).toContain('provider handshake failed')
+    expect(wrapper.text()).toContain('环形缓冲上限')
+  })
+  it('renders native schema configuration form when config_schema is declared without a custom iframe config page', async () => {
+    const schemaPlugin = plugin('zboard.webhook')
+    schemaPlugin.manifest = {
+      ...schemaPlugin.manifest,
+      contributions: { pages: [] },
+      config_schema: {
+        type: 'object',
+        title: 'Webhook 设置',
+        required: ['endpoint'],
+        properties: {
+          endpoint: { type: 'string', title: '回调地址', format: 'url' },
+          retries: { type: 'integer', title: '重试次数', default: 3 },
+          enabled: { type: 'boolean', title: '启用通知', default: true },
+        },
+      },
+    }
+    mocks.list.mockResolvedValue([schemaPlugin])
+    mocks.config.mockResolvedValue({ configured: false, revision: 2 })
+    mocks.save.mockResolvedValueOnce({ configured: true, revision: 3 })
+    const { wrapper } = await render('/admin/plugins/zboard.webhook/configuration')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Webhook 设置')
+    await wrapper.get('input[type="url"]').setValue('https://hooks.example.test/zboard')
+    await clickText(wrapper, '保存配置')
+    expect(mocks.save).toHaveBeenCalledWith('zboard.webhook', 2, {
+      endpoint: 'https://hooks.example.test/zboard',
+      retries: 3,
+      enabled: true,
+    })
   })
 })

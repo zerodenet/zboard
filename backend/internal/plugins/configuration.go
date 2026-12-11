@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"time"
@@ -245,7 +246,15 @@ func (m *Manager) testConfigLocked(ctx context.Context, id, actor string) error 
 			return m.finish(op, checkErr)
 		}
 		if err != nil || res == nil || !res.Healthy {
-			err = errors.New("plugin diagnostic failed; review plugin configuration")
+			msg := ""
+			if res != nil {
+				msg = res.Message
+			}
+			if detail := sanitizePluginRPCDetail(err, msg); detail != "" {
+				err = fmt.Errorf("plugin diagnostic failed: %s", detail)
+			} else {
+				err = errors.New("plugin diagnostic failed; review plugin configuration")
+			}
 		}
 	}
 	return m.finish(op, err)

@@ -21,7 +21,7 @@ type Issuer struct {
 
 func (i Issuer) Supports(protocol string) bool {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vless", "vmess", "shadowsocks", "trojan", "hysteria2":
+	case "vless", "vmess", "shadowsocks", "trojan", "hysteria2", "anytls", "tuic":
 		return true
 	case "mieru":
 		return i.Mieru
@@ -41,7 +41,7 @@ func (i Issuer) Encrypt(secret string) (string, error) { return i.Cipher.Encrypt
 
 func (i Issuer) Secret(protocol, serverConfig string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
-	case "vless", "vmess":
+	case "vless", "vmess", "tuic":
 		return uuid.NewString(), nil
 	case "shadowsocks":
 		keyBytes := 32
@@ -66,7 +66,7 @@ func (i Issuer) Secret(protocol, serverConfig string) (string, error) {
 			return base64.StdEncoding.EncodeToString(entropy), nil
 		}
 		return base64.RawURLEncoding.EncodeToString(entropy), nil
-	case "trojan", "hysteria2", "mieru":
+	case "trojan", "hysteria2", "mieru", "anytls":
 		entropy := make([]byte, 32)
 		if _, err := rand.Read(entropy); err != nil {
 			return "", err

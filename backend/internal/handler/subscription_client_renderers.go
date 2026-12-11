@@ -137,6 +137,10 @@ func standardSubscriptionShareLink(endpoint subscriptionTemplateEndpoint) (strin
 		return shadowsocksShareLink(endpoint, config)
 	case "hysteria2":
 		return hysteria2ShareLink(endpoint, config)
+	case "anytls":
+		return anytlsShareLink(endpoint, config)
+	case "tuic":
+		return tuicShareLink(endpoint, config)
 	default:
 		return "", false, nil
 	}
@@ -286,6 +290,72 @@ func hysteria2ShareLink(endpoint subscriptionTemplateEndpoint, config map[string
 	return u.String(), true, nil
 }
 
+func anytlsShareLink(endpoint subscriptionTemplateEndpoint, config map[string]interface{}) (string, bool, error) {
+	password, err := requiredConfigString(endpoint, config, "password")
+	if err != nil {
+		return "", false, err
+	}
+	u := &url.URL{
+		Scheme:   "anytls",
+		User:     url.User(password),
+		Host:     net.JoinHostPort(configString(config, "server"), strconv.Itoa(subscriptionEndpointPort(endpoint))),
+		Fragment: subscriptionEndpointTag(endpoint),
+	}
+	query := url.Values{}
+	tls := configMap(config, "tls")
+	if value := firstConfigString(configString(config, "sni"), configString(config, "server_name"), configString(tls, "server_name")); value != "" {
+		query.Set("sni", value)
+	}
+	if insecure, ok := firstConfigBool(config, tls, "insecure"); ok && insecure {
+		query.Set("insecure", "1")
+	}
+	if fp := firstConfigString(configString(config, "client_fingerprint"), configString(tls, "client_fingerprint")); fp != "" {
+		query.Set("fp", fp)
+	}
+	u.RawQuery = query.Encode()
+	return u.String(), true, nil
+}
+
+func tuicShareLink(endpoint subscriptionTemplateEndpoint, config map[string]interface{}) (string, bool, error) {
+	uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
+	if err != nil {
+		return "", false, err
+	}
+	password, err := requiredConfigString(endpoint, config, "password")
+	if err != nil {
+		return "", false, err
+	}
+	u := &url.URL{
+		Scheme:   "tuic",
+		User:     url.UserPassword(uuid, password),
+		Host:     net.JoinHostPort(configString(config, "server"), strconv.Itoa(subscriptionEndpointPort(endpoint))),
+		Fragment: subscriptionEndpointTag(endpoint),
+	}
+	query := url.Values{}
+	query.Set("congestion_control", configStringDefault(config, "bbr", "congestion_control"))
+	query.Set("udp_relay_mode", configStringDefault(config, "native", "udp_relay_mode"))
+	tls := configMap(config, "tls")
+	if value := firstConfigString(configString(config, "sni"), configString(config, "server_name"), configString(tls, "server_name")); value != "" {
+		query.Set("sni", value)
+	}
+	if insecure, ok := firstConfigBool(config, tls, "insecure"); ok && insecure {
+		query.Set("allow_insecure", "1")
+	}
+	if rawAlpn, ok := config["alpn"].([]interface{}); ok && len(rawAlpn) > 0 {
+		parts := make([]string, 0, len(rawAlpn))
+		for _, item := range rawAlpn {
+			if value, ok := item.(string); ok && strings.TrimSpace(value) != "" {
+				parts = append(parts, strings.TrimSpace(value))
+			}
+		}
+		if len(parts) > 0 {
+			query.Set("alpn", strings.Join(parts, ","))
+		}
+	}
+	u.RawQuery = query.Encode()
+	return u.String(), true, nil
+}
+
 func applyShareLinkTransport(query url.Values, config map[string]interface{}) {
 	if ws := configMap(config, "ws"); len(ws) > 0 {
 		query.Set("type", "ws")
@@ -302,6 +372,39 @@ func applyShareLinkTransport(query url.Values, config map[string]interface{}) {
 		query.Set("type", "grpc")
 		if value := firstGrpcServiceName(grpc); value != "" {
 			query.Set("serviceName", value)
+		}
+		return
+	}
+	if h2 := configMap(config, "h2"); len(h2) > 0 {
+		query.Set("type", "http")
+		if value := configString(h2, "path"); value != "" {
+			query.Set("path", value)
+		}
+		if value := configString(h2, "host"); value != "" {
+			query.Set("host", value)
+		}
+		return
+	}
+	if upgrade := configMap(config, "http_upgrade"); len(upgrade) > 0 {
+		query.Set("type", "httpupgrade")
+		if value := configString(upgrade, "path"); value != "" {
+			query.Set("path", value)
+		}
+		if value := configString(upgrade, "host"); value != "" {
+			query.Set("host", value)
+		}
+		return
+	}
+	if split := configMap(config, "split_http"); len(split) > 0 {
+		query.Set("type", "xhttp")
+		if value := configString(split, "path"); value != "" {
+			query.Set("path", value)
+		}
+		if value := configString(split, "host"); value != "" {
+			query.Set("host", value)
+		}
+		if value := configString(split, "mode"); value != "" {
+			query.Set("mode", value)
 		}
 	}
 }

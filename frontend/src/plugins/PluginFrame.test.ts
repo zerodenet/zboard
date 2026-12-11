@@ -394,4 +394,31 @@ describe('checkout slot boundary', () => {
     expect(wrapper.get('iframe').attributes('sandbox')).toBe('allow-scripts')
     wrapper.unmount()
   })
+  it('includes additive host theme in context.load and broadcasts theme.changed on dark mode toggle', async () => {
+    mocks.revoke.mockResolvedValue({})
+    mocks.create.mockResolvedValueOnce({ ...session, url: 'about:blank' })
+    document.documentElement.classList.remove('dark')
+    const wrapper = mount(PluginFrame, { attachTo: document.body, props: { pluginId: 'example.welcome', pageId: 'home', surface: 'public' } })
+    await flushPromises()
+    const posted = vi.spyOn(wrapper.get('iframe').element.contentWindow!, 'postMessage')
+    mocks.bridge.mockResolvedValueOnce({ surface: 'public' })
+    send(wrapper, 'context.load')
+    await flushPromises()
+    expect(posted).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'zboard-plugin-host',
+      ok: true,
+      result: expect.objectContaining({ surface: 'public', theme: expect.objectContaining({ mode: 'light' }) }),
+    }), '*')
+    posted.mockClear()
+    document.documentElement.classList.add('dark')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(posted).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'zboard-plugin-host',
+      bridge_token: session.bridge_token,
+      type: 'theme.changed',
+      theme: expect.objectContaining({ mode: 'dark' }),
+    }), '*')
+    document.documentElement.classList.remove('dark')
+    wrapper.unmount()
+  })
 })

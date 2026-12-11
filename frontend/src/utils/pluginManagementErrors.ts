@@ -30,6 +30,21 @@ const messages: Record<string, string> = {
   'uninstall before deleting configuration': '请先卸载插件，再清除保留数据。',
 }
 
+const diagnosticPrefixes: Array<[string, string]> = [
+  ['plugin process failed to start: ', '插件进程启动失败：'],
+  ['plugin health check failed: ', '插件进程健康检查失败：'],
+  ['plugin rejected configuration: ', '插件拒绝了当前配置：'],
+  ['plugin could not apply configuration: ', '插件进程无法应用当前配置：'],
+  ['plugin diagnostic failed: ', '插件配置测试失败：'],
+]
+
 export function pluginManagementErrorMessage(message: string): string {
-  return Object.prototype.hasOwnProperty.call(messages, message) ? messages[message] : ''
+  if (Object.prototype.hasOwnProperty.call(messages, message)) return messages[message]
+  for (const [prefix, label] of diagnosticPrefixes) {
+    if (message.startsWith(prefix)) {
+      const detail = message.slice(prefix.length).trim()
+      return detail ? `${label}${detail}` : label.replace(/：$/, '。')
+    }
+  }
+  return ''
 }

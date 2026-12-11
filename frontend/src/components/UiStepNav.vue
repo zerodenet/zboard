@@ -1,7 +1,7 @@
 <template>
   <nav class="ui-step-nav" :aria-label="label">
-    <ol class="ui-step-list" :style="{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }">
-      <li v-for="step in steps" :key="step.id">
+    <ol class="ui-step-list">
+      <li v-for="step in steps" :key="step.id" class="ui-step-item" :class="{ 'is-active': current === step.id, 'is-complete': current > step.id }">
         <UiButton
           type="button"
           variant="ghost"
@@ -39,57 +39,118 @@ defineEmits<{ select: [step: number] }>()
 </script>
 
 <style scoped>
+.ui-step-nav {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
 .ui-step-list {
-  display: grid;
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.ui-step-list li {
+.ui-step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
+}
+
+.ui-step-item:not(:last-child) {
+  flex: 1 1 auto;
+}
+
+.ui-step-item:not(:last-child)::after {
+  content: '';
+  flex: 1 1 20px;
+  height: 1px;
+  background: var(--border);
+  transition: background-color .15s ease;
+}
+
+.ui-step-item.is-complete:not(:last-child)::after {
+  background: var(--primary-border);
 }
 
 :deep(.ui-step-button.ui-button) {
-  width: 100%;
   min-width: 0;
-  min-height: var(--control-height);
-  justify-content: center;
-  gap: 6px;
-  padding-inline: 6px;
-  border-bottom: 2px solid var(--border);
-  border-radius: 0;
+  min-height: 30px;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 3px 6px 3px 2px;
+  border: 0;
+  border-radius: 6px;
   color: var(--muted-foreground);
-  white-space: normal;
+  background: transparent;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+:deep(.ui-step-button.ui-button:hover:not(:disabled)) {
+  color: var(--foreground);
+  background: var(--surface-subtle);
+}
+
+:deep(.ui-step-button.ui-button:disabled) {
+  opacity: .72;
 }
 
 :deep(.ui-step-button.ui-button.is-active) {
-  border-bottom-color: var(--foreground);
   color: var(--foreground);
   font-weight: 600;
 }
 
+:deep(.ui-step-button.ui-button.is-complete) {
+  color: var(--text-body);
+}
+
 .ui-step-index {
-  display: grid;
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  min-width: 12px;
-  font-size: 12px;
+  border: 1px solid var(--input);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  background: var(--card);
+  font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+:deep(.ui-step-button.is-active) .ui-step-index {
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+
+:deep(.ui-step-button.is-complete) .ui-step-index {
+  border-color: var(--success-border);
+  color: var(--success);
+  background: var(--success-soft);
 }
 
 .ui-step-index .ui-icon {
   width: 12px;
   height: 12px;
+  stroke-width: 2.5;
 }
 
 .ui-step-title {
   min-width: 0;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.3;
 }
 
-@media (pointer: coarse) {
-  :deep(.ui-step-button.ui-button) { min-height: 40px; }
+@media (max-width: 560px) {
+  .ui-step-list { gap: 6px; }
+  .ui-step-item { gap: 6px; }
+  .ui-step-title { font-size: 12px; }
 }
 </style>

@@ -1,13 +1,16 @@
 <template>
   <section class="standard-page">
-    <PageHeader title="转发与代理池">
+    <PageHeader
+      title="转发与代理池"
+      :description="section === 'pools' ? '共享代理池供节点协议与跳板转发作为流量出站（分流 / 链式代理 / 故障转移）。' : '独立 TCP/UDP 透明端口转发，直接转发原始流量，不进入用户订阅。'"
+    >
       <template #actions>
-        <UiButton as-child variant="ghost" size="sm">
-          <RouterLink to="/admin/protocols">管理协议节点</RouterLink>
+        <UiButton as-child variant="secondary" size="sm">
+          <RouterLink to="/admin/protocols">管理节点协议</RouterLink>
         </UiButton>
       </template>
     </PageHeader>
-    <UiTabs v-model="section" :items="sections" label="转发与代理池分区" />
+    <UiTabs v-model="section" :items="sections" label="代理池与端口转发分区" />
     <UiSection v-if="section === 'pools'" variant="outlined"><NodeProxyPools /></UiSection>
     <SharedPortForwards v-else />
   </section>
@@ -28,3 +31,11 @@ const sections = [
   { value: 'ports', label: '端口转发' },
 ]
 </script>
+
+<style scoped>
+.pool-scope-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+</style>

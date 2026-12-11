@@ -7,7 +7,7 @@
       <template #actions>
         <div class="dashboard-controls">
           <UiSegmentedControl class="period-switch" label="经营指标周期" :options="periodOptions" :model-value="selectedRange" @update:model-value="changeRange($event as DashboardRange)" />
-          <PageRefreshButton label="刷新运营工作台" variant="ghost" :loading="refreshing" @click="load" />
+          <PageRefreshButton label="刷新运营工作台" :loading="refreshing" @click="load" />
         </div>
       </template>
     </PageHeader>
@@ -593,9 +593,9 @@ onBeforeUnmount(() => {
 .period-switch { flex: 0 0 auto; }
 .period-context { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -4px 0 14px; color: var(--muted); font-size:12px; }
 .business-metrics :deep(.metric-meta) { display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; min-height: 18px; }
-.business-metrics :deep(.metric-card:first-child .overview-card-value) { font-size: 30px; }
+.business-metrics :deep(.metric-card:first-child .overview-card-value) { font-size: 26px; }
 .business-metrics :deep(.overview-card-description) { font-size: 12px; }
-.service-metrics :deep(.overview-card-value) { font-size: 18px; }
+.service-metrics :deep(.overview-card-value) { font-size: 20px; }
 .service-metrics :deep(.overview-card-label) { font-size: 12px; }
 .service-metrics :deep(.overview-card-description) { font-size: 12px; }
 .dashboard-trend-status { display: flex; justify-content: flex-end; height: 26px; }
@@ -631,26 +631,27 @@ onBeforeUnmount(() => {
 .trend-point-detail strong { font-size: 14px; font-weight: 600; }
 .trend-legend { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted-foreground); font-size: 11px; }
 .trend-legend::before { width: 16px; height: 2px; background: var(--primary); content: ''; }
-.attention-list, .health-list, .readiness-list { display: grid; padding-inline: 18px; }
-.attention-list > a { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 16px 4px; text-decoration: none; }
-.attention-list > a + a, .health-row + .health-row, .readiness-list > a + a { border-top: 1px solid var(--line); }
+.attention-list, .health-list, .readiness-list { display: grid; }
+.attention-list > a { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 10px; margin-inline: -10px; border-radius: 8px; text-decoration: none; transition: background-color .15s ease; }
+.attention-list > a:hover, .health-row:hover, .readiness-list > a:hover { background: var(--surface-subtle); }
+.attention-list > a + a, .health-row + .health-row, .readiness-list > a + a { border-top: 1px solid var(--line-soft); border-top-left-radius: 0; border-top-right-radius: 0; }
 .queue-icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--warning); background: var(--warning-soft); }
 .attention-list > a.danger .queue-icon { color: var(--danger); background: var(--danger-soft); }
 .queue-copy { min-width: 0; }
 .queue-label { display: block; font-size: 12px; font-weight: 600; }
-.queue-copy strong { display: block; margin-top: 2px; font-size: 22px; line-height: 1.1; }
-.queue-copy p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.queue-copy strong { display: block; margin-top: 2px; font-size: 20px; line-height: 1.15; }
+.queue-copy p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .attention-list > a > .ui-icon { color: var(--subtle); }
-.health-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 13px 4px; text-decoration: none; }
+.health-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 12px 10px; margin-inline: -10px; border-radius: 8px; text-decoration: none; transition: background-color .15s ease; }
 .health-copy { min-width: 0; }
-.health-copy strong { display: block; font-size: 12px; font-weight: 600; }
-.health-copy small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
-.health-value { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.health-copy strong { display: block; font-size: 13px; font-weight: 500; }
+.health-copy small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.health-value { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .health-row > .ui-icon { color: var(--subtle); }
-.progress-count { font-size: 11px; }
-.readiness-list > a { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 13px 4px; text-decoration: none; }
-.readiness-list strong { display: block; font-size: 12px; font-weight: 600; }
-.readiness-list p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+.progress-count { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.readiness-list > a { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 12px 10px; margin-inline: -10px; border-radius: 8px; text-decoration: none; transition: background-color .15s ease; }
+.readiness-list strong { display: block; font-size: 13px; font-weight: 500; }
+.readiness-list p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .step-index { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 50%; background: var(--warning-soft); color: var(--warning); font-size:12px; font-weight:600; }
 .readiness-list > a.complete .step-index { background: var(--success-soft); color: var(--success); }
 @media (max-width: 900px) {

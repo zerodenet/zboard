@@ -28,7 +28,7 @@ withDefaults(defineProps<{
   label: '刷新',
   loading: false,
   disabled: false,
-  variant: 'ghost',
+  variant: 'secondary',
 })
 
 defineEmits<{ click: [] }>()

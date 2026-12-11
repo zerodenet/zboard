@@ -10,7 +10,7 @@
   >
     <div class="diagnostic-stack">
       <PageAlert v-if="error" tone="danger" title="运行诊断失败">{{ error }}</PageAlert>
-      <PageAlert v-if="!canDiagnose" tone="warning" title="需要已验证的 SSH 或在线的 Zero 控制面">先完成节点 SSH 验证，或启动免 SSH 拉取/Connector 上报后再运行诊断。</PageAlert>
+      <PageAlert v-if="!canDiagnose" tone="warning" title="需要已验证的 SSH 或在线的 Zero 控制面">先完成节点 SSH 验证，或待节点建立 Zero 反向控制通道 / Connector 上报后再运行诊断。</PageAlert>
 
       <div v-if="loading" class="diagnostic-loading">
         <UiIcon name="activity" />
@@ -24,7 +24,8 @@
               {{ statusLabel(snapshot.status) }}
             </StatusBadge>
             <strong>{{ snapshot.status === 'healthy' ? '当前已分配服务运行正常' : '发现需要检查的服务状态' }}</strong>
-            <span v-if="snapshot.source === 'connector'" class="muted">诊断来源：Zero 控制面（免 SSH）</span>
+            <span v-if="snapshot.source === 'control_link'" class="muted">诊断来源：Zero 反向控制通道（实时免 SSH）</span>
+            <span v-else-if="snapshot.source === 'connector'" class="muted">诊断来源：Zero 事件遥测（免 SSH）</span>
           </div>
           <UiButton variant="secondary" size="sm" type="button" :disabled="!canDiagnose" @click="run">
             <UiIcon name="refresh" />重新诊断
@@ -130,6 +131,8 @@ function protocolLabel(value: string) {
   const labels: Record<string, string> = {
     shadowsocks: 'Shadowsocks',
     hysteria2: 'Hysteria2',
+    anytls: 'AnyTLS',
+    tuic: 'TUIC v5',
     trojan: 'Trojan',
     vless: 'VLESS',
     vmess: 'VMess',

@@ -27,8 +27,12 @@ func zeroBufferedEnvelopeAsEvent(event zeroevent.Envelope) zeroEventEnvelope {
 	if !event.OccurredAt.IsZero() {
 		occurredAtMillis = event.OccurredAt.UTC().UnixMilli()
 	}
+	schemaID := strings.TrimSpace(event.SchemaID)
+	if schemaID == "" {
+		schemaID = "zero.event.v1"
+	}
 	return zeroEventEnvelope{
-		SchemaID:             "zero.event.v1",
+		SchemaID:             schemaID,
 		EventID:              strings.TrimSpace(event.ID),
 		EventType:            event.Type,
 		OccurredAtUnixMillis: occurredAtMillis,

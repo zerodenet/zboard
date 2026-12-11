@@ -1,8 +1,8 @@
 <template>
   <SelectRoot :model-value="primitiveValue" :disabled="disabled" @update:model-value="updateValue">
     <SelectTrigger v-bind="forwardedAttrs" class="ui-select" :aria-invalid="invalid || undefined">
-      <SelectValue :placeholder="selectPlaceholder">{{ selectedLabel }}</SelectValue>
-      <SelectIcon class="ui-select-chevron" aria-hidden="true">⌄</SelectIcon>
+      <SelectValue class="ui-select-value" :placeholder="selectPlaceholder">{{ selectedLabel }}</SelectValue>
+      <SelectIcon class="ui-select-chevron" aria-hidden="true"><UiIcon name="chevron-down" /></SelectIcon>
     </SelectTrigger>
     <SelectPortal>
       <SelectContent class="ui-select-content" position="popper" :side-offset="5" :collision-padding="16">
@@ -12,12 +12,12 @@
               <SelectLabel class="ui-select-group-label">{{ option.label }}</SelectLabel>
               <SelectItem v-for="item in option.options" :key="String(item.value)" class="ui-select-item" :value="toPrimitive(item.value)" :disabled="item.disabled">
                 <SelectItemText>{{ item.label }}</SelectItemText>
-                <SelectItemIndicator class="ui-select-indicator">✓</SelectItemIndicator>
+                <SelectItemIndicator class="ui-select-indicator"><UiIcon name="check" /></SelectItemIndicator>
               </SelectItem>
             </SelectGroup>
             <SelectItem v-else class="ui-select-item" :value="toPrimitive(option.value ?? '')" :disabled="option.disabled">
               <SelectItemText>{{ option.label }}</SelectItemText>
-              <SelectItemIndicator class="ui-select-indicator">✓</SelectItemIndicator>
+              <SelectItemIndicator class="ui-select-indicator"><UiIcon name="check" /></SelectItemIndicator>
             </SelectItem>
           </template>
         </SelectViewport>
@@ -33,6 +33,7 @@ import {
   SelectItemText, SelectLabel, SelectPortal, SelectRoot, SelectTrigger,
   SelectValue, SelectViewport,
 } from 'reka-ui'
+import UiIcon from './UiIcon.vue'
 
 defineOptions({ inheritAttrs: false })
 type Option = { label: string; value?: any; disabled?: boolean; options?: Array<{ label: string; value: any; disabled?: boolean }> }

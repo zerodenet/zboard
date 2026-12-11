@@ -782,6 +782,26 @@ paths:
           "description": "Stale installation generation, configuration revision or catalog digest"
         "503":
           "description": "Plugin host lease lost or runtime unavailable"
+  "/api/v1/admin/plugins/{id}/logs":
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}]
+    "get":
+      "tags": ["plugins"]
+      "summary": "Read the bounded in-memory runtime log lines for a plugin"
+      "responses":
+        "200":
+          "description": "Success; response data is described below"
+          "content":
+            "application/json":
+              "schema":
+                "allOf": [{"$ref": "#/components/schemas/ApiResponse"}, {"type": "object", "properties": {"data": {"type": "object", "properties": {"plugin_id": {"type": "string"}, "truncated": {"type": "boolean"}, "lines": {"type": "array", "items": {"type": "object", "properties": {"timestamp": {"type": "string", "format": "date-time"}, "stream": {"type": "string"}, "message": {"type": "string"}}}}}}}}]
+        "401":
+          "description": "Authentication required or expired"
+        "403":
+          "description": "Administrator access denied"
+        "404":
+          "description": "Plugin not found"
+        "503":
+          "description": "Plugin host lease lost or runtime unavailable"
   /api/v1/admin/plugin-market/{id}:
     get:
       tags: [plugins]
@@ -6129,53 +6149,21 @@ paths:
         "200": { description: "Event accepted, deduplicated and charged when attributable" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-  /api/zero/control/desired:
+  /api/zero/control/ws:
     get:
       tags: [nodes]
-      summary: Pull desired Zero runtime configuration without SSH
+      summary: Upgrade outbound Zero reverse control link (api.control.connect)
       description: |
-        Authenticates with the node's Connector bearer credential (`zero.control.v1`) and returns either an
-        `up_to_date` heartbeat response or the compiled runtime configuration, deployment ID, and revoked
-        principals for local zero-SSH application.
+        Accepts WebSocket upgrades initiated by Zero kernels configured with `api.control.connect`.
+        Authenticates with the node's Connector bearer credential and `X-Zero-Source-Id` (`node-{id}`),
+        then serves Zero's native `zero.api.v1`/`zero.api.v2` control queries and commands over the
+        reverse WebSocket without requiring SSH or exposing control ports on the node.
       security:
         - NodeConnectorBearer: []
       responses:
-        "200": { description: "Desired configuration or up-to-date status" }
+        "101": { description: "WebSocket control link established" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-  /api/zero/control/ack:
-    post:
-      tags: [nodes]
-      summary: Acknowledge Zero pull configuration application and local flow draining
-      description: |
-        Commits the canonical delivery confirmation state for a pull-applied deployment and optionally marks
-        local revoked-connection draining complete without requiring SSH.
-      security:
-        - NodeConnectorBearer: []
-      responses:
-        "200": { description: "Acknowledgement committed" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-  /api/v1/admin/nodes/{id}/pull-bootstrap:
-    get:
-      tags: [nodes]
-      summary: Issue or fetch native kernel control-plane (zero.control.v1) connection parameters
-      description: |
-        Returns the `zero.control.v1` endpoints, bearer credential, and `control_pull_supported`
-        compatibility status for the node's running kernel. Nodes running current Zero builds without
-        native outbound pull support report `control_pull_supported: false` and continue using SSH.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: integer }
-      responses:
-        "200": { description: "Kernel control-plane endpoints, bearer credential and config JSON" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
   /api/v1/traffic/report:
     post:
       tags:

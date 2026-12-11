@@ -78,8 +78,6 @@ func (a SessionAuthority) Resolve(ctx context.Context, c catalog.Credential, ope
 		return catalog.Grant{}, catalog.ErrDenied
 	}
 	m := a.Manager
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	session, err := m.session(c.Proof)
 	if errors.Is(err, ErrInvalidSession) {
 		return catalog.Grant{}, catalog.ErrDenied
@@ -123,8 +121,6 @@ func (a SessionAuthority) Admit(ctx context.Context, credential catalog.Credenti
 		return catalog.ErrUnavailable
 	}
 	m := a.Manager
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	session, err := m.session(credential.Proof)
 	if errors.Is(err, ErrInvalidSession) {
 		return catalog.ErrDenied
@@ -153,6 +149,11 @@ func (a SessionAuthority) Admit(ctx context.Context, credential catalog.Credenti
 	now := time.Now().UTC()
 	windowStart := now.Truncate(time.Minute)
 	key := principal.Subject + "\x00" + descriptor.Name
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	if m.capabilityWindows == nil {
+		m.capabilityWindows = map[string]capabilityAdmissionWindow{}
+	}
 	window := m.capabilityWindows[key]
 	if !window.StartedAt.Equal(windowStart) {
 		window = capabilityAdmissionWindow{StartedAt: windowStart}

@@ -106,3 +106,14 @@ func TestZeroRuntimeFlowCountersDetectRegression(t *testing.T) {
 		t.Fatal("monotonic cumulative totals must be accepted")
 	}
 }
+
+func TestZeroBufferedEnvelopePreservesSchemaID(t *testing.T) {
+	v2 := zeroBufferedEnvelopeAsEvent(zeroevent.Envelope{SchemaID: "zero.event.v2", ID: "ev-2", Type: "flow.completed"})
+	if v2.SchemaID != "zero.event.v2" {
+		t.Fatalf("expected zero.event.v2, got %q", v2.SchemaID)
+	}
+	legacy := zeroBufferedEnvelopeAsEvent(zeroevent.Envelope{ID: "ev-1", Type: "flow.completed"})
+	if legacy.SchemaID != "zero.event.v1" {
+		t.Fatalf("expected legacy empty schema_id fallback to zero.event.v1, got %q", legacy.SchemaID)
+	}
+}

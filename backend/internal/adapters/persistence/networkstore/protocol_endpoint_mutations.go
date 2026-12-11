@@ -272,7 +272,7 @@ func lockAvailableProtocolEndpointNodes(tx *gorm.DB, ids []uint) error {
 func validateProtocolEndpointTopology(tx *gorm.DB, endpoint network.ProtocolEndpointRecord) error {
 	if endpoint.ID != 0 {
 		query := tx.Model(&model.ProtocolEndpoint{}).Where("service_kind = ? AND parent_protocol_id = ?", "forward", endpoint.ID)
-		if strings.EqualFold(endpoint.Protocol, "hysteria2") {
+		if strings.EqualFold(endpoint.Protocol, "hysteria2") || strings.EqualFold(endpoint.Protocol, "tuic") {
 			query = query.Where("node_id = ? OR forward_network = ?", endpoint.NodeID, "tcp")
 		} else {
 			query = query.Where("node_id = ?", endpoint.NodeID)
@@ -282,7 +282,7 @@ func validateProtocolEndpointTopology(tx *gorm.DB, endpoint network.ProtocolEndp
 			return err
 		}
 		if invalid > 0 {
-			return &network.ProtocolEndpointMutationValidation{Message: "协议服务变更与网络前置冲突。", Fields: map[string]string{"node_id": "请先调整前置入口：入口和落地必须是不同节点，Hysteria2 必须使用 TCP/UDP 转发。"}}
+			return &network.ProtocolEndpointMutationValidation{Message: "协议服务变更与网络前置冲突。", Fields: map[string]string{"node_id": "请先调整前置入口：入口和落地必须是不同节点，Hysteria2 / TUIC 必须使用 TCP/UDP 转发。"}}
 		}
 	}
 	var entryPorts int64
@@ -335,7 +335,12 @@ func validateProtocolEndpointCertificate(tx *gorm.DB, id, nodeID uint, protocol 
 	if id == 0 {
 		return nil
 	}
-	supported := strings.EqualFold(protocol, "vless") || strings.EqualFold(protocol, "vmess") || strings.EqualFold(protocol, "trojan") || strings.EqualFold(protocol, "hysteria2")
+	supported := strings.EqualFold(protocol, "vless") ||
+		strings.EqualFold(protocol, "vmess") ||
+		strings.EqualFold(protocol, "trojan") ||
+		strings.EqualFold(protocol, "hysteria2") ||
+		strings.EqualFold(protocol, "anytls") ||
+		strings.EqualFold(protocol, "tuic")
 	if !supported {
 		return &network.ProtocolEndpointMutationValidation{Message: "协议服务校验失败。", Fields: map[string]string{"managed_certificate_id": "当前协议不使用 TLS 证书。"}}
 	}

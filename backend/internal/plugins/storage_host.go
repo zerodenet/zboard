@@ -33,8 +33,9 @@ func (m *Manager) startAuthorizedProcess(ctx context.Context, v Installation) (*
 	if err != nil {
 		return nil, err
 	}
+	logs := m.logBuffer(v.ID)
 	if !requiresHostCallback(v) && !hasCapability(v, TaskCapability) {
-		return startProcess(ctx, m.options.Directory, pack)
+		return startProcess(ctx, m.options.Directory, pack, logs)
 	}
 	directory, err := os.MkdirTemp("", "zbh-")
 	if err != nil {
@@ -83,7 +84,7 @@ func (m *Manager) startAuthorizedProcess(ctx context.Context, v Installation) (*
 	})
 	closeHost := func() { _ = server.Close(); _ = listener.Close(); _ = os.RemoveAll(directory) }
 	go func() { _ = server.Serve(listener) }()
-	proc, err = startProcess(ctx, m.options.Directory, pack, "ZBOARD_PLUGIN_HOST_SOCKET="+socket, "ZBOARD_PLUGIN_HOST_TOKEN="+token)
+	proc, err = startProcess(ctx, m.options.Directory, pack, logs, "ZBOARD_PLUGIN_HOST_SOCKET="+socket, "ZBOARD_PLUGIN_HOST_TOKEN="+token)
 	if err != nil {
 		closeHost()
 		return nil, err

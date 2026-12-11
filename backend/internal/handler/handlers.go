@@ -90,6 +90,8 @@ var supportedProtocols = map[string]struct{}{
 	"shadowsocks": {},
 	"hysteria2":   {},
 	"mieru":       {},
+	"anytls":      {},
+	"tuic":        {},
 }
 
 type authClaims = identity.SessionClaims
@@ -356,6 +358,8 @@ type handlers struct {
 	zeroMieruAccess         bool
 	zeroLocalVersion        string
 	sshTerminal             *sshTerminalRuntime
+	controlLinkOnce         sync.Once
+	controlLink             *zeroControlLinkHub
 	nodePublishLocks        sync.Map
 	zeroEventAuthCache      sync.Map
 	zeroEventAuthFailures   sync.Map
@@ -392,6 +396,7 @@ func NewHandlers(services *application.Services, db *gorm.DB, jwtSecret string, 
 		zeroMieruAccess:  nativeContract,
 		zeroLocalVersion: localVersion,
 		sshTerminal:      newSSHTerminalRuntime(),
+		controlLink:      newZeroControlLinkHub(),
 	}, nil
 }
 
@@ -721,8 +726,6 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 	for index := range nodes {
 		nodes[index].IsOnline = nodes[index].LastSeenAt != nil && nodes[index].LastSeenAt.After(cutoff)
 		nodes[index].ConnectorOnline = nodes[index].ConnectorLastSeenAt != nil && nodes[index].ConnectorLastSeenAt.After(cutoff)
-		nodes[index].ControlPullOnline = nodes[index].ControlPullLastSeenAt != nil && nodes[index].ControlPullLastSeenAt.After(cutoff)
-		nodes[index].ControlPullSupported = nodeControlPullSupported(nodes[index].Node)
 		nodes[index].SSHPrivilegeConfigured = nodes[index].SSHPrivilegePassword != ""
 	}
 	OK(w, nodes)
@@ -737,12 +740,11 @@ type nodeListItem struct {
 	LifecycleStatus      string                       `json:"lifecycle_status"`
 	ArchivedAt           *time.Time                   `json:"archived_at,omitempty"`
 	IsEnabled            bool                         `json:"is_enabled"`
-	ConnectorLastSeenAt   *time.Time                   `json:"connector_last_seen_at,omitempty"`
-	ConnectorOnline       bool                         `json:"connector_online"`
-	ControlPullLastSeenAt *time.Time                   `json:"control_pull_last_seen_at,omitempty"`
-	ControlPullOnline     bool                         `json:"control_pull_online"`
-	ControlPullSupported  bool                         `json:"control_pull_supported"`
-	SSHConfigured        bool                         `json:"ssh_configured"`
+	ConnectorLastSeenAt    *time.Time                   `json:"connector_last_seen_at,omitempty"`
+	ConnectorOnline        bool                         `json:"connector_online"`
+	ControlLinkOnline      bool                         `json:"control_link_online"`
+	ControlLinkConnectedAt *time.Time                   `json:"control_link_connected_at,omitempty"`
+	SSHConfigured          bool                         `json:"ssh_configured"`
 	SSHJumpNodeID        *uint                        `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt        *time.Time                   `json:"ssh_verified_at,omitempty"`
 	KernelState          *model.NodeKernelState       `json:"kernel_state,omitempty"`
@@ -780,11 +782,8 @@ func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Ti
 	return nodeListItem{
 		ID: node.ID, Name: node.Name, Region: node.Region, Address: node.Address, Status: node.Status,
 		LifecycleStatus: node.LifecycleStatus, ArchivedAt: node.ArchivedAt, IsEnabled: node.IsEnabled,
-		ConnectorLastSeenAt:   node.ConnectorLastSeenAt,
-		ConnectorOnline:       node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff),
-		ControlPullLastSeenAt: node.ControlPullLastSeenAt,
-		ControlPullOnline:     node.ControlPullLastSeenAt != nil && node.ControlPullLastSeenAt.After(cutoff),
-		ControlPullSupported:  nodeControlPullSupported(node),
+		ConnectorLastSeenAt:  node.ConnectorLastSeenAt,
+		ConnectorOnline:      node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff),
 		SSHConfigured:        node.SSHHost != "" && node.SSHUser != "",
 		SSHVerifiedAt:        node.SSHVerifiedAt,
 		SSHJumpNodeID:        node.SSHJumpNodeID,
@@ -882,9 +881,13 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]nodeListItem, 0, len(page.Items))
+	hub := h.controlLinkHub()
 	for _, item := range page.Items {
 		row := newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff)
 		row.TrafficUsage = item.TrafficUsage
+		link := hub.Status(row.ID)
+		row.ControlLinkOnline = link.Online
+		row.ControlLinkConnectedAt = link.ConnectedAt
 		items = append(items, row)
 	}
 	OK(w, pagedData(items, page.Total, offset, limit))
@@ -910,12 +913,15 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := newNodeDetailItem(nodeInventoryModel(item), item.EnabledProtocolCount, time.Now().UTC().Add(-nodeOnlineWindow))
 	detail.TrafficUsage = item.TrafficUsage
+	link := h.controlLinkHub().Status(detail.ID)
+	detail.ControlLinkOnline = link.Online
+	detail.ControlLinkConnectedAt = link.ConnectedAt
 	OK(w, detail)
 }
 
 func nodeInventoryModel(item networkcap.NodeInventoryItem) model.Node {
 	r := item.Node
-	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHJumpNodeID: r.SSHJumpNodeID, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, ControlPullLastSeenAt: r.ControlPullLastSeenAt, ControlPullOnline: r.ControlPullOnline, ControlPullSupported: r.ControlPullSupported, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	node := model.Node{ID: r.ID, Name: r.Name, Region: r.Region, Address: r.Address, NodeCredentialPrefix: r.NodeCredentialPrefix, NodeCredentialRevokedAt: r.NodeCredentialRevokedAt, CommunicationProtocol: r.CommunicationProtocol, Status: r.Status, LifecycleStatus: r.LifecycleStatus, ArchivedAt: r.ArchivedAt, Config: r.Config, IsEnabled: r.IsEnabled, Remark: r.Remark, IsOnline: r.IsOnline, LastSeenAt: r.LastSeenAt, LastSyncAt: r.LastSyncAt, Version: r.Version, SSHHost: r.SSHHost, SSHPort: r.SSHPort, SSHUser: r.SSHUser, SSHAuthMethod: r.SSHAuthMethod, SSHPrivilegeMode: r.SSHPrivilegeMode, SSHPrivilegeConfigured: r.SSHPrivilegeConfigured, SSHHostKeyFingerprint: r.SSHHostKeyFingerprint, SSHJumpNodeID: r.SSHJumpNodeID, SSHVerifiedAt: r.SSHVerifiedAt, ConnectorLastSeenAt: r.ConnectorLastSeenAt, ConnectorOnline: r.ConnectorOnline, UptimeSeconds: r.UptimeSeconds, ActiveFlows: r.ActiveFlows, BytesUp: r.BytesUp, BytesDown: r.BytesDown, TrafficSecretPrefix: r.TrafficSecretPrefix, TrafficSecretRevokedAt: r.TrafficSecretRevokedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	node.ObservationKnown = r.Observation.Known
 	node.ObservationSource = r.Observation.Source
 	node.ObservationLatestSourceKnown = r.Observation.LatestSourceKnown
@@ -2520,7 +2526,7 @@ func (h *handlers) endpointDeliversSubscriptionCredential(endpoint model.Protoco
 	switch strings.ToLower(strings.TrimSpace(endpoint.Protocol)) {
 	case "mieru":
 		return endpoint.MieruPrincipalReady
-	case "trojan", "hysteria2":
+	case "trojan", "hysteria2", "anytls", "tuic":
 		return endpoint.ManagedPrincipalReady
 	default:
 		return h.protocolUsesSubscriptionCredential(endpoint.Protocol)
@@ -3181,6 +3187,18 @@ func validateNodeProtocolConfigs(protocol, serverConfig, clientConfig string) er
 			fields["client_config"] = "Mieru 客户端配置的 type 必须为 mieru。"
 		}
 	}
+	if len(fields) == 0 {
+		if rawSniff, exists := serverObject["sniff"]; exists {
+			if _, ok := rawSniff.(bool); !ok {
+				fields["config"] = "服务端配置的 sniff 必须是布尔值。"
+			}
+		}
+		if rawOverride, exists := serverObject["sniff_override_destination"]; exists {
+			if _, ok := rawOverride.(bool); !ok {
+				fields["config"] = "服务端配置的 sniff_override_destination 必须是布尔值。"
+			}
+		}
+	}
 	if len(fields) == 0 && strings.EqualFold(protocol, "vless") {
 		if err := validateVLESSRealityConfigs(serverObject, clientObject); err != nil {
 			return err
@@ -3210,8 +3228,11 @@ func validateProtocolTransportConfigs(protocol string, server, client map[string
 	if err != nil {
 		return validationError("协议配置校验失败。", map[string]string{"client_config": err.Error()})
 	}
+	if protocol == "vmess" && serverKind != "tcp" && serverKind != "ws" && serverKind != "grpc" {
+		return validationError("协议配置校验失败。", map[string]string{"config": "VMess 仅支持 TCP、WebSocket 或 gRPC 传输方式。"})
+	}
 	if serverKind != clientKind {
-		return validationError("协议配置校验失败。", map[string]string{"client_config": "服务端与客户端必须使用相同的 TCP、WebSocket 或 gRPC 传输方式。"})
+		return validationError("协议配置校验失败。", map[string]string{"client_config": "服务端与客户端必须使用相同的传输方式。"})
 	}
 	if protocol == "vless" && serverKind != "tcp" && (server["reality"] != nil || client["reality"] != nil) {
 		return validationError("协议配置校验失败。", map[string]string{"config": "VLESS Reality 仅支持原始 TCP。"})
@@ -3241,23 +3262,78 @@ func validateProtocolTransportConfigs(protocol string, server, client map[string
 		if strings.Join(serverNames, "\x00") != strings.Join(clientNames, "\x00") {
 			return validationError("协议配置校验失败。", map[string]string{"client_config": "gRPC Service Name 必须与服务端一致。"})
 		}
+	case "h2", "http_upgrade", "split_http":
+		serverPath, serverHost, serverMode, err := httpLikeTransportFields(serverKind, server[serverKind])
+		if err != nil {
+			return validationError("协议配置校验失败。", map[string]string{"config": err.Error()})
+		}
+		clientPath, clientHost, clientMode, err := httpLikeTransportFields(serverKind, client[serverKind])
+		if err != nil {
+			return validationError("协议配置校验失败。", map[string]string{"client_config": err.Error()})
+		}
+		if serverPath != clientPath || serverHost != clientHost {
+			return validationError("协议配置校验失败。", map[string]string{"client_config": "传输路径和 Host 必须与服务端一致。"})
+		}
+		if serverKind == "split_http" && serverMode != "" && clientMode != "" && serverMode != clientMode {
+			return validationError("协议配置校验失败。", map[string]string{"client_config": "SplitHTTP (XHTTP) 模式必须与服务端一致。"})
+		}
 	}
 	return nil
 }
 
 func selectableTransportKind(config map[string]interface{}) (string, error) {
-	hasWS := config["ws"] != nil
-	hasGRPC := config["grpc"] != nil
-	if hasWS && hasGRPC {
-		return "", errors.New("WebSocket 与 gRPC 不能同时启用。")
+	selected := make([]string, 0, 2)
+	for _, key := range []string{"ws", "grpc", "h2", "http_upgrade", "split_http"} {
+		if config[key] != nil {
+			selected = append(selected, key)
+		}
 	}
-	if hasWS {
-		return "ws", nil
+	if len(selected) > 1 {
+		return "", errors.New("只能启用一种附加传输方式（ws / grpc / h2 / http_upgrade / split_http）。")
 	}
-	if hasGRPC {
-		return "grpc", nil
+	if len(selected) == 1 {
+		return selected[0], nil
 	}
 	return "tcp", nil
+}
+
+func httpLikeTransportFields(kind string, value interface{}) (string, string, string, error) {
+	config, ok := value.(map[string]interface{})
+	if !ok {
+		return "", "", "", fmt.Errorf("%s 配置必须是 JSON 对象。", kind)
+	}
+	path := "/"
+	if configured, exists := config["path"]; exists && configured != nil {
+		raw, ok := configured.(string)
+		if !ok || !strings.HasPrefix(strings.TrimSpace(raw), "/") {
+			return "", "", "", fmt.Errorf("%s 路径必须以 / 开头。", kind)
+		}
+		path = strings.TrimSpace(raw)
+	}
+	host := ""
+	if configured, exists := config["host"]; exists && configured != nil {
+		raw, ok := configured.(string)
+		if !ok {
+			return "", "", "", fmt.Errorf("%s host 必须是字符串。", kind)
+		}
+		host = strings.TrimSpace(raw)
+	}
+	mode := ""
+	if kind == "split_http" {
+		if configured, exists := config["mode"]; exists && configured != nil {
+			raw, ok := configured.(string)
+			if !ok {
+				return "", "", "", errors.New("split_http mode 必须是字符串。")
+			}
+			mode = strings.ToLower(strings.TrimSpace(raw))
+			switch mode {
+			case "", "auto", "packet-up", "stream-up", "stream-one":
+			default:
+				return "", "", "", errors.New("split_http mode 仅支持 auto、packet-up、stream-up 或 stream-one。")
+			}
+		}
+	}
+	return path, host, mode, nil
 }
 
 func websocketTransportFields(value interface{}) (string, string, error) {

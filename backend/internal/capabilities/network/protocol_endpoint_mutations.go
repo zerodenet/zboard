@@ -338,7 +338,7 @@ func (s ProtocolEndpointMutations) Save(ctx context.Context, actor uint, before 
 	}
 	effects := ClassifyProtocolEndpointChange(previous, record, beforeManagedCertificateID(before), managedCertificateID)
 	if previous == nil || previous.NodeID != record.NodeID || !strings.EqualFold(previous.Protocol, record.Protocol) ||
-		(effects.PublishStatus == ProtocolEndpointPublishQueued && record.Protocol != "trojan" && record.Protocol != "hysteria2") {
+		(effects.PublishStatus == ProtocolEndpointPublishQueued && record.Protocol != "trojan" && record.Protocol != "hysteria2" && record.Protocol != "anytls" && record.Protocol != "tuic") {
 		record.ManagedPrincipalReady = false
 	}
 	return s.Repository.CommitProtocolEndpointMutation(ctx, actor, before, ProtocolEndpointMutationChange{
@@ -368,7 +368,7 @@ func validateProtocolEndpointMutationRequest(request ProtocolEndpointMutationReq
 		fields["multiplier_milli"] = "流量倍率必须大于 0 且不超过 100。"
 	}
 	switch request.Protocol {
-	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru":
+	case "vmess", "vless", "trojan", "shadowsocks", "hysteria2", "mieru", "anytls", "tuic":
 	default:
 		fields["protocol"] = "请选择受支持的协议类型。"
 	}

@@ -34,6 +34,8 @@ func randomToken() string {
 	return hex.EncodeToString(b[:])
 }
 func (m *Manager) invalidate(id string) {
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
 	for token, s := range m.sessions {
 		if s.PluginID == id {
 			delete(m.sessions, token)
@@ -41,13 +43,8 @@ func (m *Manager) invalidate(id string) {
 	}
 }
 func (m *Manager) CreateSession(id, pageID, surface string, userID uint, admin, configuration bool) (Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.guard(m.db); err != nil {
 		return Session{}, err
-	}
-	if len(m.sessions) >= 2048 {
-		return Session{}, errors.New("too many active plugin sessions")
 	}
 	v, err := m.load(id)
 	if err != nil {
@@ -92,18 +89,21 @@ func (m *Manager) CreateSession(id, pageID, surface string, userID uint, admin, 
 	}
 	s := Session{Token: randomToken(), BridgeToken: randomToken(), PluginID: id, PageID: pageID, Surface: surface, Purpose: purpose, Entrypoint: v.Manifest.Components.UI[surface], Generation: v.Generation, ExpiresAt: time.Now().Add(10 * time.Minute), UserID: userID}
 	s.URL = "/api/v1/plugin-assets/" + s.Token + "/" + s.Entrypoint + "#bridge_token=" + s.BridgeToken
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	if m.lost.Load() {
+		return Session{}, ErrUnavailable
+	}
+	if len(m.sessions) >= 2048 {
+		return Session{}, errors.New("too many active plugin sessions")
+	}
 	m.sessions[s.Token] = s
 	return s, nil
 }
 
 func (m *Manager) CreateSlotSession(id, slotID, slot, surface string, userID uint, admin bool, targetUserID uint) (Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.guard(m.db); err != nil {
 		return Session{}, err
-	}
-	if len(m.sessions) >= 2048 {
-		return Session{}, errors.New("too many active plugin sessions")
 	}
 	v, err := m.load(id)
 	if err != nil {
@@ -136,12 +136,18 @@ func (m *Manager) CreateSlotSession(id, slotID, slot, surface string, userID uin
 	}
 	s := Session{Token: randomToken(), BridgeToken: randomToken(), PluginID: id, SlotID: slotID, Slot: slot, Surface: surface, Purpose: "slot", Entrypoint: found.Entrypoint, Generation: v.Generation, ExpiresAt: time.Now().Add(10 * time.Minute), UserID: userID, TargetUserID: targetUserID}
 	s.URL = "/api/v1/plugin-assets/" + s.Token + "/" + s.Entrypoint + "#bridge_token=" + s.BridgeToken
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	if m.lost.Load() {
+		return Session{}, ErrUnavailable
+	}
+	if len(m.sessions) >= 2048 {
+		return Session{}, errors.New("too many active plugin sessions")
+	}
 	m.sessions[s.Token] = s
 	return s, nil
 }
 func (m *Manager) CheckSession(token string, userID uint, admin bool) (Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, err := m.session(token)
 	if err != nil {
 		return s, err
@@ -149,12 +155,20 @@ func (m *Manager) CheckSession(token string, userID uint, admin bool) (Session, 
 	if s.UserID != userID || (s.Surface == "admin" && !admin) {
 		return Session{}, ErrInvalidSession
 	}
-	s.ExpiresAt = time.Now().Add(10 * time.Minute)
-	m.sessions[token] = s
-	return s, nil
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	current, ok := m.sessions[token]
+	if !ok || m.lost.Load() || current.Generation != s.Generation {
+		return Session{}, ErrInvalidSession
+	}
+	current.ExpiresAt = time.Now().Add(10 * time.Minute)
+	m.sessions[token] = current
+	return current, nil
 }
 func (m *Manager) session(token string) (Session, error) {
+	m.sessionMu.RLock()
 	s, ok := m.sessions[token]
+	m.sessionMu.RUnlock()
 	if m.lost.Load() {
 		return Session{}, ErrUnavailable
 	}
@@ -189,8 +203,6 @@ func (m *Manager) session(token string) (Session, error) {
 	return s, nil
 }
 func (m *Manager) Asset(token, filename string) ([]byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, err := m.session(token)
 	if err != nil {
 		return nil, err
@@ -295,8 +307,8 @@ func (m *Manager) Pages(surface string, userID uint, admin bool) ([]CatalogPage,
 }
 
 func (m *Manager) RevokeSession(token string, userID uint) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
 	if s, ok := m.sessions[token]; ok && s.UserID == userID {
 		delete(m.sessions, token)
 	}

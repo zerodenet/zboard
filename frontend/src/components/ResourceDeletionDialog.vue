@@ -40,7 +40,7 @@ import UiButton from './UiButton.vue'
 
 const kindLabels: Record<ResourceDeletionKind, string> = {
   protocol: '协议服务',
-  entry: '前置入口',
+  entry: '协议服务',
   'node-group': '权限组',
   plan: '套餐',
   'plan-sku': '销售规格',
