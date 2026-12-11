@@ -5,8 +5,70 @@ on:
     branches: ["main", "develop"]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      rust: ${{ steps.filter.outputs.rust }}
+      compose: ${{ steps.filter.outputs.compose }}
+      contract: ${{ steps.filter.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed areas
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          all_true() {
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+            echo "contract=true" >> "$GITHUB_OUTPUT"
+          }
+          if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            all_true
+            exit 0
+          fi
+          BASE=""
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          elif [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            all_true
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only "$BASE" HEAD || true)"
+          if [ -z "$CHANGED" ]; then
+            all_true
+            exit 0
+          fi
+          check() {
+            if printf '%s\n' "$CHANGED" | grep -Eq "$1"; then
+              echo "$2=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$2=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          check '^(backend/|examples/|frontend/src/api/testdata/|scripts/mysql_|\.github/workflows/ci\.yml$)' backend
+          check '^(frontend/|\.github/workflows/ci\.yml$)' frontend
+          check '^(tools/zrs-compiler/|\.github/workflows/ci\.yml$)' rust
+          check '^(deploy/|scripts/|\.github/workflows/ci\.yml$)' compose
+          check '^(backend/api/openapi\.yaml$|\.github/workflows/ci\.yml$)' contract
+
   backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -44,11 +106,13 @@ jobs:
         run: go build ./cmd/zboard
 
   mysql:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     services:
       mysql:
         image: mysql:8.4
@@ -57,6 +121,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
+          --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pzboard-ci-root"
           --health-interval=5s
           --health-timeout=5s
@@ -97,6 +162,8 @@ jobs:
           if-no-files-found: error
 
   zrs-compiler:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -114,6 +181,8 @@ jobs:
         run: cargo build --release
 
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -141,6 +210,8 @@ jobs:
         run: pnpm build
 
   compose:
+    needs: changes
+    if: needs.changes.outputs.compose == 'true'
     runs-on: ubuntu-latest
     env:
       ZBOARD_IMAGE_TAG: v0.0.1-validation
@@ -237,6 +308,8 @@ jobs:
           grep -q 'target: /var/lib/zboard/data$' deploy/docker/docker-compose.sqlite.yml
 
   contract:
+    needs: changes
+    if: needs.changes.outputs.contract == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

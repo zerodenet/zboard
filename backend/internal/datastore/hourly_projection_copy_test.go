@@ -19,7 +19,7 @@ func hourlyCopyDatabase(t *testing.T, mysql bool) *gorm.DB {
 	t.Helper()
 	var db *gorm.DB
 	if mysql {
-		db, _ = hourlyMySQLFixture(t)
+		db, _ = migratedHourlyMySQLFixture(t)
 	} else {
 		var err error
 		db, err = datastore.OpenWithDriver(datastore.DriverSQLite, filepath.Join(t.TempDir(), "hourly-copy.db"))

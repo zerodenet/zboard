@@ -60,8 +60,10 @@ func (s GroupCredentialReconciliation) ReconcileGroup(ctx context.Context, group
 		}
 		if len(groupEndpointIDs) > 0 {
 			var lockedEndpoints []model.ProtocolEndpoint
-			if err := credentialstore.CurrentResourceReadError(tx.Clauses(credentialstore.CurrentResourceReadLock(tx)).
-				Select("id").
+			if err := credentialstore.CurrentResourceReadError(tx.Unscoped().
+				Model(&model.ProtocolEndpoint{}).
+				Clauses(credentialstore.CurrentResourceReadLock(tx)).
+				Select("id, is_active, service_kind").
 				Where("id IN ?", groupEndpointIDs).
 				Order("id ASC").
 				Find(&lockedEndpoints).Error); err != nil {

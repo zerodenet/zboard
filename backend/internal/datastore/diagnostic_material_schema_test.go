@@ -24,19 +24,19 @@ func diagnosticSchemaDB(t *testing.T, mysql bool) *gorm.DB {
 	t.Helper()
 	var db *gorm.DB
 	if mysql {
-		db, _ = hourlyMySQLFixture(t)
-	} else {
-		var err error
-		db, err = datastore.OpenWithDriver("sqlite", filepath.Join(t.TempDir(), "diagnostic-schema.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		pool, err := db.DB()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = pool.Close() })
+		db, _ = migratedHourlyMySQLFixture(t)
+		return db
 	}
+	var err error
+	db, err = datastore.OpenWithDriver("sqlite", filepath.Join(t.TempDir(), "diagnostic-schema.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
 	if err := datastore.RunMigrations(db); err != nil {
 		t.Fatal(err)
 	}
