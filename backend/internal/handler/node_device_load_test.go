@@ -139,3 +139,44 @@ func TestNodeDeviceLoadPruneKeepsRecentAssets(t *testing.T) {
 		t.Fatalf("unexpected retained rows: %+v, %v", rows, err)
 	}
 }
+
+func TestControlLinkPublicationPreservesDeviceLoadForMatchingKernel(t *testing.T) {
+	h, _ := newPublishFixture(t)
+	ctx := t.Context()
+	node, err := h.loadNode(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := newZeroControlLinkSession(node.ID, node.AssetTag, "node-1", "zero.api.v2", "v0.1.0", "test-core", nil)
+	hub := h.controlLinkHub()
+	hub.Register(node.ID, session)
+	defer hub.Unregister(node.ID, session)
+	const sha = "installed-binary"
+	if err := h.services.NodeDeviceLoad.SetCapability(ctx, node, sha, true, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		current, err := h.loadNode(node.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, err := h.resolvePublicationKernelProbe(ctx, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := h.deviceLoadForPublication(ctx, current, probe); got != want {
+			t.Fatalf("device load enabled = %t, want %t (probe SHA %q)", got, want, probe.BinarySHA256)
+		}
+	}
+	check(false)
+	state := model.NodeKernelState{NodeID: node.ID, InstalledVersion: "0.1.0", InstalledSHA256: sha}
+	if err := h.db.Create(&state).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := h.db.Model(&state).Update("installed_sha256", "different-binary").Error; err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

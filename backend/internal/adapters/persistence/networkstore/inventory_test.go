@@ -42,6 +42,10 @@ func TestRuntimeNodesUsesOneBatchQuery(t *testing.T) {
 	if err := db.Create(&nodes).Error; err != nil {
 		t.Fatal(err)
 	}
+	state := model.NodeKernelState{NodeID: nodes[0].ID, InstalledSHA256: "installed", AppliedConfigSHA256: "applied"}
+	if err := db.Create(&state).Error; err != nil {
+		t.Fatal(err)
+	}
 	counter := &inventoryQueryCounter{Interface: db.Logger}
 	queryDB := db.Session(&gorm.Session{Logger: counter})
 	rows, err := (Inventory{DB: queryDB}).RuntimeNodes(context.Background(), []uint{nodes[0].ID, nodes[1].ID})
@@ -50,6 +54,13 @@ func TestRuntimeNodesUsesOneBatchQuery(t *testing.T) {
 	}
 	if got := counter.count.Load(); got != 1 {
 		t.Fatalf("runtime node query count = %d, want 1", got)
+	}
+	kernel := rows[nodes[0].ID].KernelState
+	if kernel == nil || kernel.InstalledSHA256 != state.InstalledSHA256 || kernel.AppliedConfigSHA256 != state.AppliedConfigSHA256 {
+		t.Fatalf("missing runtime kernel identity: %+v", kernel)
+	}
+	if rows[nodes[1].ID].KernelState != nil {
+		t.Fatal("node without an installed kernel acquired a kernel state")
 	}
 	if rows[nodes[0].ID].NodeCredentialCiphertext != "secret-a" || rows[nodes[1].ID].NodeCredentialCiphertext != "secret-b" {
 		t.Fatalf("runtime nodes = %+v", rows)

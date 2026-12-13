@@ -159,9 +159,16 @@ func (s Inventory) Node(ctx context.Context, id uint) (network.NodeInventoryItem
 	}
 	return items[0], nil
 }
+
+func (s Inventory) runtimeNodeQuery(ctx context.Context) *gorm.DB {
+	// Keep the installed binary identity for control-link publications. Selecting
+	// nodes.* excludes the observation fields populated only by inventory queries.
+	return s.DB.WithContext(ctx).Select("nodes.*").Joins("KernelState")
+}
+
 func (s Inventory) RuntimeNode(ctx context.Context, id uint) (network.NodeRuntimeRecord, error) {
 	var row model.Node
-	if err := s.DB.WithContext(ctx).First(&row, id).Error; err != nil {
+	if err := s.runtimeNodeQuery(ctx).First(&row, id).Error; err != nil {
 		return network.NodeRuntimeRecord{}, inventoryError(err)
 	}
 	return runtimeNodeRecord(row), nil
@@ -173,7 +180,7 @@ func (s Inventory) RuntimeNodes(ctx context.Context, ids []uint) (map[uint]netwo
 		return result, nil
 	}
 	var rows []model.Node
-	if err := s.DB.WithContext(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := s.runtimeNodeQuery(ctx).Where("nodes.id IN ?", ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -238,8 +245,20 @@ func (s Inventory) SubscriptionDeliveryRelations(ctx context.Context, groupIDs [
 
 func runtimeNodeRecord(row model.Node) network.NodeRuntimeRecord {
 	snapshot := nodeAdministrationSnapshot(row)
-	return network.NodeRuntimeRecord{
-		AssetTag: row.AssetTag, Node: snapshot.Node, NodeCredentialCiphertext: snapshot.NodeCredentialCiphertext, SSHPwdCiphertext: snapshot.SSHPwdCiphertext, SSHPrivateKeyPassphraseCiphertext: snapshot.SSHPassphraseCiphertext, SSHPrivilegePasswordCiphertext: snapshot.SSHPrivilegeCiphertext, TrafficSecretCiphertext: snapshot.TrafficSecretCiphertext}
+	record := network.NodeRuntimeRecord{
+		AssetTag:                          row.AssetTag,
+		Node:                              snapshot.Node,
+		NodeCredentialCiphertext:          snapshot.NodeCredentialCiphertext,
+		SSHPwdCiphertext:                  snapshot.SSHPwdCiphertext,
+		SSHPrivateKeyPassphraseCiphertext: snapshot.SSHPassphraseCiphertext,
+		SSHPrivilegePasswordCiphertext:    snapshot.SSHPrivilegeCiphertext,
+		TrafficSecretCiphertext:           snapshot.TrafficSecretCiphertext,
+	}
+	if row.KernelState != nil {
+		state := nodeKernelRecord(*row.KernelState)
+		record.KernelState = &state
+	}
+	return record
 }
 
 func (s Inventory) endpointQuery(ctx context.Context, input network.ProtocolEndpointInventoryQuery) *gorm.DB {
