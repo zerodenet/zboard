@@ -264,3 +264,17 @@ it('draws a stable zero line and lets touch users inspect a bucket', async () =>
  expect(document.body.querySelector('.ui-tooltip-content')?.textContent).toContain('实收金额 ¥0.00')
  expect(wrapper.find('.trend-crosshair').exists()).toBe(true)
 })
+
+it('marks management channel ready when nodes are connected via reverse control link without SSH', async () => {
+ vi.mocked(fetchDashboardCurrent).mockResolvedValue({
+  ...structuredClone(facts),
+  active_subscriptions: 3,
+  infrastructure: { ...facts.infrastructure, nodes_total: 2, nodes_enabled: 2, connector_online: 2, control_link_online: 2, ssh_verified: 0, managed_nodes: 2, traffic_ready: 2 },
+ })
+ const wrapper = await open()
+ const text = wrapper.text()
+ expect(text).toContain('管控通道')
+ expect(text).toContain('2 反向控制')
+ expect(text).toContain('已就绪')
+ expect(text).not.toContain('未完整')
+})

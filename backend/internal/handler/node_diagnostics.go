@@ -48,11 +48,12 @@ type nodeDiagnosticProtocolResult struct {
 }
 
 type nodeDiagnosticSnapshot struct {
-	NodeID    uint                           `json:"node_id"`
-	Source    string                         `json:"source,omitempty"`
-	Status    string                         `json:"status"`
-	Checks    nodeDiagnosticChecks           `json:"checks"`
-	Protocols []nodeDiagnosticProtocolResult `json:"protocols"`
+	NodeID      uint                             `json:"node_id"`
+	Source      string                           `json:"source,omitempty"`
+	Status      string                           `json:"status"`
+	Checks      nodeDiagnosticChecks             `json:"checks"`
+	ControlLink *zeroadapter.ControlLinkSnapshot `json:"control_link,omitempty"`
+	Protocols   []nodeDiagnosticProtocolResult   `json:"protocols"`
 }
 
 type nodeDiagnosticListener struct {

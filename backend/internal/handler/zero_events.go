@@ -115,6 +115,9 @@ func (h *handlers) zeroEventHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	event, node := state.event, state.node
+	if event.EventType == "flow.started" || event.EventType == "flow.updated" || event.EventType == "flow.completed" {
+		h.observeZeroFlowEvent(node.ID, event)
+	}
 	if event.EventType == zeroadapter.DeviceLoadEvent {
 		sample, err := parseDeviceLoadSample(event)
 		if err != nil {

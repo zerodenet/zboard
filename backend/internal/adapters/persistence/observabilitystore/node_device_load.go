@@ -19,7 +19,7 @@ func (s NodeDeviceLoad) NextProbe(ctx context.Context, onlineSince, checkedBefor
 	var node model.Node
 	err := s.DB.WithContext(ctx).Select("nodes.*").
 		Joins("LEFT JOIN node_device_load_capabilities c ON c.node_id = nodes.id AND HEX(c.asset_tag) = HEX(nodes.asset_tag)").
-		Where("nodes.is_enabled = ? AND nodes.lifecycle_status = ? AND nodes.ssh_verified_at IS NOT NULL AND nodes.node_credential_revoked_at IS NULL AND nodes.node_credential_prefix <> ''", true, "active").
+		Where("nodes.is_enabled = ? AND nodes.lifecycle_status = ? AND nodes.node_credential_revoked_at IS NULL AND nodes.node_credential_prefix <> ''", true, "active").
 		Where("nodes.connector_last_seen_at >= ?", onlineSince).
 		Where("c.node_id IS NULL OR c.checked_at < ?", checkedBefore).
 		Order("c.checked_at, nodes.id").Take(&node).Error

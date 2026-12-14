@@ -66,7 +66,9 @@ type DashboardInfrastructure struct {
 	NodesTotal              int64 `json:"nodes_total"`
 	NodesEnabled            int64 `json:"nodes_enabled"`
 	ConnectorOnline         int64 `json:"connector_online"`
+	ControlLinkOnline       int64 `json:"control_link_online"`
 	SSHVerified             int64 `json:"ssh_verified"`
+	ManagedNodes            int64 `json:"managed_nodes"`
 	TrafficReady            int64 `json:"traffic_ready"`
 	ProtocolEndpoints       int64 `json:"protocol_endpoints"`
 	ActiveProtocolEndpoints int64 `json:"active_protocol_endpoints"`

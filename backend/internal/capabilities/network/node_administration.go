@@ -98,6 +98,7 @@ type NodeUpdateRequest struct {
 	Region          *string
 	Address         *string
 	Remark          *string
+	Config          *string
 	LifecycleStatus *string
 	IsEnabled       *bool
 }
@@ -192,7 +193,7 @@ func (s NodeAdministration) Update(ctx context.Context, actor uint, request Node
 			return NodeAdministrationRecord{}, nodeAdministrationValidation("is_enabled", "维护或禁用的节点不能承载对外服务。")
 		}
 	}
-	if request.Name == nil && request.Region == nil && request.Address == nil && request.Remark == nil && request.LifecycleStatus == nil && request.IsEnabled == nil {
+	if request.Name == nil && request.Region == nil && request.Address == nil && request.Remark == nil && request.Config == nil && request.LifecycleStatus == nil && request.IsEnabled == nil {
 		return NodeAdministrationRecord{}, &NodeAdministrationValidation{Message: "no valid update fields"}
 	}
 	return s.Repository.UpdateNodeAdministration(ctx, actor, request)

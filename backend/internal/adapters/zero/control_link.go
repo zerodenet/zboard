@@ -1,12 +1,40 @@
 package zero
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 )
 
 const ControlLinkWSPath = "/api/zero/control/ws"
+
+// ControlLinkExtendedProbeConfig is a minimal temporary document used to probe
+// whether a Zero kernel supports the extended `api.control.connect` fields
+// (`connect_timeout_ms`, `announce_health_on_connect`, `auto_subscribe_events`)
+// via `config.validate` without SSH.
+var ControlLinkExtendedProbeConfig = []byte(`{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[],"route":{"final":{"type":"direct"},"rules":[]},"api":{"control":{"connect":{"urls":["wss://example.invalid/api/zero/control/ws"],"api_key":"probe","source_id":"node-0","connect_timeout_ms":15000,"announce_health_on_connect":true,"auto_subscribe_events":["config.changed"]}}}}`)
+
+// ProbeControlLinkExtendedWithClient checks whether a live Zero kernel accepts
+// the extended `api.control.connect` schema over its native control API.
+func ProbeControlLinkExtendedWithClient(ctx context.Context, client *ControlClient) (bool, bool) {
+	if client == nil {
+		return false, false
+	}
+	err := client.ValidateConfigContext(ctx, ControlLinkExtendedProbeConfig)
+	if err == nil {
+		return true, true
+	}
+	var cmdErr *ControlCommandError
+	if errors.As(err, &cmdErr) {
+		msg := strings.ToLower(cmdErr.Message)
+		if strings.Contains(msg, "unknown field") || strings.Contains(msg, "invalid_argument") {
+			return false, true
+		}
+	}
+	return false, false
+}
 
 // ControlLinkURL converts ZBoard's configured HTTP(S) site_url into Zero's
 // outbound reverse control-link WebSocket URL (`wss://` or `ws://`) and
@@ -46,6 +74,14 @@ if [ -n "$load_binary" ]; then
 ZBOARD_CONTROL_LINK
     if link_result=$("$load_binary" validate "$link_probe" 2>&1); then
       printf 'ZBOARD_CONTROL_LINK=1\n'
+      cat > "$link_probe" <<'ZBOARD_CONTROL_LINK_EXT'
+{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[],"route":{"final":{"type":"direct"},"rules":[]},"api":{"control":{"connect":{"urls":["wss://example.invalid/api/zero/control/ws"],"api_key":"probe","source_id":"node-0","connect_timeout_ms":15000,"announce_health_on_connect":true,"auto_subscribe_events":["config.changed"]}}}}
+ZBOARD_CONTROL_LINK_EXT
+      if "$load_binary" validate "$link_probe" >/dev/null 2>&1; then
+        printf 'ZBOARD_CONTROL_LINK_EXTENDED=1\n'
+      else
+        printf 'ZBOARD_CONTROL_LINK_EXTENDED=0\n'
+      fi
     else
       case "$link_result" in
         *"unknown field"*connect*|*"requires Cargo feature"*connector*) printf 'ZBOARD_CONTROL_LINK=0\n' ;;

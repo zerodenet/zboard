@@ -7,6 +7,8 @@ import (
 	"math"
 	"net/url"
 	"strings"
+
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 )
 
 func validateGeneratedSubscriptionDocument(renderer string, source map[string]interface{}) error {
@@ -331,9 +333,49 @@ func validateGeneratedZeroDocument(document map[string]interface{}) error {
 	if err != nil {
 		return err
 	}
+	cidrOnlyRuleSets := make(map[string]bool)
+	if rawRuleSets, err := subscriptionObjectListAllowMissing(route["rule_sets"], "Zero route.rule_sets"); err == nil {
+		for _, rs := range rawRuleSets {
+			tag := subscriptionRequiredString(rs, "tag")
+			if tag == "" {
+				continue
+			}
+			behavior := strings.ToLower(strings.TrimSpace(subscriptionOptionalString(rs, "behavior")))
+			format := strings.ToLower(strings.TrimSpace(subscriptionOptionalString(rs, "format")))
+			cidrOnly, _ := rs["cidr_only"].(bool)
+			if cidrOnly || behavior == "ipcidr" || behavior == "ip-cidr" || format == "cidr_list" || format == "cidr-list" {
+				cidrOnlyRuleSets[tag] = true
+			}
+		}
+	}
 	for index, rule := range rules {
+		if condObj, ok := rule["condition"].(map[string]interface{}); ok {
+			if err := zeroadapter.ValidateZeroRouteCondition(condObj, zeroadapter.RouteConditionValidationOptions{}); err != nil {
+				return fmt.Errorf("Zero route.rules[%d].condition: %w", index, err)
+			}
+		}
 		if err := validateZeroRouteAction(rule["action"], fmt.Sprintf("Zero route.rules[%d].action", index), targets); err != nil {
 			return err
+		}
+	}
+	if dnsObj, ok := document["dns"].(map[string]interface{}); ok && dnsObj != nil {
+		if rawDispatch, exists := dnsObj["dispatch"]; exists && rawDispatch != nil {
+			dispatchRules, err := subscriptionObjectListAllowMissing(rawDispatch, "Zero dns.dispatch")
+			if err != nil {
+				return err
+			}
+			for index, item := range dispatchRules {
+				condObj, ok := item["condition"].(map[string]interface{})
+				if !ok {
+					return fmt.Errorf("Zero dns.dispatch[%d].condition 必须是对象", index)
+				}
+				if err := zeroadapter.ValidateZeroRouteCondition(condObj, zeroadapter.RouteConditionValidationOptions{
+					DNSDispatch:      true,
+					CIDROnlyRuleSets: cidrOnlyRuleSets,
+				}); err != nil {
+					return fmt.Errorf("Zero dns.dispatch[%d].condition: %w", index, err)
+				}
+			}
 		}
 	}
 	return nil

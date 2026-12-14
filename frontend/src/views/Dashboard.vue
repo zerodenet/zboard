@@ -416,9 +416,19 @@ const infrastructure = computed(() => {
   if (!current.value) return []
   const infra = current.value.infrastructure
   const offline = current.value.attention.nodes_offline
+  const controlOnline = infra.control_link_online ?? 0
+  const managedNodes = infra.managed_nodes ?? Math.max(infra.ssh_verified, controlOnline)
+  const channelValue = controlOnline > 0 && infra.ssh_verified > 0
+    ? `${formatNumber(managedNodes)} 已就绪`
+    : controlOnline > 0
+      ? `${formatNumber(controlOnline)} 反向控制`
+      : `${formatNumber(infra.ssh_verified)} SSH 已验证`
+  const channelDesc = controlOnline > 0
+    ? `反向控制在线 ${formatNumber(controlOnline)} 台 · SSH 已验证 ${formatNumber(infra.ssh_verified)} 台（反向控制节点免 SSH）`
+    : '已验证 SSH 凭证或建立反向控制通道的节点'
   return [
     { label: '节点运行', value: `${formatNumber(infra.connector_online)} / ${formatNumber(infra.nodes_enabled)}`, status: offline > 0 ? '需处理' : '正常', tone: offline > 0 ? 'danger' as const : 'success' as const, description: 'Connector 当前在线 / 已启用节点', to: '/admin/nodes' },
-    { label: 'SSH 运维通道', value: `${formatNumber(infra.ssh_verified)} 已验证`, status: infra.nodes_total > 0 && infra.ssh_verified < infra.nodes_total ? '未完整' : '已就绪', tone: infra.nodes_total > 0 && infra.ssh_verified < infra.nodes_total ? 'warning' as const : 'success' as const, description: '已验证凭证并固定主机身份的节点', to: '/admin/nodes' },
+    { label: '管控通道', value: channelValue, status: infra.nodes_total > 0 && managedNodes < infra.nodes_total ? '未完整' : '已就绪', tone: infra.nodes_total > 0 && managedNodes < infra.nodes_total ? 'warning' as const : 'success' as const, description: channelDesc, to: '/admin/nodes' },
     { label: '流量上报凭证', value: `${formatNumber(infra.traffic_ready)} 已配置`, status: infra.nodes_total > 0 && infra.traffic_ready < infra.nodes_total ? '未完整' : '已就绪', tone: infra.nodes_total > 0 && infra.traffic_ready < infra.nodes_total ? 'warning' as const : 'success' as const, description: '已配置可信流量上报的节点', to: '/admin/nodes' },
     { label: '协议交付', value: `${formatNumber(infra.active_protocol_endpoints)} / ${formatNumber(infra.protocol_endpoints)}`, status: infra.active_protocol_endpoints > 0 ? '可用' : '未就绪', tone: infra.active_protocol_endpoints > 0 ? 'success' as const : 'warning' as const, description: '已启用协议端点 / 全部协议端点', to: '/admin/protocols' },
     { label: '配置发布', value: infra.unresolved_deployments ? `${formatNumber(infra.unresolved_deployments)} 未恢复` : '已收敛', status: infra.unresolved_deployments ? '需处理' : '正常', tone: infra.unresolved_deployments ? 'danger' as const : 'success' as const, description: '只统计每个协议端点最新一次发布仍然失败的状态', to: '/admin/protocols?deployment=failed' },
@@ -428,10 +438,12 @@ const infrastructure = computed(() => {
 const readiness = computed(() => {
   if (!current.value) return []
   const infra = current.value.infrastructure
+  const controlOnline = infra.control_link_online ?? 0
+  const managedNodes = infra.managed_nodes ?? Math.max(infra.ssh_verified, controlOnline)
   return [
     { label: '登记运行主机', description: `${formatNumber(infra.nodes_total)} 台主机已纳入平台`, complete: infra.nodes_total > 0, to: '/admin/nodes' },
     { label: '建立 Zero 主动连接', description: `${formatNumber(infra.connector_online)} 台在两分钟窗口内有 Connector 心跳`, complete: infra.connector_online > 0, to: '/admin/nodes' },
-    { label: '验证 SSH 运维通道', description: `${formatNumber(infra.ssh_verified)} 台已验证 SSH 主机身份`, complete: infra.ssh_verified > 0, to: '/admin/nodes' },
+    { label: '建立节点管控通道', description: controlOnline > 0 ? `${formatNumber(controlOnline)} 台反向控制在线 · ${formatNumber(infra.ssh_verified)} 台已验证 SSH` : `${formatNumber(infra.ssh_verified)} 台已验证 SSH 主机身份`, complete: managedNodes > 0, to: '/admin/nodes' },
     { label: '配置流量上报凭证', description: `${formatNumber(infra.traffic_ready)} 台具备可信上报凭证`, complete: infra.traffic_ready > 0, to: '/admin/nodes' },
     { label: '登记协议交付资源', description: `${formatNumber(infra.active_protocol_endpoints)} 个已启用，共 ${formatNumber(infra.protocol_endpoints)} 个端点`, complete: infra.active_protocol_endpoints > 0, to: '/admin/protocols' },
     { label: '建立销售与交付链路', description: `${formatNumber(infra.published_plans)} 个已发布商品`, complete: infra.published_plans > 0, to: '/admin/plans' },

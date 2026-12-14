@@ -104,6 +104,9 @@ func (s NodeAdministration) UpdateNodeAdministration(ctx context.Context, actor 
 		if request.Remark != nil {
 			updates["remark"] = *request.Remark
 		}
+		if request.Config != nil {
+			updates["config"] = *request.Config
+		}
 		if request.LifecycleStatus != nil {
 			updates["lifecycle_status"] = *request.LifecycleStatus
 			if *request.LifecycleStatus != "active" {

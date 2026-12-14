@@ -96,6 +96,7 @@ type RuntimePortForward struct {
 type RuntimeConfigurationSnapshot struct {
 	PortForwards   []RuntimePortForward
 	SiteURL        string
+	NodeConfig     string
 	Endpoints      []RuntimeConfigurationEndpoint
 	NetworkEntries []RuntimeConfigurationNetworkEntry
 }

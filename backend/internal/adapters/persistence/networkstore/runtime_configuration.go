@@ -25,6 +25,12 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			return err
 		}
 		result.SiteURL = installation.SiteURL
+		var nodeRow struct {
+			Config string
+		}
+		if err := tx.Model(&model.Node{}).Select("config").Where("id = ?", nodeID).Take(&nodeRow).Error; err == nil {
+			result.NodeConfig = nodeRow.Config
+		}
 		if err := tx.Model(&model.PortForward{}).Select("id, listen_address, port, target_address, target_port").
 			Where("node_id = ? AND enabled = ?", nodeID, true).Order("id ASC").Scan(&result.PortForwards).Error; err != nil {
 			return err

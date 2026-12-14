@@ -24,8 +24,15 @@ type RuntimeConfigurationRenderRequest struct {
 	SuppressMieruFallback bool
 	DeviceLoad            bool
 	ControlLink           bool
-	Now                   time.Time
-	Snapshot              network.RuntimeConfigurationSnapshot
+	// ControlLinkOptions optionally overrides api.control.connect tuning fields
+	// (`connect_timeout_ms`, `announce_health_on_connect`, `auto_subscribe_events`).
+	// When nil, options are loaded from Snapshot.NodeConfig["control_link"] if set.
+	ControlLinkOptions *ControlLinkConnectOptions
+	// SuppressControlLinkExtended omits the newer api.control.connect fields
+	// when a binary probe explicitly confirmed they are unsupported.
+	SuppressControlLinkExtended bool
+	Now                         time.Time
+	Snapshot                    network.RuntimeConfigurationSnapshot
 }
 
 type RuntimeConfigurationRenderer struct {
@@ -49,12 +56,52 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		return nil, "", errors.New("Zero connector credential is unavailable")
 	}
 	now := request.Now.UTC()
+	nodeZeroCfg, err := ParseAndValidateNodeZeroConfig(request.Snapshot.NodeConfig)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid node Zero configuration: %w", err)
+	}
+	controlLinkOpts := request.ControlLinkOptions
+	if controlLinkOpts == nil {
+		controlLinkOpts = nodeZeroCfg.ControlLink
+	}
+	if err := ValidateControlLinkConnectOptions(controlLinkOpts); err != nil {
+		return nil, "", fmt.Errorf("invalid node control_link configuration: %w", err)
+	}
+	if request.SuppressControlLinkExtended {
+		controlLinkOpts = nil
+	}
 	inbounds := make([]map[string]interface{}, 0, len(request.Snapshot.Endpoints))
+	routeCfg := map[string]interface{}{"rules": make([]interface{}, 0), "final": map[string]interface{}{"type": "direct"}}
+	if nodeZeroCfg.RoutePolicy != nil {
+		if nodeZeroCfg.RoutePolicy.ASNDatabase != "" {
+			routeCfg["asn_database"] = nodeZeroCfg.RoutePolicy.ASNDatabase
+		}
+		if len(nodeZeroCfg.RoutePolicy.Rules) > 0 {
+			policyRules := make([]interface{}, 0, len(nodeZeroCfg.RoutePolicy.Rules))
+			for _, rule := range nodeZeroCfg.RoutePolicy.Rules {
+				policyRules = append(policyRules, map[string]interface{}{
+					"condition": rule.Condition,
+					"action":    rule.Action,
+				})
+			}
+			routeCfg["rules"] = policyRules
+		}
+	}
 	config := map[string]interface{}{
 		"inbounds":  inbounds,
 		"outbounds": make([]interface{}, 0),
 		"mode":      map[string]interface{}{"type": "rule"},
-		"route":     map[string]interface{}{"rules": make([]interface{}, 0), "final": map[string]interface{}{"type": "direct"}},
+		"route":     routeCfg,
+	}
+	if nodeZeroCfg.RoutePolicy != nil && len(nodeZeroCfg.RoutePolicy.DNSDispatch) > 0 {
+		dispatch := make([]interface{}, 0, len(nodeZeroCfg.RoutePolicy.DNSDispatch))
+		for _, item := range nodeZeroCfg.RoutePolicy.DNSDispatch {
+			dispatch = append(dispatch, map[string]interface{}{
+				"condition": item.Condition,
+				"server":    item.Server,
+			})
+		}
+		config["dns"] = map[string]interface{}{"dispatch": dispatch}
 	}
 	loadedPools := map[uint]*loadedPoolGraph{}
 	for _, endpoint := range request.Snapshot.Endpoints {
@@ -155,7 +202,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 	}
 	config["inbounds"] = inbounds
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
-		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink)
+		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
 		config["push"] = map[string]interface{}{
@@ -729,10 +776,10 @@ func (r RuntimeConfigurationRenderer) decryptNetworkPath(ciphertext, decryptMess
 }
 
 func ConnectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure bool) map[string]interface{} {
-	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false)
+	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false, nil)
 }
 
-func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool) map[string]interface{} {
+func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool, connectOpts *ControlLinkConnectOptions) map[string]interface{} {
 	events := []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"}
 	if deviceLoad {
 		events = append(events, DeviceLoadEvent)
@@ -759,6 +806,19 @@ func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecu
 			}
 			if insecure {
 				connect["allow_insecure"] = true
+			}
+			if connectOpts != nil {
+				if connectOpts.ConnectTimeoutMS != nil && *connectOpts.ConnectTimeoutMS > 0 {
+					connect["connect_timeout_ms"] = *connectOpts.ConnectTimeoutMS
+				}
+				if connectOpts.AnnounceHealthOnConnect != nil {
+					connect["announce_health_on_connect"] = *connectOpts.AnnounceHealthOnConnect
+				}
+				if connectOpts.AutoSubscribeEvents != nil {
+					sub := make([]string, len(*connectOpts.AutoSubscribeEvents))
+					copy(sub, *connectOpts.AutoSubscribeEvents)
+					connect["auto_subscribe_events"] = sub
+				}
 			}
 			apiCfg["control"] = map[string]interface{}{"connect": connect}
 		}

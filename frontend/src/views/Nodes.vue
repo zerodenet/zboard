@@ -27,13 +27,15 @@
           <div><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'detect'" @click="runBatch('detect')"><UiIcon name="search" />批量检测</UiButton><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'reconcile'" @click="openBatchKernelRollout"><UiIcon name="play" />批量升级 Zero</UiButton><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'maintenance'" @click="runBatch('maintenance')">设为维护</UiButton><UiButton variant="secondary" size="sm" type="button" :loading="bulkBusy === 'activate'" @click="runBatch('activate')">恢复启用</UiButton><UiButton variant="danger" size="sm" type="button" :loading="bulkBusy === 'disable'" @click="runBatch('disable')">批量禁用</UiButton><UiButton variant="ghost" size="sm" type="button" @click="clearSelection">清除</UiButton></div>
         </div>
       </template>
-      <TableSkeleton v-if="initialLoading && !nodes.length" label="正在加载节点资产" :columns="11" />
-      <DataTable v-else-if="nodes.length" caption="节点资产列表；可按节点、区域和最近心跳排序，选择“查看”打开节点详情" :row-count="total" :density="density" :min-width="900" selectable table-class="workbench-table">
+      <TableSkeleton v-if="initialLoading && !nodes.length" label="正在加载节点资产" :columns="9" />
+      <DataTable v-else-if="nodes.length" caption="节点资产列表；可按节点、区域和最近心跳排序，选择“查看”打开节点详情" :row-count="total" :density="density" :min-width="820" selectable table-class="workbench-table">
           <thead><tr>
             <th class="selection-column"><UiCheckbox :model-value="allPageNodesSelected" :indeterminate="pageNodeSelectionIndeterminate" :disabled="selectionAllMatching || filters.lifecycle === 'archived'" aria-label="选择当前页全部节点" @update:model-value="toggleCurrentNodePage" /></th>
             <SortableHeader field="name" label="节点" :sort-field="sortField" :direction="sortDirection" pinned="start" @sort="setSort" />
             <SortableHeader field="region" label="区域" :sort-field="sortField" :direction="sortDirection" :priority="3" @sort="setSort" />
-            <th data-column-priority="2">状态</th><th>连接</th><th data-column-priority="3">SSH</th><th data-column-priority="2">版本</th><th class="numeric-column" data-column-priority="3" title="启用的协议服务总数">服务数</th>
+            <th>连接</th>
+            <th data-column-priority="2">版本</th>
+            <th class="numeric-column" data-column-priority="3" title="启用的协议服务总数">服务数</th>
             <th class="numeric-column" data-column-priority="2" title="Zero 上报的上下行流量合计">消耗流量</th>
             <SortableHeader field="last_seen_at" label="最近心跳" :sort-field="sortField" :direction="sortDirection" :priority="3" @sort="setSort" />
             <th class="table-action-column"><span class="sr-only">操作</span></th>
@@ -41,19 +43,80 @@
           <tbody>
             <tr v-for="node in nodes" :key="node.id" :class="{ selected: selectedNode?.id === node.id, 'batch-selected': isNodeSelected(node.id) }">
               <td class="selection-column"><UiCheckbox :model-value="isNodeSelected(node.id)" :disabled="selectionAllMatching || node.lifecycle_status === 'archived'" :aria-label="`选择节点 ${node.name}`" @update:model-value="toggleNodeSelection(node.id, $event)" /></td>
-              <td class="table-primary-column"><div class="cell-title"><EntityDetailButton @click="selectNode(node)">{{ node.name }}</EntityDetailButton><EndpointAddress v-if="node.address" :address="node.address" /><span v-else>未设置地址</span></div></td>
-              <td data-column-priority="3"><TableText :value="node.region" /></td>
-              <td data-column-priority="2"><StatusBadge :tone="lifecycleTone(node)" :icon="node.lifecycle_status === 'maintenance' ? 'settings' : undefined">{{ !node.is_enabled && !['archived', 'deleting', 'maintenance'].includes(node.lifecycle_status) ? '已禁用' : lifecycleLabel(node.lifecycle_status) }}</StatusBadge></td>
-              <td><StatusBadge :tone="node.connector_online ? 'success' : node.connector_last_seen_at ? 'warning' : 'neutral'" :icon="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'">{{ node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接' }}</StatusBadge></td>
-              <td data-column-priority="3">
-                <StatusBadge v-if="node.control_link_online" tone="success" icon="wifi">反向控制在线</StatusBadge>
-                <StatusBadge v-else :tone="node.ssh_verified_at ? 'success' : node.ssh_configured ? 'warning' : 'neutral'" icon="key">{{ node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置' }}</StatusBadge>
+              <td class="table-primary-column">
+                <div class="cell-title">
+                  <div class="node-name-line">
+                    <EntityDetailButton @click="selectNode(node)">{{ node.name }}</EntityDetailButton>
+                    <StatusBadge
+                      v-if="node.lifecycle_status !== 'active' || !node.is_enabled"
+                      :tone="lifecycleTone(node)"
+                      :icon="node.lifecycle_status === 'maintenance' ? 'settings' : undefined"
+                    >{{ !node.is_enabled && !['archived', 'deleting', 'maintenance'].includes(node.lifecycle_status) ? '已禁用' : lifecycleLabel(node.lifecycle_status) }}</StatusBadge>
+                  </div>
+                  <EndpointAddress v-if="node.address" :address="node.address" /><span v-else>未设置地址</span>
+                </div>
               </td>
-              <td data-column-priority="2"><div class="kernel-list-cell"><StatusBadge v-if="node.kernel_state?.status !== 'healthy'" :tone="kernelListTone(node.kernel_state?.status)">{{ kernelListLabel(node.kernel_state?.status) }}</StatusBadge><span v-if="node.kernel_state?.installed_version" class="mono kernel-list-version" :title="node.kernel_state.installed_version">{{ compactZeroVersion(node.kernel_state.installed_version) }}</span></div></td>
+              <td data-column-priority="3"><TableText :value="node.region" /></td>
+              <td>
+                <div class="node-signal-strip" :aria-label="nodeSignalAriaLabel(node)">
+                  <span
+                    class="node-signal-icon"
+                    :class="node.connector_online ? 'is-success' : node.connector_last_seen_at ? 'is-warning' : 'is-muted'"
+                    :title="`节点连接：${node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接'}`"
+                  ><UiIcon :name="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'" /></span>
+                  <span
+                    class="node-signal-icon"
+                    :class="node.control_link_online ? 'is-success' : 'is-muted'"
+                    :title="node.control_link_online ? `反向控制通道：在线${node.control_link_phase ? `（${node.control_link_phase}）` : ''} · 免 SSH 实时管控` : '反向控制通道：未建立'"
+                  ><UiIcon name="link" /></span>
+                  <span
+                    class="node-signal-icon"
+                    :class="node.ssh_verified_at ? 'is-success' : node.ssh_configured ? 'is-warning' : 'is-muted'"
+                    :title="`SSH 通道：${node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置'}`"
+                  ><UiIcon name="key" /></span>
+                </div>
+              </td>
+              <td data-column-priority="2">
+                <div class="kernel-list-cell">
+                  <span
+                    v-if="node.kernel_state?.status && node.kernel_state.status !== 'healthy'"
+                    class="node-kernel-dot"
+                    :class="`is-${kernelListTone(node.kernel_state.status)}`"
+                    :title="`Zero 内核：${kernelListLabel(node.kernel_state.status)}`"
+                  ><UiIcon :name="node.kernel_state.status === 'publishing' || node.kernel_state.status === 'reconciling' ? 'clock' : node.kernel_state.status === 'unknown' ? 'minus' : 'alert'" /></span>
+                  <span v-if="node.kernel_state?.installed_version" class="mono kernel-list-version" :title="node.kernel_state.installed_version">{{ compactZeroVersion(node.kernel_state.installed_version) }}</span>
+                  <span v-else class="muted">—</span>
+                </div>
+              </td>
               <td class="numeric-column" data-column-priority="3"><UiButton variant="ghost" size="sm" type="button" :aria-label="`查看 ${node.name} 的协议服务`" :disabled="detailLoadingID === node.id" @click="selectNode(node, 'protocols')">{{ formatNumber(node.enabled_protocol_count) }}<UiIcon name="chevron" /></UiButton></td>
               <td class="numeric-column" data-column-priority="2"><span :aria-label="node.traffic_usage ? undefined : '暂无流量采样'">{{ node.traffic_usage ? formatBytes(node.traffic_usage.used_bytes) : '—' }}</span></td>
               <td data-column-priority="3"><TimeBadge :value="node.connector_last_seen_at" /></td>
-              <td class="table-action-column"><UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" :aria-label="`查看节点 ${node.name}`" @click="selectNode(node)">查看<UiIcon name="chevron" /></UiButton></td>
+              <td class="table-action-column">
+                <div class="node-row-quick-actions">
+                  <UiButton
+                    v-if="node.lifecycle_status !== 'archived'"
+                    variant="ghost"
+                    size="sm"
+                    icon
+                    type="button"
+                    :disabled="!node.ssh_verified_at && !node.connector_online && !node.control_link_online"
+                    :title="`快速诊断 / 路由追踪：${node.name}`"
+                    :aria-label="`快速诊断 ${node.name}`"
+                    @click="openQuickDiagnostics(node)"
+                  ><UiIcon name="activity" /></UiButton>
+                  <UiButton
+                    v-if="node.lifecycle_status !== 'archived'"
+                    variant="ghost"
+                    size="sm"
+                    icon
+                    type="button"
+                    :title="`查看实时连接与局域网设备：${node.name}`"
+                    :aria-label="`查看 ${node.name} 的连接与设备`"
+                    @click="selectNode(node, 'flows')"
+                  ><UiIcon name="network" /></UiButton>
+                  <UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" :aria-label="`查看节点 ${node.name}`" @click="selectNode(node)">查看<UiIcon name="chevron" /></UiButton>
+                </div>
+              </td>
             </tr>
           </tbody>
       </DataTable>
@@ -90,11 +153,11 @@
         <UiTabs v-model="detailSection" :items="nodeDetailTabs" label="节点详情分区" />
 
         <section v-if="detailSection === 'overview'" class="node-health-strip" aria-label="节点状态概览">
-          <PageAlert v-if="selectedNode.ssh_verified_at && kernelState && kernelState.status !== 'healthy' && kernelState.status !== 'reconciling'" class="node-next-step" tone="info" title="下一步：安装或启动 Zero 内核">
+          <PageAlert v-if="selectedNode.ssh_verified_at && !selectedNode.control_link_online && effectiveKernelState && effectiveKernelState.status !== 'healthy' && effectiveKernelState.status !== 'reconciling'" class="node-next-step" tone="info" title="下一步：安装或启动 Zero 内核">
             SSH 已验证，前往「内核」分区即可安装并校准 Zero 运行时。
             <template #actions><UiButton variant="secondary" size="sm" type="button" @click="detailSection = 'kernel'">前往安装内核</UiButton></template>
           </PageAlert>
-          <PageAlert v-else-if="kernelState?.status === 'healthy' && !selectedNode.enabled_protocol_count" class="node-next-step" tone="success" title="Zero 内核已就绪">
+          <PageAlert v-else-if="effectiveKernelState?.status === 'healthy' && !selectedNode.enabled_protocol_count" class="node-next-step" tone="success" title="Zero 内核已就绪">
             当前节点还没有启用的协议服务，可直接为此节点创建第一条协议。
             <template #actions><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />创建协议服务</RouterLink></UiButton></template>
           </PageAlert>
@@ -110,7 +173,7 @@
           <StatusOverviewItem icon="activity" label="Zero 内核" :description="kernelDescription" :tone="kernelTone" :status="kernelStatusLabel" />
           <SystemLoadPanel :key="selectedNode.id" :node-id="selectedNode.id">
           <article class="node-load-summary">
-            <header><div><strong>主机资源</strong></div><UiButton variant="secondary" size="sm" type="button" title="页面不会自动采样" :loading="nodeLoadLoading" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton></header>
+            <header><div><strong>主机资源</strong></div><UiButton v-if="selectedNode.ssh_host && selectedNode.ssh_user" variant="secondary" size="sm" type="button" title="页面不会自动采样" :loading="nodeLoadLoading" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton><span v-else-if="selectedNode.control_link_online" class="muted">等待 Zero 自动上报（免 SSH）</span></header>
             <RemoteReadStatus label="主机资源" :phase="loadResource.phase.value" :error="nodeLoadError" :last-success-at="loadResource.lastSuccessAt.value" @retry="loadNodeLoad(selectedNodeID)" />
             <div v-if="nodeLoad" class="node-load-grid">
               <div><span>系统负载（1 / 5 / 15 分钟）</span><strong>{{ nodeLoad.load_average_1.toFixed(2) }} / {{ nodeLoad.load_average_5.toFixed(2) }} / {{ nodeLoad.load_average_15.toFixed(2) }}</strong><small>{{ formatNumber(nodeLoad.cpu_core_count) }} 核 · 1 分钟负载率 {{ formatLoadRatio(nodeLoad) }}</small></div>
@@ -120,8 +183,26 @@
             </div>
           </article>
           </SystemLoadPanel>
-          <details class="node-technical-details node-connection-details"><summary>连接与验证</summary>
-          <StatusOverviewItem v-if="selectedNode.control_link_online" icon="wifi" label="反向控制通道" description="Zero 已主动建立长连接，日常发布与诊断免 SSH" tone="success" status="在线" />
+          <details class="node-technical-details node-connection-details" :open="Boolean(selectedNode.control_link)"><summary>连接与验证</summary>
+          <StatusOverviewItem
+            v-if="selectedNode.control_link_online"
+            icon="wifi"
+            label="反向控制通道"
+            :description="controlLinkSummary(selectedNode)"
+            tone="success"
+            :status="selectedNode.control_link?.phase || '在线'"
+          />
+          <dl v-if="selectedNode.control_link" class="node-properties control-link-telemetry" data-testid="control-link-telemetry">
+            <div><dt>链路阶段（phase）</dt><dd class="mono">{{ selectedNode.control_link.phase || '—' }}</dd></div>
+            <div><dt>协议方案（active_scheme）</dt><dd class="mono">{{ selectedNode.control_link.active_scheme || '—' }}</dd></div>
+            <div><dt>已连地址（connected_url）</dt><dd class="mono">{{ selectedNode.control_link.connected_url || '—' }}</dd></div>
+            <div><dt>建连时间（connected_since）</dt><dd><TimeBadge v-if="selectedNode.control_link.connected_since_unix_ms" :value="new Date(selectedNode.control_link.connected_since_unix_ms).toISOString()" /><span v-else>—</span></dd></div>
+            <div><dt>建连尝试 / 成功</dt><dd>{{ formatNumber(selectedNode.control_link.connect_attempts) }} / {{ formatNumber(selectedNode.control_link.successful_connects) }}</dd></div>
+            <div><dt>断连 / 连续失败</dt><dd>{{ formatNumber(selectedNode.control_link.disconnects) }} / {{ formatNumber(selectedNode.control_link.consecutive_failures) }}</dd></div>
+            <div><dt>事件订阅（active_subscription）</dt><dd class="mono">{{ formatControlLinkSubscription(selectedNode.control_link.active_subscription) }}</dd></div>
+            <div><dt>下次重连退避（next_backoff_ms）</dt><dd>{{ selectedNode.control_link.next_backoff_ms != null ? `${selectedNode.control_link.next_backoff_ms} ms` : '—' }}</dd></div>
+            <div v-if="selectedNode.control_link.last_error" style="grid-column:1/-1"><dt>最近错误（last_error）</dt><dd class="node-exception mono">{{ selectedNode.control_link.last_error }}</dd></div>
+          </dl>
           <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_link_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_link_online ? '备用' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
           <StatusOverviewItem icon="nodes" label="资产状态" :tone="selectedNode.is_enabled ? 'success' : 'neutral'" :status="selectedNode.is_enabled ? '启用' : '停用'" />
@@ -133,23 +214,23 @@
           <UiSection title="Zero 内核" variant="outlined">
             <template #meta><StatusBadge :tone="kernelTone">{{ kernelStatusLabel }}</StatusBadge></template>
             <div class="kernel-body">
-              <PageAlert v-if="kernelState?.status === 'reconciling'" tone="warning" title="配置结果待核对">
-                <p>{{ kernelState.last_error || '正在核对节点实际运行状态和发布回执。' }}</p>
+              <PageAlert v-if="effectiveKernelState?.status === 'reconciling'" tone="warning" title="配置结果待核对">
+                <p>{{ effectiveKernelState.last_error || '正在核对节点实际运行状态和发布回执。' }}</p>
                 <p>后台会自动复查；核对完成后按最新设置同步配置。期间保留当前运行配置和连接凭据。</p>
                 <UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看配置发布任务</RouterLink></UiButton>
               </PageAlert>
               <RemoteReadStatus label="内核状态" :phase="kernelResource.phase.value" :error="kernelResource.error.value" :last-success-at="kernelResource.lastSuccessAt.value" @retry="loadKernel(selectedNodeID)" />
               <RemoteReadStatus label="任务进度" :phase="operationResource.phase.value" :error="operationResource.error.value" :last-success-at="operationResource.lastSuccessAt.value" @retry="startKernelPolling(kernelPollScope.nodeID, kernelPollScope.taskID)" />
               <dl class="node-properties kernel-facts">
-                <div><dt>已安装版本</dt><dd>{{ kernelState?.installed_version || '未检测' }}</dd></div>
-                <div><dt>运行状态</dt><dd :class="{ 'node-exception': kernelState?.service_status && kernelState.service_status !== 'active' }">{{ serviceLabel(kernelState?.service_status) }}</dd></div>
-                <div><dt>控制通道</dt><dd :class="{ 'node-exception': kernelState?.control_status && kernelState.control_status !== 'healthy' }">{{ controlLabel(kernelState?.control_status) }}</dd></div>
-                <div><dt>最后检测</dt><dd><TimeBadge :value="kernelState?.last_detected_at" /></dd></div>
+                <div><dt>已安装版本</dt><dd>{{ effectiveKernelState?.installed_version || selectedNode.control_link_version || selectedNode.version || '未检测' }}</dd></div>
+                <div><dt>运行状态</dt><dd :class="{ 'node-exception': effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' }">{{ serviceLabel(effectiveKernelState?.service_status) }}</dd></div>
+                <div><dt>控制通道</dt><dd :class="{ 'node-exception': effectiveKernelState?.control_status && effectiveKernelState.control_status !== 'healthy' }">{{ controlLabel(effectiveKernelState?.control_status) }}</dd></div>
+                <div><dt>最后检测</dt><dd><TimeBadge :value="effectiveKernelState?.last_detected_at || selectedNode.control_link_health_updated_at || selectedNode.control_link_connected_at" /></dd></div>
               </dl>
-              <OutputBlock v-if="kernelState?.last_error && kernelState.status !== 'reconciling'" :value="kernelState.last_error" label="内核错误" tone="danger" :max-length="1200" />
+              <OutputBlock v-if="effectiveKernelState?.last_error && effectiveKernelState.status !== 'reconciling'" :value="effectiveKernelState.last_error" label="内核错误" tone="danger" :max-length="1200" />
               <UiTabs :model-value="kernelSource" :items="[{ value: 'online', label: '在线版本' }, { value: 'offline', label: '本地上传' }]" label="内核来源" @update:model-value="changeKernelSource" />
               <RemoteReadStatus v-if="kernelSource === 'online'" label="可用版本" :phase="releasesResource.phase.value" :error="releaseError" :last-success-at="releasesResource.lastSuccessAt.value" @retry="loadLatestRelease(true)" />
-              <NodeKernelUpload v-if="kernelSource === 'offline'" :key="selectedNode.id" :node-id="selectedNode.id" :installed-version="kernelState?.installed_version" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at" @busy="offlineUploadBusy" @accepted="offlineUploadAccepted" />
+              <NodeKernelUpload v-if="kernelSource === 'offline'" :key="selectedNode.id" :node-id="selectedNode.id" :installed-version="effectiveKernelState?.installed_version" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at" @busy="offlineUploadBusy" @accepted="offlineUploadAccepted" />
               <div v-else class="kernel-release-picker">
                 <label for="node-kernel-release">安装版本</label>
                 <UiSelect id="node-kernel-release" v-model="selectedReleaseVersion" :options="releaseOptions" :disabled="releaseLoading || Boolean(kernelBusy)" />
@@ -160,10 +241,11 @@
                 <small v-else-if="!selectedRelease">{{ releaseLoading ? '正在查询可安装版本…' : '没有与当前节点平台兼容的已发布版本。' }}</small>
               </div>
               <div class="kernel-actions">
-                <UiButton variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at" @click="detectKernel"><UiIcon name="search" />{{ kernelBusy === 'detect' ? '检测中…' : '检测内核' }}</UiButton>
-                <UiButton v-if="kernelSource === 'online'" size="sm" type="button" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at || releaseLoading || !selectedReleaseVersion || !selectedReleaseCompatible || kernelState?.status === 'unsupported'" @click="reconcileKernel"><UiIcon name="play" />{{ kernelBusy === 'reconcile' ? kernelPhaseLabel(kernelState?.phase) : reconcileButtonLabel }}</UiButton>
-                <UiButton as-child variant="ghost" size="sm" v-if="kernelState?.last_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'node_kernel', node_id: String(selectedNode.id) })"><UiIcon name="terminal" />查看操作与核对记录</RouterLink></UiButton>
-                <small v-if="!selectedNode.ssh_verified_at">请先验证 SSH。</small>
+                <UiButton variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy) || !canDetectKernel" @click="detectKernel"><UiIcon name="search" />{{ kernelBusy === 'detect' ? '检测中…' : '检测内核' }}</UiButton>
+                <UiButton v-if="kernelSource === 'online'" size="sm" type="button" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at || releaseLoading || !selectedReleaseVersion || !selectedReleaseCompatible || effectiveKernelState?.status === 'unsupported'" @click="reconcileKernel"><UiIcon name="play" />{{ kernelBusy === 'reconcile' ? kernelPhaseLabel(effectiveKernelState?.phase) : reconcileButtonLabel }}</UiButton>
+                <UiButton as-child variant="ghost" size="sm" v-if="effectiveKernelState?.last_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'node_kernel', node_id: String(selectedNode.id) })"><UiIcon name="terminal" />查看操作与核对记录</RouterLink></UiButton>
+                <small v-if="!selectedNode.ssh_verified_at && selectedNode.control_link_online">当前经反向控制通道在线，检测内核与日常配置下发免 SSH；仅安装/升级二进制时需要 SSH。</small>
+                <small v-else-if="!selectedNode.ssh_verified_at">请先验证 SSH，或等待节点建立反向控制通道。</small>
                 <small v-else-if="!selectedNode.node_credential_prefix">首次安装会自动生成连接凭证。</small>
               </div>
             </div>
@@ -174,6 +256,7 @@
               <RemoteReadStatus label="BBR 状态" :phase="bbrResource.phase.value" :error="bbrResource.error.value" :last-success-at="bbrResource.lastSuccessAt.value" @retry="loadBBR(selectedNodeID)" />
               <p v-if="bbrState">拥塞控制 <code>{{ bbrState.congestion_control || '未知' }}</code> · 队列 <code>{{ bbrState.default_qdisc || '未知' }}</code></p>
               <p v-else-if="bbrLoading">正在通过已验证 SSH 读取 BBR 状态…</p>
+              <p v-else-if="!selectedNode.ssh_verified_at && selectedNode.control_link_online">BBR 属于宿主机内核 sysctl 参数，仅在需要在线修改时才依赖 SSH（不影响 Zero 反向控制通道）。</p>
               <p v-else-if="!selectedNode.ssh_verified_at">完成 SSH 验证后可检测和启用 BBR。</p>
               <p v-else>尚未读取 BBR 状态。</p>
               <div class="kernel-actions">
@@ -185,11 +268,11 @@
           <details class="node-technical-details">
             <summary>运行环境</summary>
             <dl class="node-properties">
-              <div><dt>平台</dt><dd>{{ [kernelState?.platform_os, kernelState?.architecture].filter(Boolean).join(' · ') || '-' }}</dd></div>
-              <div><dt>运行库</dt><dd>{{ kernelState?.libc || '-' }}</dd></div>
+              <div><dt>平台</dt><dd>{{ [effectiveKernelState?.platform_os, effectiveKernelState?.architecture].filter(Boolean).join(' · ') || '-' }}</dd></div>
+              <div><dt>运行库</dt><dd>{{ effectiveKernelState?.libc || '-' }}</dd></div>
               <div><dt>Linux 版本</dt><dd>{{ bbrState?.kernel_release || '-' }}</dd></div>
               <div><dt>最新发布</dt><dd>{{ latestPublishedRelease?.tag || '-' }}</dd></div>
-              <div><dt>建议操作</dt><dd>{{ kernelActionLabel(kernelState?.recommended_action) }}</dd></div>
+              <div><dt>建议操作</dt><dd>{{ kernelActionLabel(effectiveKernelState?.recommended_action) }}</dd></div>
             </dl>
             <p>当前不支持失联后自动停服；恢复连接后才能下发并核验停用操作。</p>
           </details>
@@ -213,6 +296,8 @@
         </div>
 
         <NodeProxyPools v-else-if="detailSection === 'pools'" :key="selectedNode.id" :node-id="selectedNode.id" />
+        <NodeFlowsPanel v-else-if="detailSection === 'flows'" :key="`flows-${selectedNode.id}`" :node-id="selectedNode.id" @policy-updated="detailResource.load()" />
+        <NodeRoutePolicyPanel v-else-if="detailSection === 'policy'" :key="`policy-${selectedNode.id}`" :node-id="selectedNode.id" @saved="detailResource.load()" />
         <section v-else-if="detailSection === 'protocols'" class="panel node-protocols">
           <header class="panel-header"><div><h2>协议服务</h2></div><div class="node-protocols-header-actions"><span class="count-label">{{ formatNumber(nodeProtocolTotal) }}</span><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />在此节点创建协议</RouterLink></UiButton></div></header>
           <RemoteReadStatus label="协议服务" :phase="protocolsResource.phase.value" :error="protocolsResource.error.value" :last-success-at="protocolsResource.lastSuccessAt.value" @retry="loadNodeProtocols(selectedNodeID)" />
@@ -266,6 +351,26 @@
         <FormField v-slot="{ controlAttrs }" label="备注" full><UiTextarea v-model.trim="createForm.remark" v-bind="controlAttrs" rows="3" placeholder="供应商、机房、用途、到期时间等"></UiTextarea></FormField>
         <details class="field-full"><summary>共享代理池（可选）</summary><ProxyPoolSelection v-model="createForm.proxy_pool_ids" /></details>
         <label class="check-field field-full"><UiCheckbox v-model="createForm.enable_bbr" /><span>节点接入后尝试启用 BBR（可选）</span></label>
+        <details class="field-full" open>
+          <summary>Zero 反向控制链路初始化模板</summary>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="check-field field-full"><UiCheckbox v-model="createForm.announce_health_on_connect" /><span>建连立即主动推送健康帧（<code>announce_health_on_connect: true</code>）</span></label>
+            <FormField v-slot="{ controlAttrs }" label="建连超时（ms）" name="create-node-cl-timeout" hint="默认 15000，必须 > 0。">
+              <UiInput v-model.number="createForm.connect_timeout_ms" v-bind="controlAttrs" type="number" min="1" max="600000" />
+            </FormField>
+            <FormField v-slot="{ controlAttrs }" label="自动事件订阅" name="create-node-cl-events">
+              <UiSelect
+                v-model="createForm.auto_subscribe_mode"
+                v-bind="controlAttrs"
+                :options="[
+                  { label: '按需（暂不开启）', value: 'none' },
+                  { label: '订阅全部事件（[]）', value: 'all' },
+                  { label: '配置变更与流完成（config.changed, flow.completed）', value: 'default_events' },
+                ]"
+              />
+            </FormField>
+          </div>
+        </details>
         <p class="field-hint field-full">保存后验证 SSH 并安装 Zero；BBR 可稍后启用。</p>
       </form>
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="saving" @click="requestClose">取消</UiButton><UiButton form="node-create-form" type="submit" :loading="saving">保存 VPS</UiButton></template>
@@ -325,7 +430,14 @@
       <template #footer><UiButton type="button" @click="closeSecretModal">完成</UiButton></template>
     </ModalDialog>
 
-    <NodeRuntimeDiagnosticsModal :open="diagnosticsOpen" :node-id="selectedNode?.id || 0" :node-name="selectedNode?.name" :ssh-ready="Boolean(selectedNode?.ssh_verified_at)" :control-ready="Boolean(selectedNode?.connector_online || selectedNode?.control_link_online)" @close="diagnosticsOpen = false" />
+    <NodeRuntimeDiagnosticsModal
+      :open="diagnosticsOpen"
+      :node-id="(diagnosticsTarget || selectedNode)?.id || 0"
+      :node-name="(diagnosticsTarget || selectedNode)?.name"
+      :ssh-ready="Boolean((diagnosticsTarget || selectedNode)?.ssh_verified_at)"
+      :control-ready="Boolean((diagnosticsTarget || selectedNode)?.connector_online || (diagnosticsTarget || selectedNode)?.control_link_online)"
+      @close="closeDiagnostics"
+    />
     <NodeRetirementDialog :open="retirementOpen" :node-id="retirementTarget?.id || 0" :node-name="retirementTarget?.name || ''" @close="closeRetirement" @completed="retirementCompleted" />
     <SshTerminalDialog :open="terminalOpen" :node="terminalNode" @close="terminalOpen = false" />
   </section>
@@ -354,6 +466,9 @@ import TableSkeleton from '../components/TableSkeleton.vue'
 import DetailDrawer from '../components/DetailDrawer.vue'
 import ProtocolMultiplierCell from '../components/ProtocolMultiplierCell.vue'
 import NodeRuntimeDiagnosticsModal from '../components/NodeRuntimeDiagnosticsModal.vue'
+import NodeFlowsPanel from '../components/NodeFlowsPanel.vue'
+import NodeRoutePolicyPanel from '../components/NodeRoutePolicyPanel.vue'
+import { DEFAULT_CONTROL_LINK_TIMEOUT_MS, type ControlLinkSubscription } from '../utils/zeroRoutePolicy'
 import OutputBlock from '../components/OutputBlock.vue'
 import PageAlert from '../components/PageAlert.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -431,10 +546,27 @@ const loadResource = useRemoteResource<NodeLoadSnapshot | null>({ initial: () =>
 const { data: nodeLoad, loading: nodeLoadLoading, error: nodeLoadError } = loadResource
 const observationQueueOpen = ref(false)
 const diagnosticsOpen = ref(false)
-const detailSection = ref<'overview' | 'kernel' | 'pools' | 'protocols' | 'credentials'>('overview')
+const diagnosticsTarget = ref<AdminNodeListItem | null>(null)
+function openQuickDiagnostics(node: AdminNodeListItem) {
+  diagnosticsTarget.value = node
+  diagnosticsOpen.value = true
+}
+function closeDiagnostics() {
+  diagnosticsOpen.value = false
+  diagnosticsTarget.value = null
+}
+function nodeSignalAriaLabel(node: AdminNodeListItem) {
+  const conn = node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接'
+  const link = node.control_link_online ? '反向控制在线' : '反向控制未建立'
+  const ssh = node.ssh_verified_at ? 'SSH 已验证' : node.ssh_configured ? 'SSH 待验证' : 'SSH 未配置'
+  return `连接${conn}，${link}，${ssh}`
+}
+const detailSection = ref<'overview' | 'kernel' | 'flows' | 'policy' | 'pools' | 'protocols' | 'credentials'>('overview')
 const nodeDetailTabs = [
   { value: 'overview', label: '概览' },
   { value: 'kernel', label: '内核' },
+  { value: 'flows', label: '连接与设备' },
+  { value: 'policy', label: '路由策略' },
   { value: 'pools', label: '代理池' },
   { value: 'protocols', label: '协议' },
   { value: 'credentials', label: '凭证' },
@@ -466,7 +598,7 @@ const selectedReleaseVersion = ref('')
 const latestPublishedRelease = computed(() => zeroReleases.value[0] || null)
 const selectedRelease = computed(() => zeroReleases.value.find(item => item.version === selectedReleaseVersion.value) || null)
 const nodeRequiresMusl = computed(() => {
-  const libc = kernelState.value?.libc?.toLowerCase() || ''
+  const libc = effectiveKernelState.value?.libc?.toLowerCase() || ''
   if (libc.includes('musl')) return true
   const match = libc.match(/glibc\s+(\d+)\.(\d+)/)
   if (!match) return false
@@ -487,8 +619,8 @@ const batchReleaseOptions = computed(() => zeroReleases.value.map(item => ({
 const batchSelectedRelease = computed(() => zeroReleases.value.find(item => item.version === batchReleaseVersion.value) || null)
 const selectedIsDowngrade = computed(() => Boolean(
   selectedReleaseVersion.value
-  && kernelState.value?.installed_version
-  && compareKernelVersions(kernelState.value.installed_version, selectedReleaseVersion.value) > 0,
+  && effectiveKernelState.value?.installed_version
+  && compareKernelVersions(effectiveKernelState.value.installed_version, selectedReleaseVersion.value) > 0,
 ))
 const bbrTone = computed<'success' | 'warning' | 'neutral'>(() => bbrState.value?.active && bbrState.value?.persistent ? 'success' : bbrState.value?.available ? 'warning' : 'neutral')
 const bbrStatusLabel = computed(() => {
@@ -517,7 +649,7 @@ const operationResource = useRemoteResource<{ task: AdminTask; result: Awaited<R
     return { task, result }
   },
 })
-const createForm = reactive({ name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[] })
+const createForm = reactive({ name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as 'none' | 'all' | 'default_events' })
 const editForm = reactive({ id: 0, name: '', region: '', address: '', remark: '', lifecycle_status: 'active', is_enabled: true })
 const sshForm = reactive({ node_id: 0, ssh_jump_node_id: 0, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_auth_method: 'password' as 'password' | 'private_key', original_auth_method: 'password' as 'password' | 'private_key', ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: false, ssh_privilege_mode: 'none' as 'none' | 'sudo' | 'su', ssh_privilege_password: '', hasPrivilegePassword: false, passwordlessSudo: false })
 const requiresSSHCredential = computed(() => !sshForm.hasCredential || sshForm.ssh_auth_method !== sshForm.original_auth_method)
@@ -614,8 +746,40 @@ const {
   clear: clearSelection,
 } = useSelectionScope({ items: nodes, total, key: node => node.id })
 
+const effectiveKernelState = computed<NodeKernelState | null>(() => {
+  const base = kernelState.value || selectedNode.value?.kernel_state || null
+  const node = selectedNode.value
+  if (!node?.control_link_online) return base
+  if (base && (base.status === 'reconciling' || base.status === 'publishing')) return base
+  const version = base?.installed_version || node.control_link_version || node.version || ''
+  if (base && base.status === 'healthy') {
+    return version && !base.installed_version ? { ...base, installed_version: version } : base
+  }
+  return {
+    node_id: node.id,
+    phase: 'idle',
+    recommended_action: 'check_release',
+    platform_os: '',
+    architecture: '',
+    libc: '',
+    desired_version: '',
+    desired_sha256: '',
+    installed_sha256: '',
+    desired_config_sha256: '',
+    applied_config_sha256: '',
+    last_error: '',
+    ...(base || {}),
+    status: 'healthy',
+    service_status: 'active',
+    control_status: 'healthy',
+    installed_version: version,
+    last_detected_at: base?.last_detected_at || node.control_link_health_updated_at || node.control_link_connected_at,
+    last_healthy_at: base?.last_healthy_at || node.control_link_health_updated_at || node.control_link_connected_at,
+  }
+})
+const canDetectKernel = computed(() => Boolean(selectedNode.value?.control_link_online || selectedNode.value?.ssh_verified_at))
 const kernelTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => {
-  const status = kernelState.value?.status || 'unknown'
+  const status = effectiveKernelState.value?.status || 'unknown'
   if (status === 'healthy') return 'success'
   if (status === 'unknown') return 'neutral'
   if (status === 'not_installed' || status === 'unsupported' || status === 'publishing' || status === 'reconciling') return 'warning'
@@ -631,13 +795,30 @@ const kernelStatusLabel = computed(() => ({
   publishing: '配置发布中',
   apply_failed: '配置应用失败',
   reconciling: '配置结果待核对',
-} as Record<string, string>)[kernelState.value?.status || 'unknown'] || formatUnknownValue('状态', kernelState.value?.status))
-const kernelDescription = computed(() => kernelState.value?.installed_version ? `Zero ${kernelState.value.installed_version} · ${serviceLabel(kernelState.value.service_status)}` : kernelStatusLabel.value)
-const reconcileButtonLabel = computed(() => kernelState.value?.status === 'unsupported' ? '当前制品不兼容' : kernelState.value?.status === 'not_installed' ? '自动安装' : kernelState.value?.recommended_action === 'configure' ? '应用配置' : '应用所选版本')
+} as Record<string, string>)[effectiveKernelState.value?.status || 'unknown'] || formatUnknownValue('状态', effectiveKernelState.value?.status))
+const kernelDescription = computed(() => {
+  const state = effectiveKernelState.value
+  const version = state?.installed_version || selectedNode.value?.control_link_version || selectedNode.value?.version
+  if (version) return `Zero ${version} · ${serviceLabel(state?.service_status || (selectedNode.value?.control_link_online ? 'active' : undefined))}`
+  if (selectedNode.value?.control_link_online) return 'Zero 反向控制在线 · 运行中'
+  return kernelStatusLabel.value
+})
+const reconcileButtonLabel = computed(() => effectiveKernelState.value?.status === 'unsupported' ? '当前制品不兼容' : effectiveKernelState.value?.status === 'not_installed' ? '自动安装' : effectiveKernelState.value?.recommended_action === 'configure' ? '应用配置' : '应用所选版本')
 function lifecycleLabel(value?: string) { return ({ active: '正常', maintenance: '维护', retired: '已禁用', deleting: '删除中', archived: '已删除' } as Record<string, string>)[value || ''] || formatUnknownValue('状态', value) }
 function lifecycleTone(node: any): 'success' | 'warning' | 'neutral' { return node.lifecycle_status === 'maintenance' ? 'warning' : node.lifecycle_status === 'retired' ? 'neutral' : node.is_enabled ? 'success' : 'neutral' }
 function kernelListLabel(value?: string) { return ({ unknown: '未检测', not_installed: '未安装', healthy: '健康', degraded: '异常', failed: '失败', unsupported: '不兼容', publishing: '发布中', apply_failed: '应用失败', reconciling: '待核对' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
 function kernelListTone(value?: string): 'success' | 'warning' | 'danger' | 'neutral' { if (value === 'healthy') return 'success'; if (!value || value === 'unknown') return 'neutral'; if (value === 'not_installed' || value === 'unsupported' || value === 'publishing' || value === 'reconciling') return 'warning'; return 'danger' }
+function controlLinkSummary(node: AdminNodeDetail) {
+  const parts: string[] = ['Zero 已主动建立长连接，日常发布与诊断免 SSH']
+  if (node.control_link_health_announced) parts.push('已主动推送健康帧')
+  if (node.control_link_version) parts.push(`版本 ${node.control_link_version}`)
+  return parts.join(' · ')
+}
+function formatControlLinkSubscription(sub?: ControlLinkSubscription | null) {
+  if (!sub || !sub.enabled) return '未订阅'
+  if (!sub.events || sub.events.length === 0) return '全部事件 ([])'
+  return sub.events.join(', ')
+}
 function sshDescription(node: any) { if (!node.ssh_host) return '尚未配置'; const auth = node.ssh_auth_method === 'private_key' ? '私钥' : '密码'; const privilege = ({ none: 'root 登录', sudo: 'sudo 提权', su: 'su 提权' } as Record<string,string>)[node.ssh_privilege_mode || 'none']; const host = node.ssh_host_key_fingerprint ? '主机身份已固定' : '等待首次连接'; return `${auth}认证 · ${privilege} · ${host}${node.ssh_jump_node_id ? ' · 经跳板' : ''}` }
 function serviceLabel(value?: string) { return ({ active: '运行中', inactive: '已停止', failed: '启动失败', not_found: '未安装', unknown: '未检测' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
 function controlLabel(value?: string) { return value === 'healthy' ? '健康' : value === 'unavailable' ? '不可用' : !value || value === 'unknown' ? '未检测' : formatUnknownValue('状态', value) }
@@ -864,18 +1045,36 @@ async function retirementCompleted() {
   await refresh()
 }
 async function changeNodeProtocolPage(value: { offset: number; limit: number }) { nodeProtocolOffset.value = value.offset; nodeProtocolLimit.value = value.limit; await syncURL() }
-function openCreate() { assetEditorGeneration++; pendingBBRNodeID.value = 0; Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[] }); createErrors.clear(); createState.markClean(); createOpen.value = true }
+function openCreate() { assetEditorGeneration++; pendingBBRNodeID.value = 0; Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const }); createErrors.clear(); createState.markClean(); createOpen.value = true }
 async function create() {
   createForm.name = createForm.name.trim()
+  const timeoutMS = Number(createForm.connect_timeout_ms)
   const valid = await createErrors.applyValidation(collectFieldErrors({
     name: isBlank(createForm.name) && '请输入主机名称。',
+    connect_timeout_ms: (!Number.isInteger(timeoutMS) || timeoutMS <= 0) && '建连超时必须为大于 0 的整数毫秒。',
   }), createFormElement, '请更正标记字段后再添加服务器。')
   if (!valid) return
   saving.value = true
   try {
     const wantsBBR = createForm.enable_bbr
-    const node = await createNode({ name: createForm.name, region: createForm.region, address: createForm.address, remark: createForm.remark, ...(createForm.proxy_pool_ids.length ? {proxy_pool_ids: createForm.proxy_pool_ids} : {}) })
-    Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[] })
+    const controlLinkInit: Record<string, unknown> = {
+      connect_timeout_ms: timeoutMS,
+      announce_health_on_connect: Boolean(createForm.announce_health_on_connect),
+    }
+    if (createForm.auto_subscribe_mode === 'all') {
+      controlLinkInit.auto_subscribe_events = []
+    } else if (createForm.auto_subscribe_mode === 'default_events') {
+      controlLinkInit.auto_subscribe_events = ['config.changed', 'flow.completed']
+    }
+    const node = await createNode({
+      name: createForm.name,
+      region: createForm.region,
+      address: createForm.address,
+      remark: createForm.remark,
+      config: JSON.stringify({ control_link: controlLinkInit }),
+      ...(createForm.proxy_pool_ids.length ? { proxy_pool_ids: createForm.proxy_pool_ids } : {}),
+    })
+    Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const })
     createOpen.value = false; offset.value = 0; await refresh(); await openNodeDetail(node.id); await syncURL(true)
     pendingBBRNodeID.value = wantsBBR ? node.id : 0
     message.value = wantsBBR
@@ -1041,7 +1240,7 @@ async function copySecret() { try { await navigator.clipboard.writeText(secretMo
 watch([() => selectedNode.value?.id, detailSection, nodeProtocolOffset, nodeProtocolLimit], ([id, section], [previousID]) => {
   if (id !== previousID) {
     diagnosticsOpen.value = false
-    kernelState.value = null
+    kernelState.value = selectedNode.value?.kernel_state || null
     kernelOperations.value = []
     bbrState.value = null
     nodeEndpoints.value = []
@@ -1083,7 +1282,7 @@ watch(() => route.fullPath, async () => {
 })
 function restoreNodeDetail() {
   const tab = typeof route.query.tab === 'string' ? route.query.tab : 'overview'
-  detailSection.value = ['overview', 'kernel', 'pools', 'protocols', 'credentials'].includes(tab) ? tab as typeof detailSection.value : 'overview'
+  detailSection.value = ['overview', 'kernel', 'flows', 'policy', 'pools', 'protocols', 'credentials'].includes(tab) ? tab as typeof detailSection.value : 'overview'
   const nodeID = Math.max(0, Number(route.query.node) || 0)
   if (selectedNodeID.value !== nodeID) void openNodeDetail(nodeID)
 }
@@ -1095,7 +1294,38 @@ onBeforeUnmount(stopKernelPolling)
 <style scoped>
 :deep(.workbench-table tbody tr.selected) { background: var(--surface-selected); }
 .numeric-column { text-align: right; font-variant-numeric: tabular-nums; }
-.kernel-list-cell { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.node-name-line { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.node-signal-strip { display: inline-flex; align-items: center; gap: 6px; }
+.node-signal-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 7px; font-size: 13px;
+  border: 1px solid transparent; transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.node-signal-icon.is-success {
+  color: var(--success, #15803d);
+  background: color-mix(in srgb, var(--success, #16a34a) 12%, transparent);
+  border-color: color-mix(in srgb, var(--success, #16a34a) 24%, transparent);
+}
+.node-signal-icon.is-warning {
+  color: var(--warning, #b45309);
+  background: color-mix(in srgb, var(--warning, #d97706) 13%, transparent);
+  border-color: color-mix(in srgb, var(--warning, #d97706) 28%, transparent);
+}
+.node-signal-icon.is-muted {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+  opacity: 0.42;
+}
+.node-kernel-dot {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; font-size: 11px; flex: 0 0 auto;
+}
+.node-kernel-dot.is-warning { color: var(--warning, #b45309); background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent); }
+.node-kernel-dot.is-danger { color: var(--danger, #dc2626); background: color-mix(in srgb, var(--danger, #dc2626) 14%, transparent); }
+.node-kernel-dot.is-neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.node-row-quick-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.kernel-list-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kernel-list-version { display: inline-block; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .node-detail { min-width: 0; gap: 20px; container-type: inline-size; }
 .node-detail-toolbar,.node-summary-main,.node-actions,.credential-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }

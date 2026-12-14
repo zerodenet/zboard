@@ -31,6 +31,70 @@ type ControlSocketOpener interface {
 // reverse control link `api.control.connect`) and returns the raw response JSON.
 type ControlFrameRoundTripper func(ctx context.Context, request map[string]any) ([]byte, error)
 
+// ControlLinkSubscription represents Zero's `HealthSnapshot.control_link.active_subscription`,
+// accepting null, boolean, string, or string-array encodings without failing unmarshaling.
+type ControlLinkSubscription struct {
+	Enabled bool     `json:"enabled"`
+	Events  []string `json:"events,omitempty"`
+}
+
+func (s *ControlLinkSubscription) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = ControlLinkSubscription{}
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		*s = ControlLinkSubscription{Enabled: b}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err == nil {
+		*s = ControlLinkSubscription{Enabled: true, Events: list}
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		single = strings.TrimSpace(single)
+		if single == "" {
+			*s = ControlLinkSubscription{}
+		} else {
+			*s = ControlLinkSubscription{Enabled: true, Events: []string{single}}
+		}
+		return nil
+	}
+	var obj struct {
+		Enabled *bool    `json:"enabled"`
+		Events  []string `json:"events"`
+	}
+	if err := json.Unmarshal(data, &obj); err == nil {
+		enabled := true
+		if obj.Enabled != nil {
+			enabled = *obj.Enabled
+		}
+		*s = ControlLinkSubscription{Enabled: enabled, Events: obj.Events}
+		return nil
+	}
+	*s = ControlLinkSubscription{}
+	return nil
+}
+
+// ControlLinkSnapshot mirrors Zero's `HealthSnapshot.control_link`.
+type ControlLinkSnapshot struct {
+	Phase                string                   `json:"phase,omitempty"`
+	ConnectedURL         string                   `json:"connected_url,omitempty"`
+	ActiveScheme         string                   `json:"active_scheme,omitempty"`
+	ConnectAttempts      uint64                   `json:"connect_attempts"`
+	SuccessfulConnects   uint64                   `json:"successful_connects"`
+	Disconnects          uint64                   `json:"disconnects"`
+	ConsecutiveFailures  uint64                   `json:"consecutive_failures"`
+	ActiveSubscription   *ControlLinkSubscription `json:"active_subscription,omitempty"`
+	ConnectedSinceUnixMS *int64                   `json:"connected_since_unix_ms,omitempty"`
+	LastError            string                   `json:"last_error,omitempty"`
+	NextBackoffMS        *uint64                  `json:"next_backoff_ms,omitempty"`
+}
+
 // ControlHealth holds the structured result of Zero's native `health` query
 // across both zero.api.v1 and zero.api.v2.
 type ControlHealth struct {
@@ -39,8 +103,158 @@ type ControlHealth struct {
 	CoreInstanceID string `json:"core_instance_id"`
 	EngineBuildID  string `json:"engine_build_id"`
 	// ConfigRevision is populated on zero.api.v1 and intentionally omitted on zero.api.v2.
-	ConfigRevision uint64 `json:"config_revision"`
-	Healthy        *bool  `json:"healthy,omitempty"`
+	ConfigRevision uint64               `json:"config_revision"`
+	Healthy        *bool                `json:"healthy,omitempty"`
+	ControlLink    *ControlLinkSnapshot `json:"control_link,omitempty"`
+}
+
+// ParseControlHealthAnnouncement parses a proactive `id: null` `ApiResponse`
+// frame pushed by Zero when `api.control.connect.announce_health_on_connect` is
+// enabled. Returns (health, true) when the frame is a valid health announcement.
+func ParseControlHealthAnnouncement(raw []byte) (ControlHealth, bool) {
+	var envelope struct {
+		API     string          `json:"api_id"`
+		Version string          `json:"version"`
+		ID      *uint64         `json:"id"`
+		OK      bool            `json:"ok"`
+		Result  json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return ControlHealth{}, false
+	}
+	if envelope.ID != nil || !envelope.OK {
+		return ControlHealth{}, false
+	}
+	if envelope.API != "zero.api.v1" && envelope.API != "zero.api.v2" {
+		return ControlHealth{}, false
+	}
+	var wrapped map[string]json.RawMessage
+	if err := json.Unmarshal(envelope.Result, &wrapped); err != nil {
+		return ControlHealth{}, false
+	}
+	healthRaw, ok := wrapped["health"]
+	if !ok || len(healthRaw) == 0 || string(healthRaw) == "null" {
+		return ControlHealth{}, false
+	}
+	var health ControlHealth
+	if err := json.Unmarshal(healthRaw, &health); err != nil || health.CoreInstanceID == "" {
+		return ControlHealth{}, false
+	}
+	health.APIID = envelope.API
+	health.Version = strings.TrimSpace(envelope.Version)
+	return health, true
+}
+
+// TraceRouteParams mirrors Zero's `diagnostics.trace_route` command parameters.
+type TraceRouteParams struct {
+	Host        string   `json:"host,omitempty"`
+	Domain      string   `json:"domain,omitempty"`
+	IP          string   `json:"ip,omitempty"`
+	Port        *uint16  `json:"port,omitempty"`
+	Network     string   `json:"network,omitempty"`
+	Inbound     string   `json:"inbound,omitempty"`
+	SNI         string   `json:"sni,omitempty"`
+	SourceIP    string   `json:"source_ip,omitempty"`
+	SourcePort  *uint16  `json:"source_port,omitempty"`
+	SourceMAC   string   `json:"source_mac,omitempty"`
+	AppProtocol string   `json:"app_protocol,omitempty"`
+	ProcessName string   `json:"process_name,omitempty"`
+	ProcessPath string   `json:"process_path,omitempty"`
+	ProcessUID  *uint32  `json:"process_uid,omitempty"`
+	User        string   `json:"user,omitempty"`
+	Principal   string   `json:"principal,omitempty"`
+	ResolvedIPs []string `json:"resolved_ips,omitempty"`
+}
+
+// TraceRouteResult holds the structured output of `diagnostics.trace_route`,
+// including `route_mode` and preserving any additional kernel fields in Raw.
+type TraceRouteResult struct {
+	RouteMode        string         `json:"route_mode,omitempty"`
+	Action           string         `json:"action,omitempty"`
+	Outbound         string         `json:"outbound,omitempty"`
+	MatchedRuleIndex *int           `json:"matched_rule_index,omitempty"`
+	MatchedRule      any            `json:"matched_rule,omitempty"`
+	Bypassed         *bool          `json:"bypassed,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	Raw              map[string]any `json:"raw,omitempty"`
+}
+
+// FlowSource mirrors Zero's `FlowRecord.source` including optional MAC & UID.
+type FlowSource struct {
+	IP          string  `json:"ip,omitempty"`
+	Port        uint16  `json:"port,omitempty"`
+	MAC         string  `json:"mac,omitempty"`
+	ProcessName string  `json:"process_name,omitempty"`
+	ProcessPath string  `json:"process_path,omitempty"`
+	ProcessUID  *uint32 `json:"process_uid,omitempty"`
+}
+
+type FlowDestination struct {
+	Host   string `json:"host,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	IP     string `json:"ip,omitempty"`
+	Port   uint16 `json:"port,omitempty"`
+}
+
+type FlowTraffic struct {
+	BytesUp   int64 `json:"bytes_up"`
+	BytesDown int64 `json:"bytes_down"`
+}
+
+type FlowAuth struct {
+	PrincipalKey string `json:"principal_key,omitempty"`
+	Principal    string `json:"principal,omitempty"`
+	User         string `json:"user,omitempty"`
+}
+
+type FlowRecord struct {
+	FlowID          string           `json:"flow_id"`
+	State           string           `json:"state,omitempty"`
+	Network         string           `json:"network,omitempty"`
+	InboundTag      string           `json:"inbound_tag,omitempty"`
+	OutboundTag     string           `json:"outbound_tag,omitempty"`
+	RuleAction      string           `json:"rule_action,omitempty"`
+	StartedAtUnixMS *int64           `json:"started_at_unix_ms,omitempty"`
+	UpdatedAtUnixMS *int64           `json:"updated_at_unix_ms,omitempty"`
+	ClosedAtUnixMS  *int64           `json:"closed_at_unix_ms,omitempty"`
+	Source          *FlowSource      `json:"source,omitempty"`
+	Destination     *FlowDestination `json:"destination,omitempty"`
+	Traffic         *FlowTraffic     `json:"traffic,omitempty"`
+	Auth            *FlowAuth        `json:"auth,omitempty"`
+}
+
+type ControlFlowEntry struct {
+	Record *FlowRecord `json:"record,omitempty"`
+	// Flattened fallback if a kernel serializes FlowRecord directly.
+	FlowID      string           `json:"flow_id,omitempty"`
+	State       string           `json:"state,omitempty"`
+	Network     string           `json:"network,omitempty"`
+	InboundTag  string           `json:"inbound_tag,omitempty"`
+	OutboundTag string           `json:"outbound_tag,omitempty"`
+	Source      *FlowSource      `json:"source,omitempty"`
+	Destination *FlowDestination `json:"destination,omitempty"`
+	Traffic     *FlowTraffic     `json:"traffic,omitempty"`
+	Auth        *FlowAuth        `json:"auth,omitempty"`
+}
+
+func (e ControlFlowEntry) Normalize() *FlowRecord {
+	if e.Record != nil {
+		return e.Record
+	}
+	if e.FlowID == "" {
+		return nil
+	}
+	return &FlowRecord{
+		FlowID:      e.FlowID,
+		State:       e.State,
+		Network:     e.Network,
+		InboundTag:  e.InboundTag,
+		OutboundTag: e.OutboundTag,
+		Source:      e.Source,
+		Destination: e.Destination,
+		Traffic:     e.Traffic,
+		Auth:        e.Auth,
+	}
 }
 
 func (h ControlHealth) IsHealthy() bool {
@@ -346,6 +560,76 @@ func (c *ControlClient) Command(name string, params any) error {
 
 func (c *ControlClient) CommandContext(ctx context.Context, name string, params any) error {
 	return c.call(ctx, map[string]any{"type": "command", "method": name, "params": params}, nil)
+}
+
+func (c *ControlClient) CommandResultContext(ctx context.Context, name string, params any, result any) error {
+	return c.call(ctx, map[string]any{"type": "command", "method": name, "params": params}, result)
+}
+
+func (c *ControlClient) TraceRouteContext(ctx context.Context, params TraceRouteParams) (TraceRouteResult, error) {
+	var raw map[string]any
+	if err := c.CommandResultContext(ctx, "diagnostics.trace_route", params, &raw); err != nil {
+		return TraceRouteResult{}, err
+	}
+	// Unwrap if Zero nests result under "trace_route" or "diagnostics.trace_route".
+	target := raw
+	if nested, ok := raw["trace_route"].(map[string]any); ok {
+		target = nested
+	} else if nested, ok := raw["result"].(map[string]any); ok {
+		target = nested
+	}
+	encoded, err := json.Marshal(target)
+	if err != nil {
+		return TraceRouteResult{Raw: target}, nil
+	}
+	var out TraceRouteResult
+	_ = json.Unmarshal(encoded, &out)
+	if out.Action == "" {
+		if actionObj, ok := target["action"].(map[string]any); ok {
+			if t, ok := actionObj["type"].(string); ok {
+				out.Action = t
+			}
+			if ob, ok := actionObj["outbound"].(string); ok && out.Outbound == "" {
+				out.Outbound = ob
+			}
+		}
+	}
+	if out.Bypassed == nil {
+		if b, ok := target["bypass"].(bool); ok {
+			out.Bypassed = &b
+		}
+	}
+	out.Raw = target
+	return out, nil
+}
+
+func (c *ControlClient) ActiveFlowsContext(ctx context.Context, limit int, filter map[string]any) ([]FlowRecord, error) {
+	return c.queryFlowsContext(ctx, "active_flows", limit, filter)
+}
+
+func (c *ControlClient) RecentFlowsContext(ctx context.Context, limit int, filter map[string]any) ([]FlowRecord, error) {
+	return c.queryFlowsContext(ctx, "recent_flows", limit, filter)
+}
+
+func (c *ControlClient) queryFlowsContext(ctx context.Context, queryName string, limit int, filter map[string]any) ([]FlowRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	params := map[string]any{"limit": limit}
+	if len(filter) > 0 {
+		params["filter"] = filter
+	}
+	var entries []ControlFlowEntry
+	if err := c.QueryContext(ctx, queryName, params, &entries); err != nil {
+		return nil, err
+	}
+	records := make([]FlowRecord, 0, len(entries))
+	for _, entry := range entries {
+		if rec := entry.Normalize(); rec != nil {
+			records = append(records, *rec)
+		}
+	}
+	return records, nil
 }
 
 func (c *ControlClient) call(ctx context.Context, request map[string]any, result any) error {

@@ -65,6 +65,8 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 		var cfg zeroadapter.ControlConfigSnapshot
 		var cfgErr error
 		if healthErr == nil && health.IsHealthy() {
+			controlSession.RecordHealth(health, false)
+			snapshot.ControlLink = health.ControlLink
 			cfg, cfgErr = client.ConfigContext(diagCtx)
 		}
 		cancel()

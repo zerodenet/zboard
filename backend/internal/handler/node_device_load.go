@@ -62,7 +62,10 @@ func (h *handlers) deviceLoadForPublication(ctx context.Context, node model.Node
 		return probe.DeviceLoad
 	}
 	checked, err := store.Capability(ctx, node.ID, node.AssetTag)
-	return err == nil && checked.BinarySHA256 == probe.BinarySHA256 && checked.Supported
+	if err != nil || !checked.Supported {
+		return false
+	}
+	return probe.BinarySHA256 == "" || checked.BinarySHA256 == "" || checked.BinarySHA256 == probe.BinarySHA256
 }
 
 func parseDeviceLoadSample(event zeroEventEnvelope) (deviceLoadSample, error) {
@@ -106,6 +109,12 @@ func (h *handlers) recordDeviceLoad(ctx context.Context, node network.EventNode,
 	row := model.NodeDeviceLoadMinute{NodeID: node.ID, AssetTag: node.AssetTag, Minute: sample.At / deviceLoadMinuteMS, SampledAtMS: sample.At, Payload: payload}
 	if err := h.services.NodeDeviceLoad.Record(ctx, row); err != nil {
 		return err
+	}
+	if current, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && !current.Supported && current.CheckedAt.IsZero() {
+		if setErr := h.services.NodeDeviceLoad.SetCapability(ctx, model.Node{ID: node.ID, AssetTag: node.AssetTag}, "", true, now); setErr != nil && ctx.Err() == nil {
+			log.Printf("confirm load capability from telemetry for node %d: %v", node.ID, setErr)
+		}
+		return nil
 	}
 	if err := h.services.NodeDeviceLoad.RefreshConfirmedCapability(ctx, node.ID, node.AssetTag, now, now.Add(-6*time.Hour)); err != nil && ctx.Err() == nil {
 		log.Printf("refresh confirmed load capability for node %d: %v", node.ID, err)

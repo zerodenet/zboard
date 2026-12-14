@@ -30,15 +30,22 @@ type zeroControlLinkApplied struct {
 }
 
 type zeroControlLinkCapability struct {
-	BinarySHA256 string
-	Supported    bool
+	BinarySHA256  string
+	Supported     bool
+	Extended      bool
+	ExtendedKnown bool
 }
 
 type zeroControlLinkStatus struct {
-	Online         bool
-	ConnectedAt    *time.Time
-	CoreInstanceID string
-	Version        string
+	Online          bool
+	ConnectedAt     *time.Time
+	CoreInstanceID  string
+	Version         string
+	Healthy         *bool
+	ConfigRevision  uint64
+	HealthAnnounced bool
+	HealthUpdatedAt *time.Time
+	ControlLink     *zeroadapter.ControlLinkSnapshot
 }
 
 type zeroControlLinkHub struct {
@@ -89,13 +96,19 @@ func (hub *zeroControlLinkHub) Status(nodeID uint) zeroControlLinkStatus {
 	if session == nil {
 		return zeroControlLinkStatus{}
 	}
-	connectedAt := session.connectedAt
-	return zeroControlLinkStatus{
-		Online:         true,
-		ConnectedAt:    &connectedAt,
-		CoreInstanceID: session.coreInstanceID,
-		Version:        session.kernelVersion,
+	return session.Status()
+}
+
+func (hub *zeroControlLinkHub) OnlineNodeIDs() []uint {
+	hub.mu.RLock()
+	ids := make([]uint, 0, len(hub.sessions))
+	for nodeID, session := range hub.sessions {
+		if session != nil && !session.IsClosed() {
+			ids = append(ids, nodeID)
+		}
 	}
+	hub.mu.RUnlock()
+	return ids
 }
 
 func (hub *zeroControlLinkHub) Disconnect(nodeID uint) {
@@ -141,12 +154,17 @@ func (hub *zeroControlLinkHub) MatchesApplied(nodeID uint, sha, coreInstanceID s
 	return ok && record.ConfigSHA == sha && record.CoreInstanceID == coreInstanceID
 }
 
-func (hub *zeroControlLinkHub) SetCapability(nodeID uint, binarySHA string, supported bool) {
+func (hub *zeroControlLinkHub) SetCapability(nodeID uint, binarySHA string, supported bool, extended ...bool) {
 	if nodeID == 0 || binarySHA == "" {
 		return
 	}
+	capRecord := zeroControlLinkCapability{BinarySHA256: strings.ToLower(binarySHA), Supported: supported}
+	if len(extended) > 0 {
+		capRecord.Extended = extended[0]
+		capRecord.ExtendedKnown = true
+	}
 	hub.mu.Lock()
-	hub.capabilities[nodeID] = zeroControlLinkCapability{BinarySHA256: strings.ToLower(binarySHA), Supported: supported}
+	hub.capabilities[nodeID] = capRecord
 	hub.mu.Unlock()
 }
 
@@ -163,15 +181,34 @@ func (hub *zeroControlLinkHub) Capability(nodeID uint, binarySHA string) (suppor
 	return record.Supported, true
 }
 
+func (hub *zeroControlLinkHub) ExtendedCapability(nodeID uint, binarySHA string) (supported bool, known bool) {
+	if nodeID == 0 || binarySHA == "" {
+		return false, false
+	}
+	hub.mu.RLock()
+	record, ok := hub.capabilities[nodeID]
+	hub.mu.RUnlock()
+	if !ok || record.BinarySHA256 != strings.ToLower(binarySHA) || !record.ExtendedKnown {
+		return false, false
+	}
+	return record.Extended, true
+}
+
 type zeroControlLinkSession struct {
-	nodeID         uint
-	assetTag       string
-	sourceID       string
-	apiID          string
-	kernelVersion  string
-	coreInstanceID string
-	connectedAt    time.Time
-	lastSeenUnixMS atomic.Int64
+	nodeID          uint
+	assetTag        string
+	sourceID        string
+	metaMu          sync.RWMutex
+	apiID           string
+	kernelVersion   string
+	coreInstanceID  string
+	healthy         *bool
+	configRevision  uint64
+	healthAnnounced bool
+	healthUpdatedAt *time.Time
+	controlLink     *zeroadapter.ControlLinkSnapshot
+	connectedAt     time.Time
+	lastSeenUnixMS  atomic.Int64
 
 	conn      *websocket.Conn
 	writeMu   sync.Mutex
@@ -199,6 +236,99 @@ func newZeroControlLinkSession(nodeID uint, assetTag, sourceID, apiID, kernelVer
 	}
 	s.lastSeenUnixMS.Store(now.UnixMilli())
 	return s
+}
+
+func (s *zeroControlLinkSession) KernelVersion() string {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.kernelVersion
+}
+
+func (s *zeroControlLinkSession) RecordHealth(health zeroadapter.ControlHealth, announced bool) {
+	now := time.Now().UTC()
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	if health.APIID != "" {
+		s.apiID = health.APIID
+	}
+	if v := strings.TrimSpace(health.EngineBuildID); v != "" {
+		s.kernelVersion = v
+	} else if v := strings.TrimSpace(health.Version); v != "" {
+		s.kernelVersion = v
+	}
+	if health.CoreInstanceID != "" {
+		s.coreInstanceID = health.CoreInstanceID
+	}
+	if health.ConfigRevision > 0 {
+		s.configRevision = health.ConfigRevision
+	}
+	hVal := health.IsHealthy()
+	s.healthy = &hVal
+	if announced {
+		s.healthAnnounced = true
+	}
+	s.healthUpdatedAt = &now
+	if health.ControlLink != nil {
+		copied := *health.ControlLink
+		if health.ControlLink.ActiveSubscription != nil {
+			subCopy := *health.ControlLink.ActiveSubscription
+			if health.ControlLink.ActiveSubscription.Events != nil {
+				subCopy.Events = append([]string(nil), health.ControlLink.ActiveSubscription.Events...)
+			}
+			copied.ActiveSubscription = &subCopy
+		}
+		if health.ControlLink.ConnectedSinceUnixMS != nil {
+			v := *health.ControlLink.ConnectedSinceUnixMS
+			copied.ConnectedSinceUnixMS = &v
+		}
+		if health.ControlLink.NextBackoffMS != nil {
+			v := *health.ControlLink.NextBackoffMS
+			copied.NextBackoffMS = &v
+		}
+		s.controlLink = &copied
+	}
+}
+
+func (s *zeroControlLinkSession) Status() zeroControlLinkStatus {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	connectedAt := s.connectedAt
+	status := zeroControlLinkStatus{
+		Online:          true,
+		ConnectedAt:     &connectedAt,
+		CoreInstanceID:  s.coreInstanceID,
+		Version:         s.kernelVersion,
+		ConfigRevision:  s.configRevision,
+		HealthAnnounced: s.healthAnnounced,
+	}
+	if s.healthy != nil {
+		v := *s.healthy
+		status.Healthy = &v
+	}
+	if s.healthUpdatedAt != nil {
+		t := *s.healthUpdatedAt
+		status.HealthUpdatedAt = &t
+	}
+	if s.controlLink != nil {
+		copied := *s.controlLink
+		if s.controlLink.ActiveSubscription != nil {
+			subCopy := *s.controlLink.ActiveSubscription
+			if s.controlLink.ActiveSubscription.Events != nil {
+				subCopy.Events = append([]string(nil), s.controlLink.ActiveSubscription.Events...)
+			}
+			copied.ActiveSubscription = &subCopy
+		}
+		if s.controlLink.ConnectedSinceUnixMS != nil {
+			v := *s.controlLink.ConnectedSinceUnixMS
+			copied.ConnectedSinceUnixMS = &v
+		}
+		if s.controlLink.NextBackoffMS != nil {
+			v := *s.controlLink.NextBackoffMS
+			copied.NextBackoffMS = &v
+		}
+		status.ControlLink = &copied
+	}
+	return status
 }
 
 func (s *zeroControlLinkSession) IsClosed() bool {
@@ -312,7 +442,25 @@ func rewriteControlResponseID(raw []byte, origID any) []byte {
 	return rewritten
 }
 
-func (s *zeroControlLinkSession) runReadLoop(onActivity func(time.Time)) {
+func parseControlLinkPushedEvent(data []byte) (zeroEventEnvelope, bool) {
+	var wrapper struct {
+		Type  string          `json:"type"`
+		Event json.RawMessage `json:"event"`
+	}
+	if json.Unmarshal(data, &wrapper) == nil && len(wrapper.Event) > 0 && string(wrapper.Event) != "null" {
+		var env zeroEventEnvelope
+		if json.Unmarshal(wrapper.Event, &env) == nil && strings.TrimSpace(env.EventType) != "" {
+			return env, true
+		}
+	}
+	var direct zeroEventEnvelope
+	if json.Unmarshal(data, &direct) == nil && strings.TrimSpace(direct.EventType) != "" && (direct.SchemaID == "" || isSupportedZeroEventSchema(direct.SchemaID)) {
+		return direct, true
+	}
+	return zeroEventEnvelope{}, false
+}
+
+func (s *zeroControlLinkSession) runReadLoop(onActivity func(time.Time, string), onHealth func(zeroadapter.ControlHealth), onEvent func(zeroEventEnvelope)) {
 	defer s.Close(websocket.CloseNormalClosure, "read loop exited")
 	s.conn.SetReadLimit(zeroControlLinkMaxMessageBytes)
 	_ = s.conn.SetReadDeadline(time.Now().Add(zeroControlLinkReadTimeout))
@@ -326,7 +474,7 @@ func (s *zeroControlLinkSession) runReadLoop(onActivity func(time.Time)) {
 		if onActivity != nil {
 			prev := lastTouch.Load()
 			if ms-prev >= zeroControlLinkHeartbeatInterval.Milliseconds() && lastTouch.CompareAndSwap(prev, ms) {
-				onActivity(now)
+				onActivity(now, s.KernelVersion())
 			}
 		}
 	}
@@ -355,7 +503,26 @@ func (s *zeroControlLinkSession) runReadLoop(onActivity func(time.Time)) {
 		var header struct {
 			ID *uint64 `json:"id"`
 		}
-		if json.Unmarshal(data, &header) != nil || header.ID == nil {
+		if json.Unmarshal(data, &header) != nil {
+			continue
+		}
+		if header.ID == nil {
+			// Handle Zero's proactive `announce_health_on_connect` frame (`id: null`,
+			// standard `ApiResponse` carrying `QueryResponse::Health`) as well as
+			// `auto_subscribe_events` server-pushed event frames without treating
+			// them as unknown request IDs.
+			if health, ok := zeroadapter.ParseControlHealthAnnouncement(data); ok {
+				s.RecordHealth(health, true)
+				if onHealth != nil {
+					onHealth(health)
+				}
+				continue
+			}
+			if event, ok := parseControlLinkPushedEvent(data); ok {
+				if onEvent != nil {
+					onEvent(event)
+				}
+			}
 			continue
 		}
 		s.pendingMu.Lock()
@@ -424,38 +591,73 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 	hub.Register(eventNode.ID, session)
 	defer hub.Unregister(eventNode.ID, session)
 
-	touchDB := func(at time.Time) {
+	touchDB := func(at time.Time, ver string) {
+		version := strings.TrimSpace(ver)
+		if version == "" {
+			version = kernelVersion
+		}
 		go func() {
 			touchCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_ = h.services.TouchControlLink(touchCtx, eventNode.ID, at, kernelVersion)
+			_ = h.services.TouchControlLink(touchCtx, eventNode.ID, at, version)
 		}()
 	}
-	touchDB(session.connectedAt)
+	touchDB(session.connectedAt, kernelVersion)
 
-	session.runReadLoop(touchDB)
+	onHealth := func(health zeroadapter.ControlHealth) {
+		ver := strings.TrimSpace(health.EngineBuildID)
+		if ver == "" {
+			ver = strings.TrimSpace(health.Version)
+		}
+		touchDB(time.Now().UTC(), ver)
+	}
+	onEvent := func(event zeroEventEnvelope) {
+		switch event.EventType {
+		case "flow.started", "flow.updated", "flow.completed":
+			h.observeZeroFlowEvent(eventNode.ID, event)
+		case zeroadapter.DeviceLoadEvent:
+			if sample, err := parseDeviceLoadSample(event); err == nil {
+				go func() {
+					recCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_ = h.recordDeviceLoad(recCtx, eventNode, sample, time.Now().UTC())
+				}()
+			}
+		}
+	}
+
+	session.runReadLoop(touchDB, onHealth, onEvent)
 }
 
-func (h *handlers) controlLinkForPublication(node model.Node, probe kernelProbe) bool {
+func (h *handlers) controlLinkForPublication(node model.Node, probe kernelProbe) (bool, bool) {
 	hub := h.controlLinkHub()
 	if probe.ControlLinkKnown {
 		if probe.BinarySHA256 != "" {
-			hub.SetCapability(node.ID, probe.BinarySHA256, probe.ControlLink)
+			if probe.ControlLinkExtendedKnown {
+				hub.SetCapability(node.ID, probe.BinarySHA256, probe.ControlLink, probe.ControlLinkExtended)
+			} else {
+				hub.SetCapability(node.ID, probe.BinarySHA256, probe.ControlLink)
+			}
 		}
-		return probe.ControlLink
+		suppressExtended := probe.ControlLinkExtendedKnown && !probe.ControlLinkExtended
+		return probe.ControlLink, suppressExtended
 	}
 	if hub.Get(node.ID) != nil {
 		if probe.BinarySHA256 != "" {
+			if ext, extKnown := hub.ExtendedCapability(node.ID, probe.BinarySHA256); extKnown {
+				return true, !ext
+			}
 			hub.SetCapability(node.ID, probe.BinarySHA256, true)
 		}
-		return true
+		return true, false
 	}
 	if probe.BinarySHA256 != "" {
 		if supported, known := hub.Capability(node.ID, probe.BinarySHA256); known {
-			return supported
+			ext, extKnown := hub.ExtendedCapability(node.ID, probe.BinarySHA256)
+			return supported, extKnown && !ext
 		}
 	}
-	return false
+	return false, false
 }
 
 // publishViaControlLink applies a compiled Zero runtime configuration directly
@@ -471,6 +673,7 @@ func publishViaControlLink(ctx context.Context, hub *zeroControlLinkHub, session
 		cancel()
 		return zeroadapter.ConfigurationPublishResult{}, err
 	}
+	session.RecordHealth(healthBefore, false)
 	caps, err := client.CapabilitiesContext(handshakeCtx)
 	cancel()
 	if err != nil {
@@ -529,6 +732,7 @@ func publishViaControlLink(ctx context.Context, hub *zeroControlLinkHub, session
 	coreID := healthBefore.CoreInstanceID
 	postCtx, postCancel := context.WithTimeout(ctx, 5*time.Second)
 	if postHealth, postErr := client.HealthContext(postCtx); postErr == nil && postHealth.CoreInstanceID != "" {
+		session.RecordHealth(postHealth, false)
 		coreID = postHealth.CoreInstanceID
 	}
 	postCancel()

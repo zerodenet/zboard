@@ -58,7 +58,9 @@ export interface DashboardInfrastructureOverview {
   nodes_total: number
   nodes_enabled: number
   connector_online: number
+  control_link_online?: number
   ssh_verified: number
+  managed_nodes?: number
   traffic_ready: number
   protocol_endpoints: number
   active_protocol_endpoints: number

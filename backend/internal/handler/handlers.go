@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/meteringstore"
 	sshadapter "github.com/zerodenet/zboard/backend/internal/adapters/ssh"
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/businessref"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
@@ -151,6 +152,7 @@ type nodeUpdateReq struct {
 	Region          *string `json:"region"`
 	Address         *string `json:"address"`
 	Remark          *string `json:"remark"`
+	Config          *string `json:"config"`
 	LifecycleStatus *string `json:"lifecycle_status"`
 	IsEnabled       *bool   `json:"is_enabled"`
 }
@@ -360,6 +362,8 @@ type handlers struct {
 	sshTerminal             *sshTerminalRuntime
 	controlLinkOnce         sync.Once
 	controlLink             *zeroControlLinkHub
+	nodeFlowsOnce           sync.Once
+	nodeFlows               *zeroNodeFlowCache
 	nodePublishLocks        sync.Map
 	zeroEventAuthCache      sync.Map
 	zeroEventAuthFailures   sync.Map
@@ -744,6 +748,7 @@ type nodeListItem struct {
 	ConnectorOnline        bool                         `json:"connector_online"`
 	ControlLinkOnline      bool                         `json:"control_link_online"`
 	ControlLinkConnectedAt *time.Time                   `json:"control_link_connected_at,omitempty"`
+	ControlLinkPhase       string                       `json:"control_link_phase,omitempty"`
 	SSHConfigured          bool                         `json:"ssh_configured"`
 	SSHJumpNodeID          *uint                        `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt          *time.Time                   `json:"ssh_verified_at,omitempty"`
@@ -757,25 +762,31 @@ type nodeListItem struct {
 
 type nodeDetailItem struct {
 	nodeListItem
-	Remark                         string     `json:"remark"`
-	LastSeenAt                     *time.Time `json:"last_seen_at,omitempty"`
-	LastSyncAt                     *time.Time `json:"last_sync_at,omitempty"`
-	Version                        string     `json:"version"`
-	SSHHost                        string     `json:"ssh_host"`
-	SSHPort                        int        `json:"ssh_port"`
-	SSHUser                        string     `json:"ssh_user"`
-	SSHAuthMethod                  string     `json:"ssh_auth_method"`
-	SSHPrivilegeMode               string     `json:"ssh_privilege_mode"`
-	SSHPrivilegePasswordConfigured bool       `json:"ssh_privilege_password_configured"`
-	SSHHostKeyFingerprint          string     `json:"ssh_host_key_fingerprint"`
-	NodeCredentialPrefix           string     `json:"node_credential_prefix,omitempty"`
-	NodeCredentialRevokedAt        *time.Time `json:"node_credential_revoked_at,omitempty"`
-	TrafficSecretPrefix            string     `json:"traffic_secret_prefix,omitempty"`
-	TrafficSecretRevokedAt         *time.Time `json:"traffic_secret_revoked_at,omitempty"`
-	UptimeSeconds                  uint64     `json:"uptime_seconds"`
-	ActiveFlows                    uint64     `json:"active_flows"`
-	BytesUp                        uint64     `json:"bytes_up"`
-	BytesDown                      uint64     `json:"bytes_down"`
+	Config                         string                           `json:"config,omitempty"`
+	ControlLink                    *zeroadapter.ControlLinkSnapshot `json:"control_link,omitempty"`
+	ControlLinkCoreInstanceID      string                           `json:"control_link_core_instance_id,omitempty"`
+	ControlLinkVersion             string                           `json:"control_link_version,omitempty"`
+	ControlLinkHealthAnnounced     bool                             `json:"control_link_health_announced,omitempty"`
+	ControlLinkHealthUpdatedAt     *time.Time                       `json:"control_link_health_updated_at,omitempty"`
+	Remark                         string                           `json:"remark"`
+	LastSeenAt                     *time.Time                       `json:"last_seen_at,omitempty"`
+	LastSyncAt                     *time.Time                       `json:"last_sync_at,omitempty"`
+	Version                        string                           `json:"version"`
+	SSHHost                        string                           `json:"ssh_host"`
+	SSHPort                        int                              `json:"ssh_port"`
+	SSHUser                        string                           `json:"ssh_user"`
+	SSHAuthMethod                  string                           `json:"ssh_auth_method"`
+	SSHPrivilegeMode               string                           `json:"ssh_privilege_mode"`
+	SSHPrivilegePasswordConfigured bool                             `json:"ssh_privilege_password_configured"`
+	SSHHostKeyFingerprint          string                           `json:"ssh_host_key_fingerprint"`
+	NodeCredentialPrefix           string                           `json:"node_credential_prefix,omitempty"`
+	NodeCredentialRevokedAt        *time.Time                       `json:"node_credential_revoked_at,omitempty"`
+	TrafficSecretPrefix            string                           `json:"traffic_secret_prefix,omitempty"`
+	TrafficSecretRevokedAt         *time.Time                       `json:"traffic_secret_revoked_at,omitempty"`
+	UptimeSeconds                  uint64                           `json:"uptime_seconds"`
+	ActiveFlows                    uint64                           `json:"active_flows"`
+	BytesUp                        uint64                           `json:"bytes_up"`
+	BytesDown                      uint64                           `json:"bytes_down"`
 }
 
 func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Time) nodeListItem {
@@ -797,6 +808,7 @@ func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Ti
 func newNodeDetailItem(node model.Node, enabledProtocolCount int64, cutoff time.Time) nodeDetailItem {
 	return nodeDetailItem{
 		nodeListItem: newNodeListItem(node, enabledProtocolCount, cutoff),
+		Config:       node.Config,
 		Remark:       node.Remark, LastSeenAt: node.LastSeenAt, LastSyncAt: node.LastSyncAt, Version: node.Version,
 		SSHHost: node.SSHHost, SSHPort: node.SSHPort, SSHUser: node.SSHUser, SSHAuthMethod: node.SSHAuthMethod,
 		SSHPrivilegeMode: node.SSHPrivilegeMode, SSHPrivilegePasswordConfigured: node.SSHPrivilegePassword != "",
@@ -888,6 +900,10 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		link := hub.Status(row.ID)
 		row.ControlLinkOnline = link.Online
 		row.ControlLinkConnectedAt = link.ConnectedAt
+		if link.ControlLink != nil {
+			row.ControlLinkPhase = link.ControlLink.Phase
+		}
+		row.KernelState = enrichModelKernelStateFromControlLink(row.KernelState, row.ID, item.Node.Version, link)
 		items = append(items, row)
 	}
 	OK(w, pagedData(items, page.Total, offset, limit))
@@ -916,7 +932,61 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	link := h.controlLinkHub().Status(detail.ID)
 	detail.ControlLinkOnline = link.Online
 	detail.ControlLinkConnectedAt = link.ConnectedAt
+	detail.ControlLink = link.ControlLink
+	detail.ControlLinkCoreInstanceID = link.CoreInstanceID
+	detail.ControlLinkVersion = link.Version
+	detail.ControlLinkHealthAnnounced = link.HealthAnnounced
+	detail.ControlLinkHealthUpdatedAt = link.HealthUpdatedAt
+	if link.ControlLink != nil {
+		detail.ControlLinkPhase = link.ControlLink.Phase
+	}
+	detail.KernelState = enrichModelKernelStateFromControlLink(detail.KernelState, detail.ID, detail.Version, link)
 	OK(w, detail)
+}
+
+func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID uint, nodeVersion string, link zeroControlLinkStatus) *model.NodeKernelState {
+	if !link.Online {
+		return state
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(link.Version), "v")
+	if ver == "" {
+		ver = strings.TrimPrefix(strings.TrimSpace(nodeVersion), "v")
+	}
+	seenAt := link.HealthUpdatedAt
+	if seenAt == nil {
+		seenAt = link.ConnectedAt
+	}
+	var copyState model.NodeKernelState
+	if state != nil {
+		copyState = *state
+	} else {
+		copyState = model.NodeKernelState{NodeID: nodeID}
+	}
+	if copyState.NodeID == 0 {
+		copyState.NodeID = nodeID
+	}
+	if ver != "" && (copyState.InstalledVersion == "" || copyState.Status == "" || copyState.Status == "unknown") {
+		copyState.InstalledVersion = ver
+	}
+	if copyState.ActiveOperationID == nil && copyState.Status != "reconciling" && copyState.Status != "publishing" {
+		copyState.Status = "healthy"
+		copyState.Phase = "idle"
+		if copyState.RecommendedAction == "" || copyState.RecommendedAction == "detect" || copyState.RecommendedAction == "install" || copyState.RecommendedAction == "repair" || copyState.RecommendedAction == "retry" {
+			copyState.RecommendedAction = "check_release"
+		}
+		copyState.ServiceStatus = "active"
+		copyState.ControlStatus = "healthy"
+		copyState.LastError = ""
+		if seenAt != nil {
+			if copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt) {
+				copyState.LastDetectedAt = seenAt
+			}
+			if copyState.LastHealthyAt == nil || copyState.LastHealthyAt.Before(*seenAt) {
+				copyState.LastHealthyAt = seenAt
+			}
+		}
+	}
+	return &copyState
 }
 
 func nodeInventoryModel(item networkcap.NodeInventoryItem) model.Node {
@@ -965,6 +1035,10 @@ func (h *handlers) NodeCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateOptionalJSONObject("config", req.Config); err != nil {
 		BadRequestError(w, err)
+		return
+	}
+	if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(req.Config); err != nil {
+		BadRequestFields(w, "节点扩展配置校验失败。", map[string]string{"config": err.Error()})
 		return
 	}
 	req.SSHHost = strings.TrimSpace(req.SSHHost)
@@ -1060,9 +1134,22 @@ func (h *handlers) NodeUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, err.Error())
 		return
 	}
+	var normalizedConfig *string
+	if req.Config != nil {
+		if err := validateOptionalJSONObject("config", *req.Config); err != nil {
+			BadRequestError(w, err)
+			return
+		}
+		cfgText := normalizeOptionalJSON(*req.Config, "{}")
+		if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(cfgText); err != nil {
+			BadRequestFields(w, "节点扩展配置校验失败。", map[string]string{"config": err.Error()})
+			return
+		}
+		normalizedConfig = &cfgText
+	}
 	node, err := h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
 		ID: nodeID, Name: req.Name, Region: req.Region, Address: req.Address, Remark: req.Remark,
-		LifecycleStatus: req.LifecycleStatus, IsEnabled: req.IsEnabled,
+		Config: normalizedConfig, LifecycleStatus: req.LifecycleStatus, IsEnabled: req.IsEnabled,
 	})
 	if err != nil {
 		if writeNodeAdministrationError(w, err) {
@@ -1070,6 +1157,9 @@ func (h *handlers) NodeUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		ServerError(w, err)
 		return
+	}
+	if normalizedConfig != nil && node.IsEnabled && !networkcap.NodeManagementClosed(node.LifecycleStatus) {
+		_ = enqueueNodeConfigPublishOnly(h.db, node.ID, 0, claims.UserID)
 	}
 	OK(w, node)
 }
@@ -3196,6 +3286,20 @@ func validateNodeProtocolConfigs(protocol, serverConfig, clientConfig string) er
 		if rawOverride, exists := serverObject["sniff_override_destination"]; exists {
 			if _, ok := rawOverride.(bool); !ok {
 				fields["config"] = "服务端配置的 sniff_override_destination 必须是布尔值。"
+			}
+		}
+	}
+	if len(fields) == 0 {
+		if tlsRaw, exists := serverObject["tls"]; exists && tlsRaw != nil {
+			tlsObj, ok := tlsRaw.(map[string]interface{})
+			if !ok {
+				fields["config"] = "服务端配置的 tls 必须是 JSON 对象。"
+			} else if err := zeroadapter.ValidateServerTLSOptions(tlsObj); err != nil {
+				fields["config"] = err.Error()
+			}
+		} else if strings.EqualFold(protocol, "hysteria2") || strings.EqualFold(protocol, "tuic") {
+			if err := zeroadapter.ValidateServerTLSOptions(serverObject); err != nil {
+				fields["config"] = err.Error()
 			}
 		}
 	}

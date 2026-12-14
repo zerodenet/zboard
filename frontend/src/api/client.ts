@@ -4,6 +4,7 @@ import { normalizeApiErrorPayload } from '../utils/apiError'
 import { appendQueryID, type QueryID } from './queryID'
 import { requirePageResponse } from './pageResponse'
 import type { TicketAttachment } from './files'
+import type { ControlLinkSnapshot } from '../utils/zeroRoutePolicy'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
@@ -389,6 +390,7 @@ export interface AdminNodeListItem {
 	connector_online: boolean
 	control_link_online?: boolean
 	control_link_connected_at?: string
+	control_link_phase?: string
 	ssh_configured: boolean
 	ssh_jump_node_id?: number
 	ssh_verified_at?: string
@@ -399,6 +401,12 @@ export interface AdminNodeListItem {
 }
 
 export interface AdminNodeDetail extends AdminNodeListItem {
+	config?: string
+	control_link?: ControlLinkSnapshot | null
+	control_link_core_instance_id?: string
+	control_link_version?: string
+	control_link_health_announced?: boolean
+	control_link_health_updated_at?: string
 	remark: string
 	last_seen_at?: string
 	last_sync_at?: string

@@ -3253,6 +3253,104 @@ paths:
                       data: { $ref: "#/components/schemas/NodeDeviceLoad" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/diagnostics/trace-route:
+    post:
+      operationId: traceNodeRoute
+      tags: [nodes, admin]
+      summary: Run Zero diagnostics.trace_route on a node
+      description: Admin only. Evaluates Zero routing rules over the active reverse control link or SSH control socket.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                host: { type: string }
+                domain: { type: string }
+                ip: { type: string }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                network: { type: string, enum: [tcp, udp] }
+                inbound: { type: string }
+                sni: { type: string }
+                source_ip: { type: string }
+                source_port: { type: integer, minimum: 1, maximum: 65535 }
+                source_mac: { type: string }
+                app_protocol: { type: string }
+                process_name: { type: string }
+                process_path: { type: string }
+                process_uid: { type: integer, minimum: 0 }
+                user: { type: string }
+                principal: { type: string }
+                resolved_ips:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Route trace evaluation result including route_mode
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/flows:
+    get:
+      operationId: getNodeFlows
+      tags: [nodes, admin]
+      summary: Read active/recent flows (with MAC/UID) and LAN device summary for a node
+      description: Admin only. Consumes Zero active_flows/recent_flows over control link or cached flow.* events.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: mac, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Active flows, recent flows, and MAC-aggregated LAN devices
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/route-policy:
+    get:
+      operationId: getNodeRoutePolicy
+      tags: [nodes, admin]
+      summary: Read node Zero control_link options and route_policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Current node control_link and route_policy configuration
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateNodeRoutePolicy
+      tags: [nodes, admin]
+      summary: Update node Zero control_link options and route_policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                control_link: { type: object }
+                route_policy: { type: object }
+      responses:
+        "200":
+          description: Saved configuration and publication status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/traffic/reset:
     post:
       tags: [nodes, admin]
@@ -7756,11 +7854,40 @@ components:
         used_bytes: { type: integer, format: int64, minimum: 0 }
         sampled_at: { type: string, format: date-time }
         reset_at: { type: string, format: date-time }
+    ControlLinkSnapshot:
+      type: object
+      nullable: true
+      properties:
+        phase: { type: string }
+        connected_url: { type: string }
+        active_scheme: { type: string }
+        connect_attempts: { type: integer, format: int64, minimum: 0 }
+        successful_connects: { type: integer, format: int64, minimum: 0 }
+        disconnects: { type: integer, format: int64, minimum: 0 }
+        consecutive_failures: { type: integer, format: int64, minimum: 0 }
+        active_subscription:
+          type: object
+          nullable: true
+          properties:
+            enabled: { type: boolean }
+            events:
+              type: array
+              items: { type: string }
+        connected_since_unix_ms: { type: integer, format: int64, nullable: true }
+        last_error: { type: string }
+        next_backoff_ms: { type: integer, format: int64, nullable: true }
     NodeDetail:
       allOf:
         - $ref: "#/components/schemas/NodeSummary"
         - type: object
           properties:
+            config: { type: string }
+            control_link:
+              $ref: "#/components/schemas/ControlLinkSnapshot"
+            control_link_core_instance_id: { type: string }
+            control_link_version: { type: string }
+            control_link_health_announced: { type: boolean }
+            control_link_health_updated_at: { type: string, format: date-time, nullable: true }
             remark: { type: string }
             last_seen_at: { type: string, format: date-time, nullable: true }
             last_sync_at: { type: string, format: date-time, nullable: true }

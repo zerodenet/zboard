@@ -177,7 +177,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		return fail(fmt.Errorf("detect installed Zero before publishing config: Zero is not installed"), "")
 	}
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
-	controlLink := h.controlLinkForPublication(node, probe)
+	controlLink, suppressControlLinkExtended := h.controlLinkForPublication(node, probe)
 	// Align credentials before creating connector state or rendering a payload.
 	if err := h.services.NodeCredentialReconciliation(h.credentialCipher, true).ReconcileNode(ctx, node.ID); err != nil {
 		cause := fmt.Errorf("reconcile node subscription credentials: %w", err)
@@ -211,7 +211,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return err
 	}
-	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink)
+	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended)
 	if err != nil {
 		return fail(err, "")
 	}

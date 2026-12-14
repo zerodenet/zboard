@@ -1,0 +1,336 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
+	networkcap "github.com/zerodenet/zboard/backend/internal/capabilities/network"
+	"gorm.io/gorm"
+)
+
+type nodeRoutePolicyPayload struct {
+	NodeID      uint                                   `json:"node_id,omitempty"`
+	ControlLink *zeroadapter.ControlLinkConnectOptions `json:"control_link,omitempty"`
+	RoutePolicy *zeroadapter.NodeRoutePolicy           `json:"route_policy,omitempty"`
+}
+
+// NodeRoutePolicyHandler reads or updates a node's Zero `control_link` options
+// and `route_policy` (including zero-trust `principal`/`spiffe_trust_domain`,
+// `source_mac`, process/geo/ASN conditions, `route.asn_database`, and
+// `dns.dispatch`) persisted inside `Node.Config`, and triggers configuration
+// publication on write.
+func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	nodeID, err := parsePathID(r.URL.Path, "/api/v1/nodes/")
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	node, err := h.loadNodeContext(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			NotFound(w)
+			return
+		}
+		ServerError(w, err)
+		return
+	}
+
+	if r.Method == http.MethodGet {
+		cfg, _ := zeroadapter.ParseAndValidateNodeZeroConfig(node.Config)
+		rp := cfg.RoutePolicy
+		if rp == nil {
+			rp = &zeroadapter.NodeRoutePolicy{
+				Rules:       []zeroadapter.NodeRouteRule{},
+				DNSDispatch: []zeroadapter.NodeDNSDispatchRule{},
+			}
+		}
+		if rp.Rules == nil {
+			rp.Rules = []zeroadapter.NodeRouteRule{}
+		}
+		if rp.DNSDispatch == nil {
+			rp.DNSDispatch = []zeroadapter.NodeDNSDispatchRule{}
+		}
+		OK(w, nodeRoutePolicyPayload{
+			NodeID:      node.ID,
+			ControlLink: cfg.ControlLink,
+			RoutePolicy: rp,
+		})
+		return
+	}
+
+	var req nodeRoutePolicyPayload
+	if err := decodeBody(r, &req); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	if req.ControlLink != nil {
+		if err := zeroadapter.ValidateControlLinkConnectOptions(req.ControlLink); err != nil {
+			BadRequestFields(w, "节点控制链路配置校验失败。", map[string]string{"control_link": err.Error()})
+			return
+		}
+	}
+	if req.RoutePolicy != nil {
+		if err := zeroadapter.ValidateNodeRoutePolicy(req.RoutePolicy); err != nil {
+			BadRequestFields(w, "节点路由策略校验失败。", map[string]string{"route_policy": err.Error()})
+			return
+		}
+	}
+
+	mergedConfig, err := mergeNodeZeroConfig(node.Config, req.ControlLink, req.RoutePolicy, req.ControlLink != nil, req.RoutePolicy != nil)
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+
+	_, err = h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
+		ID:     node.ID,
+		Config: &mergedConfig,
+	})
+	if err != nil {
+		if writeNodeAdministrationError(w, err) {
+			return
+		}
+		ServerError(w, err)
+		return
+	}
+
+	publishQueued := false
+	if node.IsEnabled && !networkcap.NodeManagementClosed(node.LifecycleStatus) {
+		if err := enqueueNodeConfigPublishOnly(h.db, node.ID, 0, claims.UserID); err == nil {
+			publishQueued = true
+		}
+	}
+
+	parsed, _ := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig)
+	rp := parsed.RoutePolicy
+	if rp == nil {
+		rp = &zeroadapter.NodeRoutePolicy{
+			Rules:       []zeroadapter.NodeRouteRule{},
+			DNSDispatch: []zeroadapter.NodeDNSDispatchRule{},
+		}
+	}
+	if rp.Rules == nil {
+		rp.Rules = []zeroadapter.NodeRouteRule{}
+	}
+	if rp.DNSDispatch == nil {
+		rp.DNSDispatch = []zeroadapter.NodeDNSDispatchRule{}
+	}
+	OK(w, map[string]any{
+		"node_id":        node.ID,
+		"control_link":   parsed.ControlLink,
+		"route_policy":   rp,
+		"publish_queued": publishQueued,
+	})
+}
+
+func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOptions, rp *zeroadapter.NodeRoutePolicy, setCL, setRP bool) (string, error) {
+	envelope := map[string]any{}
+	trimmed := strings.TrimSpace(existing)
+	if trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil || envelope == nil {
+			envelope = map[string]any{}
+		}
+	}
+	if setCL {
+		if cl == nil {
+			delete(envelope, "control_link")
+		} else {
+			envelope["control_link"] = cl
+		}
+	}
+	if setRP {
+		if rp == nil || (rp.ASNDatabase == "" && len(rp.Rules) == 0 && len(rp.DNSDispatch) == 0) {
+			delete(envelope, "route_policy")
+		} else {
+			envelope["route_policy"] = rp
+		}
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// NodeTraceRouteHandler invokes Zero's remote `diagnostics.trace_route` command
+// over the live reverse control link (or SSH stream-local control socket) with
+// all optional Zero v2 route evaluation parameters.
+func (h *handlers) NodeTraceRouteHandler(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.requireAdmin(w, r); err != nil {
+		return
+	}
+	nodeID, err := parsePathID(r.URL.Path, "/api/v1/nodes/")
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	node, err := h.loadNodeContext(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			NotFound(w)
+			return
+		}
+		ServerError(w, err)
+		return
+	}
+
+	var params zeroadapter.TraceRouteParams
+	if err := decodeBody(r, &params); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	normalized, fields := normalizeAndValidateTraceRouteParams(params)
+	if len(fields) > 0 {
+		BadRequestFields(w, "路由诊断参数校验失败。", fields)
+		return
+	}
+
+	// Priority 1: Live reverse control link (`api.control.connect`).
+	if session := h.controlLinkHub().Get(node.ID); session != nil {
+		traceCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		result, traceErr := session.Client().TraceRouteContext(traceCtx, normalized)
+		cancel()
+		if traceErr == nil {
+			OK(w, map[string]any{
+				"node_id": node.ID,
+				"source":  "control_link",
+				"result":  result,
+			})
+			return
+		}
+		var cmdErr *zeroadapter.ControlCommandError
+		if errors.As(traceErr, &cmdErr) {
+			BadRequest(w, "Zero 路由诊断拒绝执行："+cmdErr.Error())
+			return
+		}
+	}
+
+	// Priority 2: SSH stream-local control socket.
+	if h.validateNodeSSH(node) != nil {
+		BadRequest(w, "节点反向控制通道未在线且未完成 SSH 验证，无法执行远程路由诊断")
+		return
+	}
+	traceCtx, cancel := context.WithTimeout(r.Context(), nodeDiagnosticSnapshotTimeout)
+	defer cancel()
+	traceCtx, releaseSSH := withSharedNodeSSH(traceCtx, node.ID)
+	defer releaseSSH()
+
+	sshSession, dialErr := (zeroKernelRemoteDialer{h: h, node: node}).Dial(traceCtx)
+	if dialErr != nil {
+		BadRequest(w, "无法建立 SSH 通道以连接 Zero 控制套接字："+dialErr.Error())
+		return
+	}
+	defer sshSession.Close()
+	opener, ok := sshSession.(zeroadapter.ControlSocketOpener)
+	if !ok {
+		BadRequest(w, "当前 SSH 会话不支持 stream-local 控制套接字转发")
+		return
+	}
+	conn, openErr := opener.OpenControlSocket(traceCtx, zeroControlSocket)
+	if openErr != nil {
+		BadRequest(w, "无法连接节点 Zero 控制套接字："+openErr.Error())
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(traceCtx, func() { _ = conn.Close() })
+	defer stop()
+
+	result, traceErr := zeroadapter.NewControlClient(conn).TraceRouteContext(traceCtx, normalized)
+	if traceErr != nil {
+		var cmdErr *zeroadapter.ControlCommandError
+		if errors.As(traceErr, &cmdErr) {
+			BadRequest(w, "Zero 路由诊断拒绝执行："+cmdErr.Error())
+			return
+		}
+		BadRequest(w, "执行远程路由诊断失败："+traceErr.Error())
+		return
+	}
+	OK(w, map[string]any{
+		"node_id": node.ID,
+		"source":  "ssh_control_socket",
+		"result":  result,
+	})
+}
+
+func normalizeAndValidateTraceRouteParams(params zeroadapter.TraceRouteParams) (zeroadapter.TraceRouteParams, map[string]string) {
+	fields := map[string]string{}
+	params.Host = strings.TrimSpace(params.Host)
+	params.Domain = strings.TrimSpace(params.Domain)
+	params.IP = strings.TrimSpace(params.IP)
+	params.Network = strings.ToLower(strings.TrimSpace(params.Network))
+	params.Inbound = strings.TrimSpace(params.Inbound)
+	params.SNI = strings.TrimSpace(params.SNI)
+	params.SourceIP = strings.TrimSpace(params.SourceIP)
+	params.SourceMAC = strings.TrimSpace(params.SourceMAC)
+	params.AppProtocol = strings.TrimSpace(params.AppProtocol)
+	params.ProcessName = strings.TrimSpace(params.ProcessName)
+	params.ProcessPath = strings.TrimSpace(params.ProcessPath)
+	params.User = strings.TrimSpace(params.User)
+	params.Principal = strings.TrimSpace(params.Principal)
+
+	if params.Host == "" && params.Domain == "" && params.IP == "" && params.SNI == "" {
+		fields["host"] = "请至少填写目标主机（host / domain / ip）或 SNI。"
+	}
+	if params.Network != "" && params.Network != "tcp" && params.Network != "udp" {
+		fields["network"] = "network 仅支持 tcp 或 udp。"
+	}
+	if params.IP != "" {
+		if _, err := netip.ParseAddr(params.IP); err != nil {
+			fields["ip"] = "目标 IP 格式无效。"
+		}
+	}
+	if params.Port != nil && *params.Port == 0 {
+		fields["port"] = "目标端口必须在 1–65535 之间。"
+	}
+	if params.SourceIP != "" {
+		if _, err := netip.ParseAddr(params.SourceIP); err != nil {
+			fields["source_ip"] = "source_ip 格式无效。"
+		}
+	}
+	if params.SourcePort != nil && *params.SourcePort == 0 {
+		fields["source_port"] = "source_port 必须在 1–65535 之间。"
+	}
+	if params.SourceMAC != "" {
+		norm, err := zeroadapter.NormalizeMACAddress(params.SourceMAC)
+		if err != nil {
+			fields["source_mac"] = err.Error()
+		} else {
+			params.SourceMAC = norm
+		}
+	}
+	if params.Principal != "" {
+		if err := zeroadapter.ValidatePrincipalMatcher(params.Principal); err != nil {
+			fields["principal"] = err.Error()
+		}
+	}
+	if len(params.ResolvedIPs) > 0 {
+		cleaned := make([]string, 0, len(params.ResolvedIPs))
+		for _, raw := range params.ResolvedIPs {
+			ip := strings.TrimSpace(raw)
+			if ip == "" {
+				continue
+			}
+			if _, err := netip.ParseAddr(ip); err != nil {
+				fields["resolved_ips"] = "resolved_ips 包含无效 IP：" + ip
+				break
+			}
+			cleaned = append(cleaned, ip)
+		}
+		params.ResolvedIPs = cleaned
+	}
+	return params, fields
+}

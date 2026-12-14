@@ -2,7 +2,7 @@
   <details class="node-setup-guide">
     <summary>接入帮助</summary>
     <ol>
-      <li><RouterLink to="/admin/nodes">登记服务器</RouterLink><span>配置 SSH，安装 Zero 并确认连接正常。</span></li>
+      <li><RouterLink to="/admin/nodes">登记服务器</RouterLink><span>建立 Zero 反向控制通道（或配置 SSH 安装内核）并确认连接正常。</span></li>
       <li><RouterLink to="/admin/protocols">创建协议服务</RouterLink><span>选择承载服务器，设置协议、监听端口与对外地址。</span></li>
       <li><RouterLink to="/admin/node-groups">配置节点组</RouterLink><span>将协议服务加入节点组，确定用户可用的节点范围。</span></li>
       <li><RouterLink to="/admin/plans">关联套餐</RouterLink><span>选择节点组并配置流量额度和销售规格。</span></li>

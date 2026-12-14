@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/application"
 )
 
@@ -37,6 +38,24 @@ func (h *handlers) discoverNodeDeviceLoad(ctx context.Context) error {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+
+	// Priority 1: probe over Zero's live outbound reverse control link without SSH.
+	if session := h.controlLinkHub().Get(node.ID); session != nil {
+		if supported, known := zeroadapter.ProbeDeviceLoadWithClient(probeCtx, session.Client()); known {
+			binarySHA := old.BinarySHA256
+			if node.KernelState != nil && node.KernelState.InstalledSHA256 != "" {
+				binarySHA = node.KernelState.InstalledSHA256
+			}
+			publish := supported && (!old.Supported || (binarySHA != "" && old.BinarySHA256 != binarySHA))
+			return store.CompleteProbe(ctx, node, binarySHA, supported, publish, now)
+		}
+	}
+
+	// Priority 2: fall back to SSH probe only when SSH is verified.
+	node.SSHPrivilegeConfigured = node.SSHPrivilegePassword != ""
+	if h.validateNodeSSH(node) != nil {
+		return store.SetCapability(ctx, node, old.BinarySHA256, old.Supported, now.Add(-18*time.Hour))
+	}
 	probe, probeErr := h.probeNodeKernelContext(probeCtx, node)
 	if probeErr != nil || !probe.Installed || probe.ControlStatus != "healthy" || !probe.DeviceLoadKnown {
 		// Back off unreachable nodes for 6 hours without hiding previously confirmed support.

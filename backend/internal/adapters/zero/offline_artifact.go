@@ -15,9 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const OfflineArtifactMaxBytes = 128 << 20
@@ -51,21 +48,11 @@ func (s OfflineArtifactStore) Import(ctx context.Context, payload []byte) (strin
 		return "", 0, err
 	}
 	defer lock.Close()
-	for {
-		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return "", 0, err
-		}
-		select {
-		case <-ctx.Done():
-			return "", 0, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
+	unlock, err := lockOfflineArtifactFile(ctx, lock)
+	if err != nil {
+		return "", 0, err
 	}
-	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	defer unlock()
 	target := filepath.Join(s.Root, id+".bin")
 	if _, err := os.Lstat(target); err == nil {
 		if _, err := s.Load(ctx, id); err != nil {

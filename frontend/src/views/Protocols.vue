@@ -334,6 +334,30 @@
               <FormField v-if="!form.managed_certificate_id" v-slot="{ controlAttrs }" label="私钥文件路径" name="protocol-key-path" :error="editorErrors.fields['structured.key_path']" :required="requiresTLSFiles"><UiInput v-model.trim="structured.key_path" v-bind="controlAttrs" placeholder="/etc/zero/tls/key.pem" /></FormField>
               <FormField v-if="form.protocol !== 'hysteria2'" v-slot="{ controlAttrs }" :label="form.protocol === 'trojan' ? 'TLS 域名（SNI）' : '证书域名'" hint="通常与对外地址一致；使用 IP 连接时请填写证书对应域名。" full><UiInput v-model.trim="structured.server_name" v-bind="controlAttrs" :placeholder="form.address || 'edge.example.com'" /></FormField>
               <p v-if="managedCertificateOptions.length <= 1" class="protocol-form-note field-full">本节点暂无可选证书。可在 <RouterLink to="/admin/certificates">免费证书</RouterLink> 页面申请。</p>
+              <details class="field-full protocol-mtls-panel" :open="hasMtlsConfig || Boolean(editorErrors.fields['structured.mtls'])">
+                <summary>零信任入站 mTLS 与 CRL 吊销列表（可选）</summary>
+                <div class="form-grid" style="margin-top:10px">
+                  <PageAlert v-if="editorErrors.fields['structured.mtls']" class="field-full" tone="danger" :title="editorErrors.fields['structured.mtls']" />
+                  <FormField label="强制客户端证书（require_client_cert）" full>
+                    <div class="check-field"><UiCheckbox v-model="structured.tls_require_client_cert" /><span>要求客户端在 TLS 握手时提供受信任的客户端证书</span></div>
+                  </FormField>
+                  <FormField v-slot="{ controlAttrs }" label="客户端 CA 证书路径（client_ca_paths）" name="protocol-tls-client-ca-paths" hint="每行或逗号分隔一个 PEM CA 路径；启用 mTLS / CRL / SPIFFE 白名单时必填。" full>
+                    <UiTextarea v-model="structured.tls_client_ca_paths" v-bind="controlAttrs" rows="2" spellcheck="false" placeholder="/etc/zerodenet/tls/client-ca.pem" />
+                  </FormField>
+                  <FormField v-slot="{ controlAttrs }" label="证书吊销列表路径（client_crl_paths）" name="protocol-tls-client-crl-paths" hint="PEM X.509 CRL 路径；命中吊销列表的客户端证书在握手阶段立即拒绝。" full>
+                    <UiTextarea v-model="structured.tls_client_crl_paths" v-bind="controlAttrs" rows="2" spellcheck="false" placeholder="/etc/zerodenet/tls/revoked.crl.pem" />
+                  </FormField>
+                  <FormField v-slot="{ controlAttrs }" label="允许的 SPIFFE Trust Domains" name="protocol-tls-spiffe-domains" hint="如 prod.internal（不含 spiffe:// 前缀），多个用逗号或换行分隔。">
+                    <UiTextarea v-model="structured.tls_allowed_spiffe_trust_domains" v-bind="controlAttrs" rows="2" spellcheck="false" placeholder="prod.internal" />
+                  </FormField>
+                  <FormField v-slot="{ controlAttrs }" label="允许的客户端 SAN（allowed_client_sans）" name="protocol-tls-client-sans" hint="DNS、IP、Email 或 SPIFFE URI，多个用逗号或换行分隔。">
+                    <UiTextarea v-model="structured.tls_allowed_client_sans" v-bind="controlAttrs" rows="2" spellcheck="false" placeholder="spiffe://prod.internal/ns/payments/sa/gateway" />
+                  </FormField>
+                  <FormField v-slot="{ controlAttrs }" label="CA / CRL 热重载周期（秒）" name="protocol-tls-reload-interval" hint="大于 0 时定期从磁盘热重载 CA 与 CRL，文件损坏时 fail-closed 保留旧验证器。">
+                    <UiInput v-model.trim="structured.tls_reload_interval_secs" v-bind="controlAttrs" type="number" min="0" placeholder="0（不启用周期重载）" />
+                  </FormField>
+                </div>
+              </details>
             </template>
             <FormField v-slot="{ controlAttrs }" label="入站首包嗅探（Sniff）" name="protocol-sniff" hint="开启后识别 HTTP/TLS/QUIC 域名用于路由分流；关闭时不写入配置字段，兼容旧版 Zero 内核。">
               <UiSwitch v-model="structured.sniff" v-bind="controlAttrs" />
@@ -506,6 +530,7 @@ import { formatProtocolSaveTiming, summarizeProtocolSaveTiming } from '../utils/
 import { buildProtocolNodeGroupMembershipChanges } from '../utils/protocolNodeGroupMembership'
 import { moveProtocolEndpointOrder, moveProtocolEndpointOrderTo } from '../utils/protocolEndpointOrdering'
 import { isIntegerInRange } from '../utils/validation'
+import { splitListInput, validateServerTlsMtlsOptions } from '../utils/zeroRoutePolicy'
 
 // The service column takes remaining space; selection stays exactly 42px for sticky alignment.
 const protocolColumns: { width?: number; priority?: number }[] = [
@@ -615,7 +640,7 @@ const message = ref(''), editorError = ref(''), deferredMessage = ref('')
 const protocolUsageRefreshIntervalMS = 15_000
 let protocolUsageRefreshTimer: number | undefined
 const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
-const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', transport_host: '', split_http_mode: 'auto', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', congestion_control: 'bbr', udp_relay_mode: 'native', zero_rtt_handshake: false, alpn: 'h3', sniff: false, sniff_override_destination: true, reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
+const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', transport_host: '', split_http_mode: 'auto', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', tls_require_client_cert: false, tls_client_ca_paths: '', tls_client_crl_paths: '', tls_allowed_spiffe_trust_domains: '', tls_allowed_client_sans: '', tls_reload_interval_secs: '', congestion_control: 'bbr', udp_relay_mode: 'native', zero_rtt_handshake: false, alpn: 'h3', sniff: false, sniff_override_destination: true, reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
 const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', congestion_control: 'bbr', server_name: '', insecure: false, base: {} as Record<string, any> })
 const form = reactive<any>(emptyForm())
 const isForwardForm = computed(() => Number(form.parent_protocol_id) > 0)
@@ -835,6 +860,14 @@ const effectiveTransportOptions = computed(() => {
     : options
 })
 const usesTLS = computed(() => ['vmess', 'trojan', 'hysteria2', 'anytls', 'tuic'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
+const hasMtlsConfig = computed(() => Boolean(
+  structured.tls_require_client_cert
+  || String(structured.tls_client_ca_paths || '').trim()
+  || String(structured.tls_client_crl_paths || '').trim()
+  || String(structured.tls_allowed_spiffe_trust_domains || '').trim()
+  || String(structured.tls_allowed_client_sans || '').trim()
+  || Number(structured.tls_reload_interval_secs || 0) > 0,
+))
 const requiresTLSFiles = computed(() => ['vmess', 'trojan'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
 const managedCertificateOptions = computed(() => [
   { label: '手动维护节点文件路径', value: 0 },
@@ -1608,6 +1641,13 @@ function readStructuredConfig() {
   structured.grpc_service_name = (Array.isArray(grpcNames) ? grpcNames[0] : grpcNames) || 'zboard'
   structured.cert_path = server.tls?.cert_path || server.cert_path || ''
   structured.key_path = server.tls?.key_path || server.key_path || ''
+  const mtlsSource = (server.tls && typeof server.tls === 'object') ? server.tls : server
+  structured.tls_require_client_cert = Boolean(mtlsSource.require_client_cert)
+  structured.tls_client_ca_paths = Array.isArray(mtlsSource.client_ca_paths) ? mtlsSource.client_ca_paths.join('\n') : ''
+  structured.tls_client_crl_paths = Array.isArray(mtlsSource.client_crl_paths) ? mtlsSource.client_crl_paths.join('\n') : ''
+  structured.tls_allowed_spiffe_trust_domains = Array.isArray(mtlsSource.allowed_spiffe_trust_domains) ? mtlsSource.allowed_spiffe_trust_domains.join('\n') : ''
+  structured.tls_allowed_client_sans = Array.isArray(mtlsSource.allowed_client_sans) ? mtlsSource.allowed_client_sans.join('\n') : ''
+  structured.tls_reload_interval_secs = mtlsSource.reload_interval_secs ? String(mtlsSource.reload_interval_secs) : ''
   structured.server_name = client.tls?.server_name || client.server_name || client.sni || server.sni || form.address || ''
   structured.congestion_control = server.congestion_control || client.congestion_control || 'bbr'
   structured.udp_relay_mode = client.udp_relay_mode || 'native'
@@ -1698,6 +1738,31 @@ function buildGeneratedConfigs() {
     })
   }
   else if (form.protocol === 'mieru') { server.users = []; delete client.username; delete client.password }
+  const applyMtlsFields = (target: Record<string, any>) => {
+    const caPaths = splitListInput(structured.tls_client_ca_paths)
+    const crlPaths = splitListInput(structured.tls_client_crl_paths)
+    const spiffeDomains = splitListInput(structured.tls_allowed_spiffe_trust_domains)
+    const clientSans = splitListInput(structured.tls_allowed_client_sans)
+    const reloadSecs = structured.tls_reload_interval_secs !== '' && structured.tls_reload_interval_secs !== null && structured.tls_reload_interval_secs !== undefined
+      ? Number(structured.tls_reload_interval_secs)
+      : 0
+    if (caPaths.length) target.client_ca_paths = caPaths; else delete target.client_ca_paths
+    if (crlPaths.length) target.client_crl_paths = crlPaths; else delete target.client_crl_paths
+    if (structured.tls_require_client_cert) target.require_client_cert = true; else delete target.require_client_cert
+    if (spiffeDomains.length) target.allowed_spiffe_trust_domains = spiffeDomains; else delete target.allowed_spiffe_trust_domains
+    if (clientSans.length) target.allowed_client_sans = clientSans; else delete target.allowed_client_sans
+    if (Number.isInteger(reloadSecs) && reloadSecs > 0) target.reload_interval_secs = reloadSecs; else delete target.reload_interval_secs
+  }
+  if (usesTLS.value) {
+    if (['vless', 'vmess', 'trojan', 'anytls'].includes(form.protocol)) {
+      if (server.tls || hasMtlsConfig.value) {
+        server.tls = { ...(server.tls || {}) }
+        applyMtlsFields(server.tls)
+      }
+    } else if (['hysteria2', 'tuic'].includes(form.protocol)) {
+      applyMtlsFields(server)
+    }
+  }
   form.config = JSON.stringify(server, null, 2); form.client_config = JSON.stringify(client, null, 2)
 }
 async function validateStep(step: number) {
@@ -1739,6 +1804,19 @@ async function validateStep(step: number) {
     if (!form.managed_certificate_id && ['hysteria2', 'anytls', 'tuic'].includes(form.protocol) && Boolean(structured.cert_path.trim()) !== Boolean(structured.key_path.trim())) {
       fields['structured.cert_path'] = '证书和私钥路径需要同时填写，或同时留空。'
       fields['structured.key_path'] = '证书和私钥路径需要同时填写，或同时留空。'
+    }
+    if (usesTLS.value && hasMtlsConfig.value) {
+      const reloadRaw = String(structured.tls_reload_interval_secs ?? '').trim()
+      const reloadVal = reloadRaw === '' ? undefined : Number(reloadRaw)
+      const mtlsErr = validateServerTlsMtlsOptions({
+        require_client_cert: Boolean(structured.tls_require_client_cert),
+        client_ca_paths: splitListInput(structured.tls_client_ca_paths),
+        client_crl_paths: splitListInput(structured.tls_client_crl_paths),
+        allowed_spiffe_trust_domains: splitListInput(structured.tls_allowed_spiffe_trust_domains),
+        allowed_client_sans: splitListInput(structured.tls_allowed_client_sans),
+        reload_interval_secs: reloadVal,
+      })
+      if (mtlsErr) fields['structured.mtls'] = mtlsErr
     }
     if (supportsSelectableTransport.value && ['ws', 'h2', 'http_upgrade', 'split_http'].includes(structured.transport) && !String(structured.transport_path || '').trim().startsWith('/')) fields['structured.transport_path'] = '传输路径必须以 / 开头。'
     if (supportsSelectableTransport.value && structured.transport === 'grpc' && !String(structured.grpc_service_name || '').trim()) fields['structured.grpc_service_name'] = '请输入 gRPC Service Name。'
@@ -1925,7 +2003,7 @@ async function deploy(endpoint: ProtocolEndpointListItem) {
     }
     await refresh()
   }
-  catch (e: any) { error.value = e?.response?.data?.message || '配置发布失败，节点已尝试回滚；请检查发布记录、SSH 和 Zero 状态。'; await refresh() }
+  catch (e: any) { error.value = e?.response?.data?.message || '配置发布失败，节点已尝试回滚；请检查发布记录与 Zero 控制通道状态。'; await refresh() }
   finally { deployingID.value = 0 }
 }
 const deletionTarget = ref<ProtocolEndpointListItem | null>(null)
