@@ -14,13 +14,16 @@
 #   ZERO_MANAGE_ROOT         Root filesystem prefix (default: empty / real root)
 #   ZERO_SYSTEMCTL_BIN       systemctl executable (default: systemctl)
 #   ZERO_CONTROL_SOCKET      Zero control socket path (default: /run/zerodenet/control.sock)
+#   ZERO_VERIFY_TIMEOUT      Seconds to wait for zero health check (default: 30)
 #   ZERO_CURL_INSECURE       Set to 1 to pass -k to curl (self-signed dev/intranet TLS)
 #   ZERO_SKIP_ROOT_CHECK     Set to 1 in unprivileged container test harness only
+#   ZERO_SKIP_PLATFORM_CHECK Set to 1 in non-Linux isolated test harness only
 set -eu
 
 ROOT="${ZERO_MANAGE_ROOT:-}"
 SYSTEMCTL="${ZERO_SYSTEMCTL_BIN:-systemctl}"
 CONTROL_SOCKET="${ZERO_CONTROL_SOCKET:-$ROOT/run/zerodenet/control.sock}"
+VERIFY_TIMEOUT="${ZERO_VERIFY_TIMEOUT:-30}"
 CURL_INSECURE="${ZERO_CURL_INSECURE:-0}"
 
 BIN_PATH="$ROOT/usr/local/bin/zero"
@@ -54,9 +57,52 @@ require_root() {
 }
 
 require_linux_x86_64() {
+    if [ "${ZERO_SKIP_PLATFORM_CHECK:-0}" = "1" ]; then
+        return 0
+    fi
     [ "$(uname -s)" = "Linux" ] || fail "unsupported OS: $(uname -s) (Linux required)"
     arch="$(uname -m 2>/dev/null || printf unknown)"
     [ "$arch" = "x86_64" ] || fail "unsupported architecture: $arch (x86_64 required)"
+}
+
+acquire_lock_file() {
+    lock_file="$1"
+    fd="$2"
+    wait_secs="$3"
+    if command -v flock >/dev/null 2>&1; then
+        eval "exec $fd>\"\$lock_file\""
+        flock -w "$wait_secs" "$fd"
+        return $?
+    fi
+    lock_dir="${lock_file}.d"
+    waited=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [ "$waited" -ge "$wait_secs" ]; then
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
+release_lock_file() {
+    lock_file="$1"
+    if ! command -v flock >/dev/null 2>&1; then
+        rmdir "${lock_file}.d" 2>/dev/null || true
+    fi
+}
+
+atomic_symlink_replace() {
+    target="$1"
+    link_path="$2"
+    tmp_link="${link_path}.next.$$"
+    rm -f "$tmp_link"
+    if ln -sfn "$target" "$tmp_link" 2>/dev/null && mv -Tf "$tmp_link" "$link_path" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp_link"
+    ln -sfn "$target" "$link_path"
 }
 
 detect_os() {
@@ -156,26 +202,26 @@ utc_now() {
 }
 
 write_maintenance_status() {
-    op_id="$1"
-    kind="$2"
-    status="$3"
-    msg="${4:-}"
-    err_msg="${5:-}"
+    wms_op_id="$1"
+    wms_kind="$2"
+    wms_status="$3"
+    wms_msg="${4:-}"
+    wms_err="${5:-}"
     install -d -m 0755 "$MAINT_DIR"
-    ts="$(utc_now)"
-    payload=$(printf '{"operation_id":"%s","kind":"%s","status":"%s","message":"%s","error":"%s","updated_at":"%s"}\n' \
-        "$(json_escape "$op_id")" \
-        "$(json_escape "$kind")" \
-        "$(json_escape "$status")" \
-        "$(json_escape "$msg")" \
-        "$(json_escape "$err_msg")" \
-        "$(json_escape "$ts")")
-    tmp="$MAINT_DIR/.status.json.tmp.$$"
-    printf '%s' "$payload" > "$tmp"
-    chmod 0644 "$tmp"
-    mv -f "$tmp" "$MAINT_DIR/$op_id.json"
-    cp -f "$MAINT_DIR/$op_id.json" "$tmp"
-    mv -f "$tmp" "$MAINT_DIR/status.json"
+    wms_ts="$(utc_now)"
+    wms_payload=$(printf '{"operation_id":"%s","kind":"%s","status":"%s","message":"%s","error":"%s","updated_at":"%s"}\n' \
+        "$(json_escape "$wms_op_id")" \
+        "$(json_escape "$wms_kind")" \
+        "$(json_escape "$wms_status")" \
+        "$(json_escape "$wms_msg")" \
+        "$(json_escape "$wms_err")" \
+        "$(json_escape "$wms_ts")")
+    wms_tmp="$MAINT_DIR/.status.json.tmp.$$"
+    printf '%s' "$wms_payload" > "$wms_tmp"
+    chmod 0644 "$wms_tmp"
+    mv -f "$wms_tmp" "$MAINT_DIR/$wms_op_id.json"
+    cp -f "$MAINT_DIR/$wms_op_id.json" "$wms_tmp"
+    mv -f "$wms_tmp" "$MAINT_DIR/status.json"
 }
 
 read_panel_env() {
@@ -193,13 +239,13 @@ read_connector_key() {
 }
 
 write_panel_env() {
-    panel_url="$1"
-    source_id="$2"
+    wpe_url="$1"
+    wpe_source="$2"
     install -d -m 0755 "$ETC_DIR"
-    tmp="$ETC_DIR/.panel.env.tmp.$$"
-    printf 'ZBOARD_PANEL_URL=%s\nZBOARD_SOURCE_ID=%s\n' "$panel_url" "$source_id" > "$tmp"
-    chmod 0600 "$tmp"
-    mv -f "$tmp" "$PANEL_ENV"
+    wpe_tmp="$ETC_DIR/.panel.env.tmp.$$"
+    printf 'ZBOARD_PANEL_URL=%s\nZBOARD_SOURCE_ID=%s\n' "$wpe_url" "$wpe_source" > "$wpe_tmp"
+    chmod 0600 "$wpe_tmp"
+    mv -f "$wpe_tmp" "$PANEL_ENV"
 }
 
 write_systemd_units() {
@@ -252,38 +298,37 @@ install_self_script() {
 }
 
 backup_current_configuration() {
-    backup="$1"
+    bcc_backup="$1"
     if [ -L "$CURRENT_LINK" ]; then
-        printf 'symlink\n' > "$backup/old_config_kind"
-        readlink "$CURRENT_LINK" > "$backup/old_link"
+        printf 'symlink\n' > "$bcc_backup/old_config_kind"
+        readlink "$CURRENT_LINK" > "$bcc_backup/old_link"
     elif [ -f "$CURRENT_LINK" ]; then
-        printf 'file\n' > "$backup/old_config_kind"
-        cp -a "$CURRENT_LINK" "$backup/current.json"
-        printf '\n' > "$backup/old_link"
+        printf 'file\n' > "$bcc_backup/old_config_kind"
+        cp -a "$CURRENT_LINK" "$bcc_backup/current.json"
+        printf '\n' > "$bcc_backup/old_link"
     else
-        printf 'missing\n' > "$backup/old_config_kind"
-        printf '\n' > "$backup/old_link"
+        printf 'missing\n' > "$bcc_backup/old_config_kind"
+        printf '\n' > "$bcc_backup/old_link"
     fi
 }
 
 restore_current_configuration() {
-    backup="$1"
-    kind="symlink"
-    if [ -f "$backup/old_config_kind" ]; then
-        kind="$(cat "$backup/old_config_kind")"
+    rcc_backup="$1"
+    rcc_kind="symlink"
+    if [ -f "$rcc_backup/old_config_kind" ]; then
+        rcc_kind="$(cat "$rcc_backup/old_config_kind")"
     fi
-    case "$kind" in
+    case "$rcc_kind" in
         symlink)
-            old_target="$(cat "$backup/old_link" 2>/dev/null || true)"
-            if [ -n "$old_target" ]; then
-                ln -sfn "$old_target" "$CURRENT_LINK.rollback"
-                mv -Tf "$CURRENT_LINK.rollback" "$CURRENT_LINK"
+            rcc_old_target="$(cat "$rcc_backup/old_link" 2>/dev/null || true)"
+            if [ -n "$rcc_old_target" ]; then
+                atomic_symlink_replace "$rcc_old_target" "$CURRENT_LINK" || return 1
             else
                 rm -f "$CURRENT_LINK"
             fi
             ;;
         file)
-            cp -a "$backup/current.json" "$CURRENT_LINK.rollback"
+            cp -a "$rcc_backup/current.json" "$CURRENT_LINK.rollback"
             mv -f "$CURRENT_LINK.rollback" "$CURRENT_LINK"
             ;;
         missing)
@@ -296,21 +341,21 @@ restore_current_configuration() {
 }
 
 verify_zero_healthy() {
-    expected_sha="${1:-}"
-    timeout_secs="${2:-30}"
-    if [ -n "$expected_sha" ]; then
-        cur_sha="$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}')"
-        [ "$cur_sha" = "$expected_sha" ] || return 1
+    vzh_sha="${1:-}"
+    vzh_timeout="${2:-30}"
+    if [ -n "$vzh_sha" ]; then
+        vzh_cur_sha="$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}')"
+        [ "$vzh_cur_sha" = "$vzh_sha" ] || return 1
     fi
-    elapsed=0
-    while [ "$elapsed" -lt "$timeout_secs" ]; do
+    vzh_elapsed=0
+    while [ "$vzh_elapsed" -lt "$vzh_timeout" ]; do
         if "$SYSTEMCTL" is-active --quiet zero >/dev/null 2>&1; then
             if "$BIN_PATH" status --json --socket "$CONTROL_SOCKET" >/dev/null 2>&1; then
                 return 0
             fi
         fi
         sleep 1
-        elapsed=$((elapsed + 1))
+        vzh_elapsed=$((vzh_elapsed + 1))
     done
     return 1
 }
@@ -347,24 +392,27 @@ apply_bbr_sysctl() {
 # Core atomic staged installer/upgrader shared by bootstrap install, SSH install,
 # and reverse-control-link maintenance.
 activate_staged_generation() {
-    stage="$1"
-    op_id="$2"
-    expected_sha="$3"
-    panel_url="${4:-}"
-    source_id="${5:-}"
-    verify_timeout="${6:-30}"
+    act_stage="$1"
+    act_op_id="$2"
+    act_expected_sha="$3"
+    act_panel_url="${4:-}"
+    act_source_id="${5:-}"
+    act_verify_timeout="${6:-$VERIFY_TIMEOUT}"
 
-    generation="$GEN_DIR/$op_id.json"
-    backup="$BACKUP_ROOT/$op_id"
+    act_generation="$GEN_DIR/$act_op_id.json"
+    act_backup="$BACKUP_ROOT/$act_op_id"
 
-    actual_sha="$(sha256sum "$stage/zero" | awk '{print $1}')"
-    [ "$actual_sha" = "$expected_sha" ] || fail "binary SHA-256 mismatch (got $actual_sha, expected $expected_sha)"
-    chmod 0755 "$stage/zero"
+    act_actual_sha="$(sha256sum "$act_stage/zero" 2>/dev/null | awk '{print $1}')"
+    if [ "$act_actual_sha" != "$act_expected_sha" ]; then
+        warn "binary SHA-256 mismatch (got ${act_actual_sha:-missing}, expected $act_expected_sha)"
+        return 1
+    fi
+    chmod 0755 "$act_stage/zero" || return 1
 
-    if [ -r "$stage/zero.env" ]; then
+    if [ -r "$act_stage/zero.env" ]; then
         set -a
         # shellcheck disable=SC1090
-        . "$stage/zero.env"
+        . "$act_stage/zero.env"
         set +a
     elif [ -r "$ZERO_ENV" ]; then
         set -a
@@ -373,54 +421,59 @@ activate_staged_generation() {
         set +a
     fi
 
-    "$stage/zero" build_info >/dev/null
-    if ! "$stage/zero" validate "$stage/runtime.json" >/dev/null; then
+    if ! "$act_stage/zero" build_info >/dev/null; then
+        warn "staged zero binary failed build_info preflight"
+        return 1
+    fi
+    if ! "$act_stage/zero" validate "$act_stage/runtime.json" >/dev/null; then
         printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
         return 1
     fi
 
-    install -d -m 0755 "$ROOT/usr/local/bin" "$GEN_DIR" "$BACKUP_ROOT" "$MAINT_DIR" "$ROOT/usr/local/sbin"
-    exec 9>"$PUB_LOCK"
-    flock -w 20 9
+    install -d -m 0755 "$ROOT/usr/local/bin" "$GEN_DIR" "$BACKUP_ROOT" "$MAINT_DIR" "$ROOT/usr/local/sbin" || return 1
+    acquire_lock_file "$PUB_LOCK" 9 20 || {
+        warn "failed to acquire publication lock $PUB_LOCK"
+        return 1
+    }
 
-    install -d -m 0700 "$backup"
-    had_bin=0; had_env=0; had_service=0; old_active=0; old_enabled=0
-    backup_current_configuration "$backup"
-    if [ -f "$BIN_PATH" ]; then cp -a "$BIN_PATH" "$backup/zero"; had_bin=1; fi
-    if [ -f "$ZERO_ENV" ]; then cp -a "$ZERO_ENV" "$backup/zero.env"; had_env=1; fi
-    if [ -f "$ZERO_UNIT" ]; then cp -a "$ZERO_UNIT" "$backup/zero.service"; had_service=1; fi
-    if "$SYSTEMCTL" is-active --quiet zero >/dev/null 2>&1; then old_active=1; fi
-    if "$SYSTEMCTL" is-enabled --quiet zero >/dev/null 2>&1; then old_enabled=1; fi
-    printf '%s\n' "$had_bin" > "$backup/had_bin"
-    printf '%s\n' "$had_env" > "$backup/had_env"
-    printf '%s\n' "$had_service" > "$backup/had_service"
-    printf '%s\n' "$old_active" > "$backup/old_active"
-    printf '%s\n' "$old_enabled" > "$backup/old_enabled"
+    install -d -m 0700 "$act_backup"
+    act_had_bin=0; act_had_env=0; act_had_service=0; act_old_active=0; act_old_enabled=0
+    backup_current_configuration "$act_backup"
+    if [ -f "$BIN_PATH" ]; then cp -a "$BIN_PATH" "$act_backup/zero"; act_had_bin=1; fi
+    if [ -f "$ZERO_ENV" ]; then cp -a "$ZERO_ENV" "$act_backup/zero.env"; act_had_env=1; fi
+    if [ -f "$ZERO_UNIT" ]; then cp -a "$ZERO_UNIT" "$act_backup/zero.service"; act_had_service=1; fi
+    if "$SYSTEMCTL" is-active --quiet zero >/dev/null 2>&1; then act_old_active=1; fi
+    if "$SYSTEMCTL" is-enabled --quiet zero >/dev/null 2>&1; then act_old_enabled=1; fi
+    printf '%s\n' "$act_had_bin" > "$act_backup/had_bin"
+    printf '%s\n' "$act_had_env" > "$act_backup/had_env"
+    printf '%s\n' "$act_had_service" > "$act_backup/had_service"
+    printf '%s\n' "$act_old_active" > "$act_backup/old_active"
+    printf '%s\n' "$act_old_enabled" > "$act_backup/old_enabled"
 
     # Optional event-state owner marker (preserve on same panel+source, isolate on foreign owner)
-    if [ -n "$panel_url" ] && [ -n "$source_id" ]; then
-        owner_hash="$(printf '["%s/api/zero/events","%s"]' "${panel_url%/}" "$source_id" | sha256sum | awk '{print $1}')"
-        if [ -f "$EVENT_OWNER_FILE" ] && [ "$(cat "$EVENT_OWNER_FILE")" != "$owner_hash" ]; then
-            cp -p "$EVENT_OWNER_FILE" "$backup/event-state.owner"
+    if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
+        act_owner_hash="$(printf '["%s/api/zero/events","%s"]' "${act_panel_url%/}" "$act_source_id" | sha256sum | awk '{print $1}')"
+        if [ -f "$EVENT_OWNER_FILE" ] && [ "$(cat "$EVENT_OWNER_FILE")" != "$act_owner_hash" ]; then
+            cp -p "$EVENT_OWNER_FILE" "$act_backup/event-state.owner"
             if [ -f "$EVENT_OUTBOX" ]; then
                 "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
-                mv "$EVENT_OUTBOX" "$backup/event-state.outbox"
+                mv "$EVENT_OUTBOX" "$act_backup/event-state.outbox"
             fi
         fi
-        printf '%s\n' "$owner_hash" > "$EVENT_OWNER_FILE.next"
+        printf '%s\n' "$act_owner_hash" > "$EVENT_OWNER_FILE.next"
         chmod 0600 "$EVENT_OWNER_FILE.next"
         mv -f "$EVENT_OWNER_FILE.next" "$EVENT_OWNER_FILE"
     fi
 
-    install -m 0755 "$stage/zero" "$BIN_PATH.next"
+    install -m 0755 "$act_stage/zero" "$BIN_PATH.next"
     mv -f "$BIN_PATH.next" "$BIN_PATH"
-    install -m 0600 "$stage/runtime.json" "$generation"
-    if [ -f "$stage/zero.env" ]; then
-        install -m 0600 "$stage/zero.env" "$ZERO_ENV"
+    install -m 0600 "$act_stage/runtime.json" "$act_generation"
+    if [ -f "$act_stage/zero.env" ]; then
+        install -m 0600 "$act_stage/zero.env" "$ZERO_ENV"
     fi
-    if [ -f "$stage/zero.service" ]; then
+    if [ -f "$act_stage/zero.service" ]; then
         install -d -m 0755 "$UNIT_DIR"
-        install -m 0644 "$stage/zero.service" "$ZERO_UNIT"
+        install -m 0644 "$act_stage/zero.service" "$ZERO_UNIT"
         if [ ! -f "$MAINT_UNIT" ]; then
             cat > "$MAINT_UNIT.tmp.$$" <<'EOF'
 [Unit]
@@ -439,92 +492,94 @@ EOF
     else
         write_systemd_units
     fi
-    if [ -n "$panel_url" ] && [ -n "$source_id" ]; then
-        write_panel_env "$panel_url" "$source_id"
+    if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
+        write_panel_env "$act_panel_url" "$act_source_id"
     fi
-    if [ -f "$stage/cleanup-zero-node.sh" ]; then
-        install -m 0755 "$stage/cleanup-zero-node.sh" "$CLEANUP_PATH"
+    if [ -f "$act_stage/cleanup-zero-node.sh" ]; then
+        install -m 0755 "$act_stage/cleanup-zero-node.sh" "$CLEANUP_PATH"
     fi
-    if [ -f "$stage/zero-node-manage.sh" ]; then
-        install -m 0755 "$stage/zero-node-manage.sh" "$MANAGE_PATH.tmp.$$"
+    if [ -f "$act_stage/zero-node-manage.sh" ]; then
+        install -m 0755 "$act_stage/zero-node-manage.sh" "$MANAGE_PATH.tmp.$$"
         mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH"
     fi
 
-    ln -sfn "$generation" "$CURRENT_LINK.next"
-    mv -Tf "$CURRENT_LINK.next" "$CURRENT_LINK"
+    atomic_symlink_replace "$act_generation" "$CURRENT_LINK"
 
     "$SYSTEMCTL" daemon-reload
     "$SYSTEMCTL" enable zero >/dev/null 2>&1 || true
-    if ! "$SYSTEMCTL" restart zero || ! verify_zero_healthy "$expected_sha" "$verify_timeout"; then
+    if ! "$SYSTEMCTL" restart zero || ! verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
         warn "new Zero generation failed health verification; attempting automatic rollback"
-        if rollback_generation_unlocked "$op_id"; then
+        if rollback_generation_unlocked "$act_op_id"; then
+            release_lock_file "$PUB_LOCK"
             printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
             return 2
         fi
+        release_lock_file "$PUB_LOCK"
         printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
         return 3
     fi
 
-    printf '%s\n' "$op_id" > "$BACKUP_ROOT/latest"
+    printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
+    release_lock_file "$PUB_LOCK"
     printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
     return 0
 }
 
 rollback_generation_unlocked() {
-    op_id="$1"
-    if [ "$op_id" = "latest" ]; then
+    rb_op_id="$1"
+    if [ "$rb_op_id" = "latest" ]; then
         [ -r "$BACKUP_ROOT/latest" ] || return 1
-        op_id="$(cat "$BACKUP_ROOT/latest")"
+        rb_op_id="$(cat "$BACKUP_ROOT/latest")"
     fi
-    backup="$BACKUP_ROOT/$op_id"
-    generation="$GEN_DIR/$op_id.json"
-    [ -d "$backup" ] || return 1
-    for key in had_bin had_env had_service old_active old_enabled old_link; do
-        [ -f "$backup/$key" ] || return 1
+    rb_backup="$BACKUP_ROOT/$rb_op_id"
+    rb_generation="$GEN_DIR/$rb_op_id.json"
+    [ -d "$rb_backup" ] || return 1
+    for rb_key in had_bin had_env had_service old_active old_enabled old_link; do
+        [ -f "$rb_backup/$rb_key" ] || return 1
     done
-    had_bin="$(cat "$backup/had_bin")"
-    had_env="$(cat "$backup/had_env")"
-    had_service="$(cat "$backup/had_service")"
-    old_active="$(cat "$backup/old_active")"
-    old_enabled="$(cat "$backup/old_enabled")"
-    case "$had_bin$had_env$had_service$old_active$old_enabled" in
+    rb_had_bin="$(cat "$rb_backup/had_bin")"
+    rb_had_env="$(cat "$rb_backup/had_env")"
+    rb_had_service="$(cat "$rb_backup/had_service")"
+    rb_old_active="$(cat "$rb_backup/old_active")"
+    rb_old_enabled="$(cat "$rb_backup/old_enabled")"
+    case "$rb_had_bin$rb_had_env$rb_had_service$rb_old_active$rb_old_enabled" in
         *[!01]*) return 1 ;;
     esac
 
-    if [ "$had_bin" = "1" ]; then
-        install -m 0755 "$backup/zero" "$BIN_PATH.rollback"
+    if [ "$rb_had_bin" = "1" ]; then
+        install -m 0755 "$rb_backup/zero" "$BIN_PATH.rollback"
         mv -f "$BIN_PATH.rollback" "$BIN_PATH"
     else
         rm -f "$BIN_PATH"
     fi
-    restore_current_configuration "$backup" || return 1
-    if [ "$had_env" = "1" ]; then
-        cp -a "$backup/zero.env" "$ZERO_ENV"
+    restore_current_configuration "$rb_backup" || return 1
+    if [ "$rb_had_env" = "1" ]; then
+        cp -a "$rb_backup/zero.env" "$ZERO_ENV"
     else
         rm -f "$ZERO_ENV"
     fi
-    if [ "$had_service" = "1" ]; then
-        cp -a "$backup/zero.service" "$ZERO_UNIT"
+    if [ "$rb_had_service" = "1" ]; then
+        cp -a "$rb_backup/zero.service" "$ZERO_UNIT"
     else
         rm -f "$ZERO_UNIT"
     fi
-    if [ -f "$backup/event-state.outbox" ]; then
+    if [ -f "$rb_backup/event-state.outbox" ]; then
         "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
-        mv "$backup/event-state.outbox" "$EVENT_OUTBOX"
+        mv "$rb_backup/event-state.outbox" "$EVENT_OUTBOX"
     fi
-    if [ -f "$backup/event-state.owner" ]; then
-        cp -p "$backup/event-state.owner" "$EVENT_OWNER_FILE"
+    if [ -f "$rb_backup/event-state.owner" ]; then
+        cp -p "$rb_backup/event-state.owner" "$EVENT_OWNER_FILE"
     fi
-    rm -f "$generation"
+    rm -f "$rb_generation"
     "$SYSTEMCTL" daemon-reload >/dev/null 2>&1 || true
-    if [ "$old_enabled" = "1" ]; then
+    if [ "$rb_old_enabled" = "1" ]; then
         "$SYSTEMCTL" enable zero >/dev/null 2>&1 || true
     else
         "$SYSTEMCTL" disable zero >/dev/null 2>&1 || true
     fi
-    if [ "$old_active" = "1" ]; then
+    if [ "$rb_old_active" = "1" ]; then
         "$SYSTEMCTL" restart zero || return 1
-        verify_zero_healthy "" 30 || return 1
+        verify_zero_healthy "" "$VERIFY_TIMEOUT" || return 1
     else
         "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
     fi
@@ -535,44 +590,47 @@ cmd_rollback() {
     require_root
     op_id="${1:-latest}"
     install -d -m 0755 "$VAR_DIR"
-    exec 9>"$PUB_LOCK"
-    flock -w 20 9
-    rollback_generation_unlocked "$op_id" || fail "rollback for operation $op_id failed"
+    acquire_lock_file "$PUB_LOCK" 9 20 || fail "failed to acquire publication lock $PUB_LOCK"
+    if ! rollback_generation_unlocked "$op_id"; then
+        release_lock_file "$PUB_LOCK"
+        fail "rollback for operation $op_id failed"
+    fi
+    release_lock_file "$PUB_LOCK"
     printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
 }
 
 report_operation_status() {
-    panel_url="$1"
-    source_id="$2"
-    api_key="$3"
-    op_id="$4"
-    status="$5"
-    message="${6:-}"
-    err_msg="${7:-}"
+    ros_panel_url="$1"
+    ros_source_id="$2"
+    ros_api_key="$3"
+    ros_op_id="$4"
+    ros_status="$5"
+    ros_message="${6:-}"
+    ros_err="${7:-}"
 
-    installed_ver=""
-    installed_sha=""
-    config_sha=""
+    ros_ver=""
+    ros_sha=""
+    ros_cfg_sha=""
     if [ -x "$BIN_PATH" ]; then
-        installed_ver=$("$BIN_PATH" build_info 2>/dev/null | awk -F': ' '$1=="build_id"{print $2; exit}' || true)
-        installed_sha=$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}' || true)
+        ros_ver=$("$BIN_PATH" build_info 2>/dev/null | awk -F': ' '$1=="build_id"{print $2; exit}' || true)
+        ros_sha=$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}' || true)
     fi
     if [ -f "$CURRENT_LINK" ]; then
-        config_sha=$(sha256sum "$CURRENT_LINK" 2>/dev/null | awk '{print $1}' || true)
+        ros_cfg_sha=$(sha256sum "$CURRENT_LINK" 2>/dev/null | awk '{print $1}' || true)
     fi
-    report_body=$(printf 'status=%s\nmessage=%s\nerror=%s\nplatform_os=%s\narchitecture=%s\nlibc=%s\ninstalled_version=%s\ninstalled_sha256=%s\napplied_config_sha256=%s\n' \
-        "$status" \
-        "$(printf '%s' "$message" | tr '\n\r' '  ')" \
-        "$(printf '%s' "$err_msg" | tr '\n\r' '  ')" \
+    ros_body=$(printf 'status=%s\nmessage=%s\nerror=%s\nplatform_os=%s\narchitecture=%s\nlibc=%s\ninstalled_version=%s\ninstalled_sha256=%s\napplied_config_sha256=%s\n' \
+        "$ros_status" \
+        "$(printf '%s' "$ros_message" | tr '\n\r' '  ')" \
+        "$(printf '%s' "$ros_err" | tr '\n\r' '  ')" \
         "$(detect_os)" \
         "$(detect_arch)" \
         "$(detect_libc)" \
-        "$installed_ver" \
-        "$installed_sha" \
-        "$config_sha")
-    tmp_out="$(mktemp)"
-    http_post_kv "${panel_url%/}/api/zero/maintenance/operations/$op_id/report" "$report_body" "$tmp_out" "Bearer $api_key" "$source_id" >/dev/null 2>&1 || true
-    rm -f "$tmp_out"
+        "$ros_ver" \
+        "$ros_sha" \
+        "$ros_cfg_sha")
+    ros_tmp="$(mktemp)"
+    http_post_kv "${ros_panel_url%/}/api/zero/maintenance/operations/$ros_op_id/report" "$ros_body" "$ros_tmp" "Bearer $ros_api_key" "$ros_source_id" >/dev/null 2>&1 || true
+    rm -f "$ros_tmp"
 }
 
 cmd_install() {
@@ -609,7 +667,7 @@ cmd_install() {
         [ -n "$operation_id" ] || fail "--operation-id is required with --stage-dir"
         [ -n "$expected_sha" ] || fail "--expected-sha is required with --stage-dir"
         install_self_script "$self_script"
-        activate_staged_generation "$stage_dir" "$operation_id" "$expected_sha" "$panel_url" "$source_id" 30
+        activate_staged_generation "$stage_dir" "$operation_id" "$expected_sha" "$panel_url" "$source_id" "$VERIFY_TIMEOUT"
         if [ "$enable_bbr" = "1" ]; then
             apply_bbr_sysctl || true
         fi
@@ -678,7 +736,7 @@ cmd_install() {
 
     log "installing and activating Zero $version..."
     rc=0
-    activate_staged_generation "$stage" "$op_id" "$artifact_sha" "$panel_url" "$source_id" 30 || rc=$?
+    activate_staged_generation "$stage" "$op_id" "$artifact_sha" "$panel_url" "$source_id" "$VERIFY_TIMEOUT" || rc=$?
     if [ "$rc" = "0" ]; then
         if [ "$enable_bbr" = "1" ]; then
             apply_bbr_sysctl || true
@@ -711,8 +769,8 @@ cmd_maintain() {
     esac
 
     install -d -m 0755 "$VAR_DIR" "$MAINT_DIR"
-    exec 8>"$MAINT_LOCK"
-    flock -w 60 8
+    acquire_lock_file "$MAINT_LOCK" 8 60 || fail "failed to acquire maintenance lock $MAINT_LOCK"
+    trap 'release_lock_file "$MAINT_LOCK"' EXIT
 
     # Idempotency guard: if this exact operation_id already finished, re-report and exit 0.
     if [ -r "$MAINT_DIR/$op_id.json" ]; then
@@ -738,7 +796,7 @@ cmd_maintain() {
     report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "fetching maintenance plan"
 
     stage="$(mktemp -d "${TMPDIR:-/tmp}/zboard-zero-maint.XXXXXX")"
-    trap 'rm -rf "$stage"' EXIT
+    trap 'rm -rf "$stage"; release_lock_file "$MAINT_LOCK"' EXIT
 
     if ! http_get_to_file "$panel_url/api/zero/maintenance/operations/$op_id/plan?format=env" "$stage/plan.env" "Bearer $ZERO_PANEL_API_KEY" "$ZBOARD_SOURCE_ID"; then
         write_maintenance_status "$op_id" "$kind" "failed" "" "failed to fetch maintenance plan from ZBoard"
@@ -762,14 +820,19 @@ cmd_maintain() {
         target_id="${rollback_target:-latest}"
         write_maintenance_status "$op_id" "$kind" "running" "rolling back to backup $target_id"
         report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "rolling back to backup $target_id"
-        exec 9>"$PUB_LOCK"
-        flock -w 20 9
+        acquire_lock_file "$PUB_LOCK" 9 20 || {
+            write_maintenance_status "$op_id" "$kind" "rollback_failed" "" "failed to acquire publication lock"
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to acquire publication lock"
+            fail "failed to acquire publication lock"
+        }
         if rollback_generation_unlocked "$target_id"; then
+            release_lock_file "$PUB_LOCK"
             write_maintenance_status "$op_id" "$kind" "succeeded" "rolled back to backup $target_id"
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "rolled back to backup $target_id"
             log "rollback to $target_id succeeded"
             return 0
         fi
+        release_lock_file "$PUB_LOCK"
         write_maintenance_status "$op_id" "$kind" "rollback_failed" "" "failed to restore backup $target_id"
         report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to restore backup $target_id"
         fail "rollback to $target_id failed"
@@ -800,7 +863,7 @@ cmd_maintain() {
     report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "activating and verifying Zero $version"
 
     rc=0
-    activate_staged_generation "$stage" "$op_id" "$desired_sha" "$panel_url" "$ZBOARD_SOURCE_ID" 30 || rc=$?
+    activate_staged_generation "$stage" "$op_id" "$desired_sha" "$panel_url" "$ZBOARD_SOURCE_ID" "$VERIFY_TIMEOUT" || rc=$?
     case "$rc" in
         0)
             write_maintenance_status "$op_id" "$kind" "succeeded" "Zero $version activated and healthy"

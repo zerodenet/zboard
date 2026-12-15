@@ -300,8 +300,8 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		ReportedAt:          now,
 	}
 
-	h.maintenanceReports().Record(report)
-	if err := h.applyMaintenanceReportToState(r.Context(), op, report, op.OperationType == "install"); err != nil {
+	hasWaiters := h.maintenanceReports().Record(report)
+	if err := h.applyMaintenanceReportToState(r.Context(), op, report, op.OperationType == "install" || !hasWaiters); err != nil {
 		ServerError(w, err)
 		return
 	}

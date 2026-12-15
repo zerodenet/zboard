@@ -71,7 +71,7 @@ func newMaintenanceReportHub(planRoot string) *maintenanceReportHub {
 	}
 }
 
-func (hub *maintenanceReportHub) Record(report nodeMaintenanceReport) {
+func (hub *maintenanceReportHub) Record(report nodeMaintenanceReport) bool {
 	hub.mu.Lock()
 	hub.latest[report.OperationID] = report
 	waiters := append([]chan nodeMaintenanceReport(nil), hub.waiters[report.OperationID]...)
@@ -82,6 +82,7 @@ func (hub *maintenanceReportHub) Record(report nodeMaintenanceReport) {
 		default:
 		}
 	}
+	return len(waiters) > 0
 }
 
 func (hub *maintenanceReportHub) Latest(opID uint) (nodeMaintenanceReport, bool) {
