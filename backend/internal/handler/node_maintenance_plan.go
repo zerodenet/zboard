@@ -31,9 +31,10 @@ type nodeMaintenancePlan struct {
 	Action             string    `json:"action"` // install | upgrade | downgrade | repair | rollback
 	DesiredVersion     string    `json:"desired_version,omitempty"`
 	DesiredSHA256      string    `json:"desired_sha256,omitempty"`
-	ConfigSHA256       string    `json:"config_sha256,omitempty"`
-	RuntimeConfig      []byte    `json:"runtime_config,omitempty"`
-	RollbackTargetOpID uint      `json:"rollback_target_operation_id,omitempty"`
+	ConfigSHA256        string    `json:"config_sha256,omitempty"`
+	RuntimeConfig       []byte    `json:"runtime_config,omitempty"`
+	CompatRuntimeConfig []byte    `json:"compat_runtime_config,omitempty"`
+	RollbackTargetOpID  uint      `json:"rollback_target_operation_id,omitempty"`
 	EnableBBR          bool      `json:"enable_bbr,omitempty"`
 	CreatedAt          time.Time `json:"created_at"`
 	ExpiresAt          time.Time `json:"expires_at"`

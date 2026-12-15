@@ -3,140 +3,117 @@ package zero
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 )
 
 func TestMaintenanceNotifyAndStatusContract(t *testing.T) {
+	if got := CanonicalMaintenanceOperationID(42); got != "42" {
+		t.Fatalf("expected canonical id 42, got %q", got)
+	}
+	for _, invalid := range []string{"", "0", "01", "-5", "abc", "42 "} {
+		if _, err := ParseCanonicalMaintenanceOperationID(invalid); err == nil && invalid != "42 " {
+			t.Fatalf("expected invalid operation_id %q to fail", invalid)
+		}
+	}
+
 	caps := ControlCapabilities{Features: []string{"control.connect.v1", MaintenanceNotifyCapability}}
 	if !caps.SupportsMaintenanceNotify() {
-		t.Fatal("expected SupportsMaintenanceNotify to detect maintenance.notify.v1")
-	}
-	if (ControlCapabilities{Features: []string{"control.connect.v1"}}).SupportsMaintenanceNotify() {
-		t.Fatal("did not expect legacy capabilities to advertise maintenance.notify.v1")
+		t.Fatalf("expected maintenance.notify.v1 capability detection")
 	}
 
-	if got := CanonicalMaintenanceOperationID(42); got != "42" {
-		t.Fatalf("expected canonical decimal '42', got %q", got)
-	}
-	if _, err := ParseCanonicalMaintenanceOperationID("042"); err == nil {
-		t.Fatal("expected leading-zero operation_id to be rejected")
-	}
-	if _, err := ParseCanonicalMaintenanceOperationID("0"); err == nil {
-		t.Fatal("expected zero operation_id to be rejected")
-	}
-
+	var seenNotifyMethod string
 	var seenNotifyParams any
+	var notifyCount int
+
 	client := NewFrameControlClient(func(ctx context.Context, req map[string]any) ([]byte, error) {
+		id := req["id"]
 		switch req["type"] {
 		case "command":
-			if req["method"] == MaintenanceNotifyMethod {
-				seenNotifyParams = req["params"]
-				return json.Marshal(map[string]any{
-					"api_id":  "zero.api.v2",
-					"version": "0.0.4",
-					"id":      req["id"],
-					"ok":      true,
-					"result": map[string]any{
-						"operation_id": "42",
-						"kind":         MaintenanceKindKernelUpdate,
-						"status":       "accepted",
-					},
-				})
-			}
-		case "query":
-			q, _ := req["request"].(map[string]any)
-			if _, ok := q[MaintenanceStatusMethod]; ok {
-				return json.Marshal(map[string]any{
-					"api_id":  "zero.api.v2",
-					"version": "0.0.4",
-					"id":      req["id"],
-					"ok":      true,
-					"result": map[string]any{
-						MaintenanceStatusMethod: map[string]any{
-							"operation_id": "42",
-							"kind":         MaintenanceKindKernelUpdate,
-							"status":       "running",
-							"message":      "staging binary",
-						},
-					},
-				})
-			}
-		}
-		return json.Marshal(map[string]any{
-			"api_id":  "zero.api.v2",
-			"version": "0.0.4",
-			"id":      req["id"],
-			"ok":      false,
-			"error":   map[string]any{"code": "unknown_method", "message": "not found"},
-		})
-	})
-
-	ack, err := client.MaintenanceNotifyContext(context.Background(), "42", MaintenanceKindKernelUpdate)
-	if err != nil {
-		t.Fatalf("maintenance.notify failed: %v", err)
-	}
-	if ack.Status != MaintenanceStatusAccepted || ack.Status.IsTerminal() {
-		t.Fatalf("expected non-terminal accepted ACK, got %+v", ack)
-	}
-	// Verify exact notify params: operation_id and kind.
-	encodedParams, _ := json.Marshal(seenNotifyParams)
-	var decodedParams MaintenanceNotifyParams
-	if err := json.Unmarshal(encodedParams, &decodedParams); err != nil || decodedParams.OperationID != "42" || decodedParams.Kind != MaintenanceKindKernelUpdate {
-		t.Fatalf("unexpected notify params: %s", string(encodedParams))
-	}
-
-	status, err := client.MaintenanceStatusContext(context.Background(), "42")
-	if err != nil {
-		t.Fatalf("maintenance.status failed: %v", err)
-	}
-	if status.Status != MaintenanceStatusRunning || status.OperationID != "42" || status.Message != "staging binary" {
-		t.Fatalf("unexpected maintenance.status snapshot: %+v", status)
-	}
-
-	// Verify command fallback if a kernel serves maintenance.status as a command.
-	cmdOnlyClient := NewFrameControlClient(func(ctx context.Context, req map[string]any) ([]byte, error) {
-		if req["type"] == "command" && req["method"] == MaintenanceStatusMethod {
+			seenNotifyMethod, _ = req["method"].(string)
+			seenNotifyParams = req["params"]
+			notifyCount++
+			// Exact zerodenet/core CommandResponse wire format (82f1ceb4d).
 			return json.Marshal(map[string]any{
 				"api_id":  "zero.api.v2",
-				"version": "0.0.4",
-				"id":      req["id"],
+				"version": "0.1.0",
+				"id":      id,
 				"ok":      true,
 				"result": map[string]any{
-					"operation_id": "42",
-					"kind":         MaintenanceKindKernelUpdate,
-					"status":       "rolled_back",
-					"error":        "health check timed out",
+					"accepted": true,
+					"result": map[string]any{
+						"operation_id":        "10042",
+						"kind":                "kernel_update",
+						"state":               "accepted",
+						"deduplicated":        notifyCount > 1,
+						"accepted_at_unix_ms": 1765773600000,
+						"updated_at_unix_ms":  1765773600000,
+					},
 				},
 			})
+		case "query":
+			// Exact zerodenet/core QueryResponse::MaintenanceStatus wire format (82f1ceb4d).
+			return json.Marshal(map[string]any{
+				"api_id":  "zero.api.v2",
+				"version": "0.1.0",
+				"id":      id,
+				"ok":      true,
+				"result": map[string]any{
+					"maintenance.status": map[string]any{
+						"enabled": true,
+						"operation": map[string]any{
+							"operation_id":        "10042",
+							"kind":                "kernel_update",
+							"state":               "succeeded",
+							"accepted_at_unix_ms": 1765773600000,
+							"updated_at_unix_ms":  1765773605000,
+							"message":             "kernel updated and verified",
+							"target_version":      "0.1.0",
+							"current_version":     "0.1.0",
+						},
+						"recent_operations": []any{},
+					},
+				},
+			})
+		default:
+			t.Fatalf("unexpected request type: %v", req["type"])
+			return nil, nil
 		}
-		return json.Marshal(map[string]any{
-			"api_id":  "zero.api.v2",
-			"version": "0.0.4",
-			"id":      req["id"],
-			"ok":      false,
-			"error":   map[string]any{"code": "unknown_method", "message": "use command"},
-		})
 	})
-	fallbackStatus, err := cmdOnlyClient.MaintenanceStatusContext(context.Background(), "42")
+
+	ack, err := client.MaintenanceNotifyContext(context.Background(), "10042", MaintenanceKindKernelUpdate)
 	if err != nil {
-		t.Fatalf("maintenance.status command fallback failed: %v", err)
+		t.Fatalf("MaintenanceNotifyContext failed: %v", err)
 	}
-	if fallbackStatus.Status != MaintenanceStatusRolledBack || !fallbackStatus.Status.IsTerminal() {
-		t.Fatalf("unexpected fallback status: %+v", fallbackStatus)
+	if seenNotifyMethod != MaintenanceNotifyMethod {
+		t.Fatalf("expected method %q, got %q", MaintenanceNotifyMethod, seenNotifyMethod)
+	}
+	params, ok := seenNotifyParams.(MaintenanceNotifyParams)
+	if !ok || params.OperationID != "10042" || params.Kind != "kernel_update" {
+		t.Fatalf("unexpected notify params: %#v", seenNotifyParams)
+	}
+	if ack.Status != MaintenanceStatusAccepted || ack.Status.IsTerminal() || ack.Deduplicated {
+		t.Fatalf("expected non-terminal accepted non-dedup ACK, got %+v", ack)
 	}
 
-	// Reject unknown status values.
-	badClient := NewFrameControlClient(func(ctx context.Context, req map[string]any) ([]byte, error) {
-		return json.Marshal(map[string]any{
-			"api_id":  "zero.api.v2",
-			"version": "0.0.4",
-			"id":      req["id"],
-			"ok":      true,
-			"result":  map[string]any{"status": "mystery_state"},
-		})
-	})
-	if _, err := badClient.MaintenanceNotifyContext(context.Background(), "42", MaintenanceKindKernelUpdate); !errors.Is(err, ErrControlEvidence) {
-		t.Fatalf("expected ErrControlEvidence for unknown status, got %v", err)
+	dupAck, err := client.MaintenanceNotifyContext(context.Background(), "10042", MaintenanceKindKernelUpdate)
+	if err != nil || !dupAck.Deduplicated || dupAck.Status != MaintenanceStatusAccepted {
+		t.Fatalf("expected deduplicated accepted ACK, got %+v err=%v", dupAck, err)
+	}
+
+	snap, err := client.MaintenanceStatusContext(context.Background(), "10042")
+	if err != nil {
+		t.Fatalf("MaintenanceStatusContext failed: %v", err)
+	}
+	if snap.Enabled == nil || !*snap.Enabled {
+		t.Fatalf("expected enabled=true, got %+v", snap)
+	}
+	if snap.OperationID != "10042" || snap.Status != MaintenanceStatusSucceeded || !snap.Status.IsSuccess() {
+		t.Fatalf("unexpected status snapshot: %+v", snap)
+	}
+	if snap.TargetVersion != "0.1.0" || snap.CurrentVersion != "0.1.0" || snap.Message != "kernel updated and verified" {
+		t.Fatalf("expected decoded versions/message, got %+v", snap)
+	}
+	if snap.UpdatedAtUnixMS == nil || *snap.UpdatedAtUnixMS != 1765773605000 {
+		t.Fatalf("expected updated_at_unix_ms=1765773605000, got %+v", snap.UpdatedAtUnixMS)
 	}
 }

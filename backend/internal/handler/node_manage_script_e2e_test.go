@@ -301,12 +301,30 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		filepath.Join(fakeRoot, "etc", "zerodenet", "zero.env"),
 		filepath.Join(fakeRoot, "etc", "zerodenet", "current.json"),
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zero.service"),
-		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance@.service"),
-		filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status.json"),
+		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.path"),
+		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.service"),
+		filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "requests"),
+		filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", "latest.json"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {
 			t.Fatalf("expected installed file %s to exist: %v", mustExist, err)
 		}
+	}
+	// Verify installed runtime config enables host-managed api.maintenance handoff.
+	installedCfgBytes, err := os.ReadFile(filepath.Join(fakeRoot, "etc", "zerodenet", "current.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installedDoc struct {
+		API struct {
+			Maintenance *zeroadapter.MaintenanceAPIConfig `json:"maintenance"`
+		} `json:"api"`
+	}
+	if err := json.Unmarshal(installedCfgBytes, &installedDoc); err != nil {
+		t.Fatalf("failed to parse installed current.json: %v", err)
+	}
+	if installedDoc.API.Maintenance == nil || !installedDoc.API.Maintenance.Enabled || installedDoc.API.Maintenance.HandoffDir != zeroadapter.DefaultMaintenanceHandoffDir {
+		t.Fatalf("expected bootstrap runtime config to enable api.maintenance handoff, got:\n%s", string(installedCfgBytes))
 	}
 
 	// Verify DB state updated by real HTTP report callback without falsely marking SSH verified.
@@ -400,12 +418,42 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	}
 
 	// ------------------------------------------------------------------
-	// 2. Reverse control-link upgrade (0.0.3 -> 0.1.0) via `maintain`
+	// 2. Reverse control-link upgrade (0.0.3 -> 0.1.0) via zerodenet/core
+	//    durable file handoff (`requests/<op_id>.json` + `process-handoff`)
 	// ------------------------------------------------------------------
 	upgradeOpID, sha010 := seedMaintenanceOp("kernel_upgrade", "upgrade", "0.1.0", makeMockZeroBinary("0.1.0", false), 0)
-	upOut, err := runShell("", toPOSIXPath(manageBin), "maintain", strconv.FormatUint(uint64(upgradeOpID), 10), "kernel_update")
+	reqFile := filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "requests", fmt.Sprintf("%d.json", upgradeOpID))
+	reqPayload := fmt.Sprintf(`{"schema_id":"zero.maintenance.request.v1","operation_id":"%d","kind":"kernel_update","state":"accepted","accepted_at_unix_ms":1765773600000,"current_version":"0.0.3"}`, upgradeOpID)
+	if err := os.WriteFile(reqFile, []byte(reqPayload), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	upOut, err := runShell("", toPOSIXPath(manageBin), "process-handoff")
 	if err != nil {
-		t.Fatalf("maintain upgrade 0.0.3 -> 0.1.0 failed: %v\noutput:\n%s", err, upOut)
+		t.Fatalf("process-handoff upgrade 0.0.3 -> 0.1.0 failed: %v\noutput:\n%s", err, upOut)
+	}
+	// Request file must be removed so systemd.path DirectoryNotEmpty resets cleanly.
+	if _, err := os.Stat(reqFile); !os.IsNotExist(err) {
+		t.Fatalf("expected processed handoff request %s to be removed, stat err=%v", reqFile, err)
+	}
+	// Executor status file must match zerodenet/core ExecutorStatusFile schema exactly.
+	upStatusRaw, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", fmt.Sprintf("%d.json", upgradeOpID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upStatus struct {
+		OperationID     string `json:"operation_id"`
+		Kind            string `json:"kind"`
+		State           string `json:"state"`
+		UpdatedAtUnixMS uint64 `json:"updated_at_unix_ms"`
+		Message         string `json:"message"`
+		TargetVersion   string `json:"target_version"`
+		CurrentVersion  string `json:"current_version"`
+	}
+	if err := json.Unmarshal(upStatusRaw, &upStatus); err != nil {
+		t.Fatalf("invalid executor status JSON %q: %v", string(upStatusRaw), err)
+	}
+	if upStatus.OperationID != strconv.FormatUint(uint64(upgradeOpID), 10) || upStatus.Kind != "kernel_update" || upStatus.State != "succeeded" || upStatus.UpdatedAtUnixMS == 0 || upStatus.TargetVersion != "0.1.0" || upStatus.CurrentVersion != "0.1.0" {
+		t.Fatalf("executor status did not match zerodenet/core schema: %+v raw=%s", upStatus, string(upStatusRaw))
 	}
 	if ver := readZeroVersion(); ver != "0.1.0" {
 		t.Fatalf("expected active zero version 0.1.0 after upgrade, got %s", ver)
@@ -450,13 +498,13 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	if ver := readZeroVersion(); ver != "0.1.0" {
 		t.Fatalf("expected automatic rollback to restore 0.1.0, got %s", ver)
 	}
-	// Verify local maintenance status.json & ZBoard DB both record rolled_back.
-	statusJSON, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", fmt.Sprintf("%d.json", brokenOpID)))
+	// Verify local maintenance status/<op_id>.json & ZBoard DB both record rolled_back.
+	statusJSON, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", fmt.Sprintf("%d.json", brokenOpID)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(statusJSON), `"status":"rolled_back"`) {
-		t.Fatalf("expected local status json to record rolled_back, got: %s", string(statusJSON))
+	if !strings.Contains(string(statusJSON), `"state":"rolled_back"`) {
+		t.Fatalf("expected local status json to record state=rolled_back, got: %s", string(statusJSON))
 	}
 	var brokenOp model.NodeOperation
 	if err := h.db.First(&brokenOp, brokenOpID).Error; err != nil {

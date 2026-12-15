@@ -281,14 +281,22 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 						},
 					})
 				} else if _, ok := q[zeroadapter.MaintenanceStatusMethod]; ok {
+					ver := currentVersion.Load().(string)
 					_ = kernelConn.WriteJSON(map[string]any{
 						"api_id":  "zero.api.v2",
-						"version": currentVersion.Load().(string),
+						"version": ver,
 						"id":      id,
 						"ok":      true,
 						"result": map[string]any{
 							zeroadapter.MaintenanceStatusMethod: map[string]any{
-								"status": "running",
+								"enabled": true,
+								"operation": map[string]any{
+									"operation_id":    "1",
+									"kind":            "kernel_update",
+									"state":           "running",
+									"current_version": ver,
+								},
+								"recent_operations": []any{},
 							},
 						},
 					})
@@ -300,16 +308,41 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 					_ = kernelConn.WriteJSON(map[string]any{
 						"api_id": "zero.api.v2", "version": "0.0.3", "id": id, "ok": true, "result": map[string]any{"valid": true},
 					})
+				case "config.apply":
+					params, _ := req["params"].(map[string]any)
+					cfg, _ := params["config"].(map[string]any)
+					apiCfg, _ := cfg["api"].(map[string]any)
+					maintCfg, _ := apiCfg["maintenance"].(map[string]any)
+					if maintCfg == nil || maintCfg["enabled"] != true || maintCfg["handoff_dir"] != zeroadapter.DefaultMaintenanceHandoffDir {
+						_ = kernelConn.WriteJSON(map[string]any{
+							"api_id": "zero.api.v2", "version": "0.0.3", "id": id, "ok": false,
+							"error": map[string]any{
+								"code":    "permission_denied",
+								"message": "api.maintenance is host-managed and cannot be modified via control API",
+							},
+						})
+					} else {
+						_ = kernelConn.WriteJSON(map[string]any{
+							"api_id": "zero.api.v2", "version": "0.0.3", "id": id, "ok": true,
+							"result": map[string]any{"accepted": true, "result": map[string]any{"applied": true}},
+						})
+					}
 				case zeroadapter.MaintenanceNotifyMethod:
 					params, _ := req["params"].(map[string]any)
 					opID, _ := params["operation_id"].(string)
-					// ACK strictly returns accepted — never succeeded!
+					// Exact zerodenet/core CommandResponse ACK: strictly returns state=accepted.
 					_ = kernelConn.WriteJSON(map[string]any{
 						"api_id": "zero.api.v2", "version": "0.0.3", "id": id, "ok": true,
 						"result": map[string]any{
-							"operation_id": opID,
-							"kind":         params["kind"],
-							"status":       "accepted",
+							"accepted": true,
+							"result": map[string]any{
+								"operation_id":        opID,
+								"kind":                params["kind"],
+								"state":               "accepted",
+								"deduplicated":        false,
+								"accepted_at_unix_ms": time.Now().UnixMilli(),
+								"updated_at_unix_ms":  time.Now().UnixMilli(),
+							},
 						},
 					})
 					select {
@@ -331,6 +364,12 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 	}
 	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
 		t.Fatal("expected control link hub to detect maintenance.notify.v1 capability")
+	}
+
+	// Verify routine remote config.apply preserves host-managed api.maintenance
+	// verbatim (zerodenet/core rejects any config.apply that alters api.maintenance).
+	if _, _, err := h.publishNodeConfigWithOwnerLocked(t.Context(), node.ID, 0, 1, 0, false, time.Now()); err != nil {
+		t.Fatalf("remote config.apply with maintenance.notify.v1 enabled failed: %v", err)
 	}
 
 	// 1. Execute reverse control-link upgrade in background and drive node-side maintenance loop.

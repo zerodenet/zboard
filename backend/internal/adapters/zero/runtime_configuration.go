@@ -31,8 +31,12 @@ type RuntimeConfigurationRenderRequest struct {
 	// SuppressControlLinkExtended omits the newer api.control.connect fields
 	// when a binary probe explicitly confirmed they are unsupported.
 	SuppressControlLinkExtended bool
-	Now                         time.Time
-	Snapshot                    network.RuntimeConfigurationSnapshot
+	// Maintenance optionally renders host-managed `api.maintenance` handoff
+	// settings (`maintenance.notify.v1`). Must be preserved verbatim on remote
+	// `config.apply` when the running node has `api.maintenance.enabled == true`.
+	Maintenance *MaintenanceAPIConfig
+	Now         time.Time
+	Snapshot    network.RuntimeConfigurationSnapshot
 }
 
 type RuntimeConfigurationRenderer struct {
@@ -207,7 +211,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		return nil, "", err
 	}
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
-		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts)
+		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts, request.Maintenance)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
 		config["push"] = map[string]interface{}{
@@ -781,10 +785,10 @@ func (r RuntimeConfigurationRenderer) decryptNetworkPath(ciphertext, decryptMess
 }
 
 func ConnectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure bool) map[string]interface{} {
-	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false, nil)
+	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false, nil, nil)
 }
 
-func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool, connectOpts *ControlLinkConnectOptions) map[string]interface{} {
+func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool, connectOpts *ControlLinkConnectOptions, maintenance *MaintenanceAPIConfig) map[string]interface{} {
 	events := []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"}
 	if deviceLoad {
 		events = append(events, DeviceLoadEvent)
@@ -826,6 +830,23 @@ func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecu
 				}
 			}
 			apiCfg["control"] = map[string]interface{}{"connect": connect}
+		}
+	}
+	if maintenance != nil && maintenance.Enabled {
+		handoffDir := strings.TrimSpace(maintenance.HandoffDir)
+		if handoffDir == "" {
+			handoffDir = DefaultMaintenanceHandoffDir
+		}
+		allowedKinds := maintenance.AllowedKinds
+		if len(allowedKinds) == 0 {
+			allowedKinds = []string{MaintenanceKindKernelUpdate}
+		}
+		kindsCopy := make([]string, len(allowedKinds))
+		copy(kindsCopy, allowedKinds)
+		apiCfg["maintenance"] = map[string]interface{}{
+			"enabled":       true,
+			"handoff_dir":   handoffDir,
+			"allowed_kinds": kindsCopy,
 		}
 	}
 	return apiCfg

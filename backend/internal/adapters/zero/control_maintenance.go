@@ -11,18 +11,41 @@ import (
 
 const (
 	// MaintenanceNotifyCapability is the cross-repo zero.api.v2 capability
-	// identifier advertised by Zero kernels that support decoupled maintenance
-	// handoff (`maintenance.notify` + `maintenance.status`).
+	// identifier advertised in `ApiCapabilities.features` when Zero host config
+	// enables `api.maintenance.enabled`.
 	MaintenanceNotifyCapability = "maintenance.notify.v1"
 
 	MaintenanceNotifyMethod = "maintenance.notify"
 	MaintenanceStatusMethod = "maintenance.status"
 
 	MaintenanceKindKernelUpdate = "kernel_update"
+
+	// DefaultMaintenanceHandoffDir is the host-owned directory configured in
+	// `api.maintenance.handoff_dir` (`requests/<op_id>.json` & `status/<op_id>.json`).
+	DefaultMaintenanceHandoffDir = "/var/lib/zerodenet/maintenance"
 )
 
+// MaintenanceAPIConfig mirrors `zero_config::MaintenanceConfig` under `api.maintenance`.
+// Note that in `zerodenet/core`, `api.maintenance` is host-managed and immutable
+// over remote `config.apply` / `config.apply_runtime` calls.
+type MaintenanceAPIConfig struct {
+	Enabled      bool     `json:"enabled"`
+	HandoffDir   string   `json:"handoff_dir,omitempty"`
+	AllowedKinds []string `json:"allowed_kinds,omitempty"`
+}
+
+// DefaultMaintenanceAPIConfig returns the standard ZBoard host-managed
+// `api.maintenance` configuration block.
+func DefaultMaintenanceAPIConfig() MaintenanceAPIConfig {
+	return MaintenanceAPIConfig{
+		Enabled:      true,
+		HandoffDir:   DefaultMaintenanceHandoffDir,
+		AllowedKinds: []string{MaintenanceKindKernelUpdate},
+	}
+}
+
 // MaintenanceStatus enumerates the canonical cross-repo lifecycle states shared
-// between Zero (`maintenance.notify` / `maintenance.status`) and ZBoard.
+// between Zero (`zero_api::MaintenanceOperationState`) and ZBoard.
 type MaintenanceStatus string
 
 const (
@@ -69,7 +92,7 @@ func (s MaintenanceStatus) IsSuccess() bool {
 }
 
 // CanonicalMaintenanceOperationID formats a NodeOperation.ID as the canonical
-// decimal string required by the cross-repo maintenance contract.
+// unsigned base-10 decimal string required by the cross-repo maintenance contract.
 func CanonicalMaintenanceOperationID(operationID uint) string {
 	if operationID == 0 {
 		return ""
@@ -98,15 +121,22 @@ type MaintenanceNotifyParams struct {
 }
 
 // MaintenanceStatusSnapshot holds the normalized result of `maintenance.notify`
-// ACK or `maintenance.status` query.
+// (`zero_api::MaintenanceNotifyAck`) or `maintenance.status`
+// (`zero_api::MaintenanceStatusSnapshot`).
 type MaintenanceStatusSnapshot struct {
-	OperationID string            `json:"operation_id,omitempty"`
-	Kind        string            `json:"kind,omitempty"`
-	Status      MaintenanceStatus `json:"status,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	Error       string            `json:"error,omitempty"`
-	UpdatedAt   string            `json:"updated_at,omitempty"`
-	Raw         map[string]any    `json:"raw,omitempty"`
+	Enabled          *bool             `json:"enabled,omitempty"`
+	OperationID      string            `json:"operation_id,omitempty"`
+	Kind             string            `json:"kind,omitempty"`
+	Status           MaintenanceStatus `json:"state,omitempty"`
+	Deduplicated     bool              `json:"deduplicated,omitempty"`
+	AcceptedAtUnixMS *uint64           `json:"accepted_at_unix_ms,omitempty"`
+	UpdatedAtUnixMS  *uint64           `json:"updated_at_unix_ms,omitempty"`
+	Message          string            `json:"message,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	TargetVersion    string            `json:"target_version,omitempty"`
+	CurrentVersion   string            `json:"current_version,omitempty"`
+	UpdatedAt        string            `json:"updated_at,omitempty"`
+	Raw              map[string]any    `json:"raw,omitempty"`
 }
 
 // SupportsMaintenanceNotify reports whether the Zero kernel advertises the
@@ -126,8 +156,9 @@ func (c ControlCapabilities) SupportsMaintenanceNotify() bool {
 }
 
 // MaintenanceNotifyContext dispatches `maintenance.notify` over zero.api.v2.
-// Per contract, a successful ACK only means the node accepted the handoff
-// (`accepted`) and never means the upgrade itself has completed.
+// Per contract, a successful ACK only means the notification was validated and
+// durably persisted into `<handoff_dir>/requests/<operation_id>.json` (`accepted`)
+// — never that the upgrade itself has completed.
 func (c *ControlClient) MaintenanceNotifyContext(ctx context.Context, operationID, kind string) (MaintenanceStatusSnapshot, error) {
 	opID, err := ParseCanonicalMaintenanceOperationID(operationID)
 	if err != nil {
@@ -148,19 +179,18 @@ func (c *ControlClient) MaintenanceNotifyContext(ctx context.Context, operationI
 	}
 	snap := decodeMaintenanceSnapshot(raw, canonicalID, kind)
 	if snap.Status == "" {
-		// An OK command ACK with an empty/minimal result body means accepted.
+		// An OK CommandResponse ACK with minimal body means accepted.
 		snap.Status = MaintenanceStatusAccepted
 	}
 	if !snap.Status.IsValid() {
-		return MaintenanceStatusSnapshot{}, fmt.Errorf("%w: unexpected maintenance.notify status %q", ErrControlEvidence, snap.Status)
+		return MaintenanceStatusSnapshot{}, fmt.Errorf("%w: unexpected maintenance.notify state %q", ErrControlEvidence, snap.Status)
 	}
 	return snap, nil
 }
 
-// MaintenanceStatusContext queries `maintenance.status` over zero.api.v2.
-// It tries the standard query envelope first (`maintenance.status` /
-// `maintenance_status`) and falls back to the command envelope (`maintenance.status`)
-// for wire flexibility while keeping a single normalized snapshot.
+// MaintenanceStatusContext queries `maintenance.status` over zero.api.v2 using
+// the canonical `QueryRequest::MaintenanceStatus` envelope:
+// `{"type":"query","request":{"maintenance.status":{"operation_id":"<id>"}}}`.
 func (c *ControlClient) MaintenanceStatusContext(ctx context.Context, operationID string) (MaintenanceStatusSnapshot, error) {
 	canonicalID := ""
 	params := map[string]any{}
@@ -174,52 +204,25 @@ func (c *ControlClient) MaintenanceStatusContext(ctx context.Context, operationI
 	}
 
 	var raw map[string]any
-	err := c.QueryContext(ctx, MaintenanceStatusMethod, params, &raw)
-	if err != nil && isMaintenanceEnvelopeMismatch(err) {
-		var alt map[string]any
-		if altErr := c.CommandResultContext(ctx, MaintenanceStatusMethod, params, &alt); altErr == nil {
-			raw = alt
-			err = nil
-		} else if isMaintenanceEnvelopeMismatch(altErr) {
-			var snake map[string]any
-			if snakeErr := c.QueryContext(ctx, "maintenance_status", params, &snake); snakeErr == nil {
-				raw = snake
-				err = nil
-			}
-		}
-	}
-	if err != nil {
+	if err := c.QueryContext(ctx, MaintenanceStatusMethod, params, &raw); err != nil {
 		return MaintenanceStatusSnapshot{}, err
 	}
 	snap := decodeMaintenanceSnapshot(raw, canonicalID, "")
 	if snap.Status != "" && !snap.Status.IsValid() {
-		return MaintenanceStatusSnapshot{}, fmt.Errorf("%w: unexpected maintenance.status %q", ErrControlEvidence, snap.Status)
+		return MaintenanceStatusSnapshot{}, fmt.Errorf("%w: unexpected maintenance.status state %q", ErrControlEvidence, snap.Status)
 	}
 	return snap, nil
-}
-
-func isMaintenanceEnvelopeMismatch(err error) bool {
-	if errors.Is(err, ErrControlUnavailable) || errors.Is(err, ErrControlEvidence) {
-		return true
-	}
-	var cmdErr *ControlCommandError
-	if errors.As(err, &cmdErr) {
-		switch cmdErr.Code {
-		case "unknown_method", "unsupported", "invalid_argument":
-			return true
-		}
-	}
-	return false
 }
 
 func decodeMaintenanceSnapshot(raw map[string]any, fallbackOpID, fallbackKind string) MaintenanceStatusSnapshot {
 	target := raw
 	for _, key := range []string{"maintenance.status", "maintenance_status", "maintenance", "result"} {
-		if nested, ok := raw[key].(map[string]any); ok {
+		if nested, ok := target[key].(map[string]any); ok {
 			target = nested
 			break
 		}
 	}
+
 	out := MaintenanceStatusSnapshot{
 		OperationID: fallbackOpID,
 		Kind:        fallbackKind,
@@ -228,17 +231,39 @@ func decodeMaintenanceSnapshot(raw map[string]any, fallbackOpID, fallbackKind st
 	if len(target) == 0 {
 		return out
 	}
-	encoded, err := json.Marshal(target)
+
+	// Capture top-level `enabled` from `zero_api::MaintenanceStatusSnapshot`.
+	if enabled, ok := target["enabled"].(bool); ok {
+		out.Enabled = &enabled
+	}
+
+	// Unwrap nested `operation` (exact `zero_api::MaintenanceStatusSnapshot.operation`),
+	// or fall back to first entry in `recent_operations` when no operation_id was pinned.
+	opObj := target
+	if nested, ok := target["operation"].(map[string]any); ok {
+		opObj = nested
+	} else if recent, ok := target["recent_operations"].([]any); ok && len(recent) > 0 {
+		if first, ok := recent[0].(map[string]any); ok {
+			opObj = first
+		}
+	}
+
+	encoded, err := json.Marshal(opObj)
 	if err == nil {
 		var parsed struct {
-			OperationID string `json:"operation_id"`
-			Kind        string `json:"kind"`
-			Status      string `json:"status"`
-			State       string `json:"state"`
-			Message     string `json:"message"`
-			Detail      string `json:"detail"`
-			Error       string `json:"error"`
-			UpdatedAt   string `json:"updated_at"`
+			OperationID      string  `json:"operation_id"`
+			Kind             string  `json:"kind"`
+			State            string  `json:"state"`
+			Status           string  `json:"status"`
+			Deduplicated     bool    `json:"deduplicated"`
+			AcceptedAtUnixMS *uint64 `json:"accepted_at_unix_ms"`
+			UpdatedAtUnixMS  *uint64 `json:"updated_at_unix_ms"`
+			Message          string  `json:"message"`
+			Detail           string  `json:"detail"`
+			Error            string  `json:"error"`
+			TargetVersion    string  `json:"target_version"`
+			CurrentVersion   string  `json:"current_version"`
+			UpdatedAt        string  `json:"updated_at"`
 		}
 		if json.Unmarshal(encoded, &parsed) == nil {
 			if strings.TrimSpace(parsed.OperationID) != "" {
@@ -247,17 +272,22 @@ func decodeMaintenanceSnapshot(raw map[string]any, fallbackOpID, fallbackKind st
 			if strings.TrimSpace(parsed.Kind) != "" {
 				out.Kind = strings.TrimSpace(parsed.Kind)
 			}
-			status := strings.TrimSpace(parsed.Status)
-			if status == "" {
-				status = strings.TrimSpace(parsed.State)
+			state := strings.TrimSpace(parsed.State)
+			if state == "" {
+				state = strings.TrimSpace(parsed.Status)
 			}
-			out.Status = MaintenanceStatus(status).Normalized()
+			out.Status = MaintenanceStatus(state).Normalized()
+			out.Deduplicated = parsed.Deduplicated
+			out.AcceptedAtUnixMS = parsed.AcceptedAtUnixMS
+			out.UpdatedAtUnixMS = parsed.UpdatedAtUnixMS
 			if strings.TrimSpace(parsed.Message) != "" {
 				out.Message = strings.TrimSpace(parsed.Message)
 			} else if strings.TrimSpace(parsed.Detail) != "" {
 				out.Message = strings.TrimSpace(parsed.Detail)
 			}
 			out.Error = strings.TrimSpace(parsed.Error)
+			out.TargetVersion = strings.TrimPrefix(strings.TrimSpace(parsed.TargetVersion), "v")
+			out.CurrentVersion = strings.TrimPrefix(strings.TrimSpace(parsed.CurrentVersion), "v")
 			out.UpdatedAt = strings.TrimSpace(parsed.UpdatedAt)
 		}
 	}

@@ -182,6 +182,7 @@ func (h *handlers) ZeroMaintenancePlanHandler(w http.ResponseWriter, r *http.Req
 			{"ARTIFACT_URL", artifactURL},
 			{"ROLLBACK_TARGET_OPERATION_ID", rollbackTarget},
 			{"RUNTIME_CONFIG_B64", base64.StdEncoding.EncodeToString(plan.RuntimeConfig)},
+			{"RUNTIME_CONFIG_COMPAT_B64", base64.StdEncoding.EncodeToString(plan.CompatRuntimeConfig)},
 			{"MANAGE_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodeinstall.Script)},
 		})
 		return
@@ -613,7 +614,13 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressExtended := h.controlLinkForPublication(node, probe)
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended,
+		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, true,
+	)
+	if err != nil {
+		return failOp(err)
+	}
+	compatConfig, _, _, err := h.compileNodeRuntimeConfigForCapabilities(
+		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, false,
 	)
 	if err != nil {
 		return failOp(err)
@@ -672,16 +679,17 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	// Persist durable maintenance plan before notifying Zero.
 	now := time.Now().UTC()
 	plan := nodeMaintenancePlan{
-		OperationID:    operation.ID,
-		NodeID:         node.ID,
-		Kind:           zeroadapter.MaintenanceKindKernelUpdate,
-		Action:         opAction,
-		DesiredVersion: release.Version,
-		DesiredSHA256:  binarySHA,
-		ConfigSHA256:   configSHA,
-		RuntimeConfig:  runtimeConfig,
-		CreatedAt:      now,
-		ExpiresAt:      now.Add(maintenancePlanDefaultTTL),
+		OperationID:         operation.ID,
+		NodeID:              node.ID,
+		Kind:                zeroadapter.MaintenanceKindKernelUpdate,
+		Action:              opAction,
+		DesiredVersion:      release.Version,
+		DesiredSHA256:       binarySHA,
+		ConfigSHA256:        configSHA,
+		RuntimeConfig:       runtimeConfig,
+		CompatRuntimeConfig: compatConfig,
+		CreatedAt:           now,
+		ExpiresAt:           now.Add(maintenancePlanDefaultTTL),
 	}
 	if err := h.saveMaintenancePlan(plan); err != nil {
 		return failOp(fmt.Errorf("save maintenance plan: %w", err))
@@ -784,13 +792,14 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 							_ = h.updateMaintenancePhase(ctx, opID, nodeID, "maintenance_running")
 						}
 						if snap.Status.IsTerminal() {
+							installedVer := firstNonEmpty(snap.CurrentVersion, snap.TargetVersion, targetVersion)
 							return nodeMaintenanceReport{
 								OperationID:      opID,
 								NodeID:           nodeID,
 								Status:           snap.Status,
 								Message:          snap.Message,
 								Error:            snap.Error,
-								InstalledVersion: targetVersion,
+								InstalledVersion: installedVer,
 								ReportedAt:       time.Now().UTC(),
 							}, nil
 						}
@@ -1133,10 +1142,11 @@ func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
 				healthCtx, hCancel := context.WithTimeout(ctx, 3*time.Second)
 				health, _ := session.Client().HealthContext(healthCtx)
 				hCancel()
-				ver := strings.TrimPrefix(strings.TrimSpace(health.EngineBuildID), "v")
-				if ver == "" {
-					ver = strings.TrimPrefix(strings.TrimSpace(session.KernelVersion()), "v")
-				}
+				ver := firstNonEmpty(
+					strings.TrimPrefix(strings.TrimSpace(health.EngineBuildID), "v"),
+					snap.CurrentVersion,
+					strings.TrimPrefix(strings.TrimSpace(session.KernelVersion()), "v"),
+				)
 				_ = h.finalizeMaintenanceOperation(ctx, op, nodeMaintenanceReport{
 					OperationID:      op.ID,
 					NodeID:           op.NodeID,

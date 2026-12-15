@@ -211,7 +211,8 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return err
 	}
-	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended)
+	preserveMaintenance := controlSession != nil && controlSession.SupportsMaintenanceNotify()
+	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended, preserveMaintenance)
 	if err != nil {
 		return fail(err, "")
 	}

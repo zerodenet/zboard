@@ -106,6 +106,10 @@ check_path() {
 }
 uninstall_zero() {
     set -- "$cleanup_root/etc/systemd/system/zero.service" "$cleanup_root/etc/systemd/system/zero.service.d" \
+        "$cleanup_root/etc/systemd/system/zboard-zero-maintenance.path" \
+        "$cleanup_root/etc/systemd/system/zboard-zero-maintenance.service" \
+        "$cleanup_root/etc/systemd/system/zboard-zero-maintenance@.service" \
+        "$cleanup_root/usr/local/sbin/zboard-zero-manage" \
         "$cleanup_root$cleanup_binary" "$cleanup_root/etc/zerodenet" "$cleanup_root/run/zerodenet"
     if [ "$cleanup_keep_state" = no ]; then set -- "$@" "$cleanup_root/var/lib/zerodenet"; fi
     if [ "$cleanup_certificates" = yes ]; then
@@ -128,6 +132,8 @@ uninstall_zero() {
     # Validate every target before stopping or removing anything.
     for cleanup_target in "$@"; do check_path "$cleanup_target"; done
     stop_zero
+    ctl disable --now zboard-zero-maintenance.path >/dev/null 2>&1 || ctl disable zboard-zero-maintenance.path >/dev/null 2>&1 || :
+    ctl stop zboard-zero-maintenance.service >/dev/null 2>&1 || :
     for cleanup_target in "$@"; do
         check_path "$cleanup_target"
         rm -rf -- "$cleanup_target" || fail "could not remove $cleanup_target"

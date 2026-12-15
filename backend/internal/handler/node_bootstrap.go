@@ -542,12 +542,20 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// 4. Compile runtime configuration with reverse control link enabled.
+	// 4. Compile runtime configuration with reverse control link & maintenance handoff enabled,
+	// plus a compatibility variant without api.maintenance for pre-maintenance.notify.v1 binaries.
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false,
+		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false, true,
 	)
 	if err != nil {
 		ServerError(w, fmt.Errorf("compile bootstrap runtime config: %w", err))
+		return
+	}
+	compatConfig, _, _, err := h.compileNodeRuntimeConfigForCapabilities(
+		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false, false,
+	)
+	if err != nil {
+		ServerError(w, fmt.Errorf("compile bootstrap compat runtime config: %w", err))
 		return
 	}
 
@@ -575,17 +583,18 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 
 	// 6. Persist maintenance plan so artifact download + report callback work identically.
 	plan := nodeMaintenancePlan{
-		OperationID:    operation.ID,
-		NodeID:         node.ID,
-		Kind:           zeroadapter.MaintenanceKindKernelUpdate,
-		Action:         "install",
-		DesiredVersion: release.Version,
-		DesiredSHA256:  binarySHA,
-		ConfigSHA256:   configSHA,
-		RuntimeConfig:  runtimeConfig,
-		EnableBBR:      tokenRecord.EnableBBR,
-		CreatedAt:      now,
-		ExpiresAt:      now.Add(maintenancePlanDefaultTTL),
+		OperationID:         operation.ID,
+		NodeID:              node.ID,
+		Kind:                zeroadapter.MaintenanceKindKernelUpdate,
+		Action:              "install",
+		DesiredVersion:      release.Version,
+		DesiredSHA256:       binarySHA,
+		ConfigSHA256:        configSHA,
+		RuntimeConfig:       runtimeConfig,
+		CompatRuntimeConfig: compatConfig,
+		EnableBBR:           tokenRecord.EnableBBR,
+		CreatedAt:           now,
+		ExpiresAt:           now.Add(maintenancePlanDefaultTTL),
 	}
 	if err := h.saveMaintenancePlan(plan); err != nil {
 		ServerError(w, fmt.Errorf("save bootstrap maintenance plan: %w", err))
@@ -613,6 +622,7 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 			{"CONNECTOR_KEY", connectorCred.Raw},
 			{"ENABLE_BBR", bbrVal},
 			{"RUNTIME_CONFIG_B64", base64.StdEncoding.EncodeToString(runtimeConfig)},
+			{"RUNTIME_CONFIG_COMPAT_B64", base64.StdEncoding.EncodeToString(compatConfig)},
 			{"CLEANUP_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodecleanup.Script)},
 			{"MANAGE_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodeinstall.Script)},
 		})

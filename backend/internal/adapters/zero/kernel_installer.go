@@ -48,13 +48,14 @@ type KernelRemoteDialer interface {
 }
 
 type KernelInstallRequest struct {
-	OperationID     uint
-	Binary          []byte
-	BinarySHA256    string
-	RuntimeConfig   []byte
-	ConnectorKey    string
-	UseSCP          bool
-	ExpectedVersion string
+	OperationID         uint
+	Binary              []byte
+	BinarySHA256        string
+	RuntimeConfig       []byte
+	CompatRuntimeConfig []byte
+	ConnectorKey        string
+	UseSCP              bool
+	ExpectedVersion     string
 	// Only an already observed node may adopt queues from an older installation
 	// that predates the event-state ownership marker.
 	PreserveLegacyEventState bool
@@ -104,7 +105,15 @@ func (i KernelInstaller) Install(parent context.Context, request KernelInstallRe
 		{stage + "/zero.service", "0644", []byte(kernelSystemdUnit)},
 		{stage + "/cleanup-zero-node.sh", "0700", nodecleanup.Script},
 		{stage + "/zboard-zero-manage.sh", "0700", nodeinstall.Script},
-		{stage + "/zboard-zero-maintenance@.service", "0644", []byte(nodeinstall.MaintenanceSystemdUnit)},
+		{stage + "/zboard-zero-maintenance.path", "0644", []byte(nodeinstall.MaintenanceSystemdPathUnit)},
+		{stage + "/zboard-zero-maintenance.service", "0644", []byte(nodeinstall.MaintenanceSystemdServiceUnit)},
+	}
+	if len(request.CompatRuntimeConfig) > 0 {
+		files = append(files, struct {
+			path string
+			mode string
+			data []byte
+		}{stage + "/runtime.compat.json", "0600", request.CompatRuntimeConfig})
 	}
 	if panelEnv := renderKernelPanelEnv(request.RuntimeConfig); len(panelEnv) > 0 {
 		files = append(files, struct {
@@ -220,9 +229,19 @@ set -a
 . "$stage/zero.env"
 set +a
 "$stage/zero" build_info >/dev/null
-if ! "$stage/zero" validate "$stage/runtime.json" >/dev/null; then
-  printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
-  exit 1
+runtime_src="$stage/runtime.json"
+if ! val_out=$("$stage/zero" validate "$runtime_src" 2>&1); then
+  if [ -r "$stage/runtime.compat.json" ] && printf '%%s\n' "$val_out" | grep -qi 'maintenance'; then
+    runtime_src="$stage/runtime.compat.json"
+    if ! "$stage/zero" validate "$runtime_src" >/dev/null; then
+      printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
+      exit 1
+    fi
+  else
+    printf '%%s\n' "$val_out" >&2
+    printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
+    exit 1
+  fi
 fi
 install -d -m 0755 /usr/local/bin /etc/zerodenet/generations /var/lib/zerodenet/backups
 exec 9>/var/lib/zerodenet/config-publication.lock
@@ -261,19 +280,22 @@ trap 'rc=$?; if [ "$rc" != "0" ]; then rollback; fi; exit "$rc"' EXIT
 prepare_event_state
 install -m 0755 "$stage/zero" /usr/local/bin/zero.next
 mv -f /usr/local/bin/zero.next /usr/local/bin/zero
-install -m 0600 "$stage/runtime.json" "$generation"
+install -m 0600 "$runtime_src" "$generation"
 install -m 0600 "$stage/zero.env" /etc/zerodenet/zero.env
 install -m 0644 "$stage/zero.service" /etc/systemd/system/zero.service
-if [ -f "$stage/zboard-zero-maintenance@.service" ]; then install -m 0644 "$stage/zboard-zero-maintenance@.service" /etc/systemd/system/zboard-zero-maintenance@.service; fi
+if [ -f "$stage/zboard-zero-maintenance.path" ]; then install -m 0644 "$stage/zboard-zero-maintenance.path" /etc/systemd/system/zboard-zero-maintenance.path; fi
+if [ -f "$stage/zboard-zero-maintenance.service" ]; then install -m 0644 "$stage/zboard-zero-maintenance.service" /etc/systemd/system/zboard-zero-maintenance.service; fi
+rm -f /etc/systemd/system/zboard-zero-maintenance@.service
 if [ -f "$stage/panel.env" ]; then install -m 0600 "$stage/panel.env" /etc/zerodenet/panel.env; fi
 ln -sfn "$generation" /etc/zerodenet/current.json.next
 mv -Tf /etc/zerodenet/current.json.next /etc/zerodenet/current.json
-systemctl daemon-reload
-systemctl enable zero >/dev/null
-systemctl restart zero
-install -d -m 0755 /usr/local/sbin /var/lib/zerodenet/maintenance
+install -d -m 0755 /usr/local/sbin /var/lib/zerodenet/maintenance /var/lib/zerodenet/maintenance/requests /var/lib/zerodenet/maintenance/status
 install -m 0755 "$stage/cleanup-zero-node.sh" /usr/local/sbin/zboard-zero-cleanup
 if [ -f "$stage/zboard-zero-manage.sh" ]; then install -m 0755 "$stage/zboard-zero-manage.sh" /usr/local/sbin/zboard-zero-manage; fi
+systemctl daemon-reload
+systemctl enable zero >/dev/null
+systemctl enable --now zboard-zero-maintenance.path >/dev/null 2>&1 || systemctl enable zboard-zero-maintenance.path >/dev/null 2>&1 || true
+systemctl restart zero
 printf '%%s\n' %s > /var/lib/zerodenet/backups/latest
 trap - EXIT
 rm -rf "$stage"
