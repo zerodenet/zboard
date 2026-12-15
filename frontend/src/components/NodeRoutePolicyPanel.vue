@@ -1,7 +1,7 @@
 <template>
   <section class="node-policy-panel">
     <PageAlert v-if="error" tone="danger" title="操作失败">{{ error }}</PageAlert>
-    <PageAlert v-if="message" tone="success" title="策略已保存">{{ message }}</PageAlert>
+    <TransientFeedback :success="message" success-title="策略已保存" />
 
     <div v-if="loading" class="muted">正在加载节点控制链路与路由策略…</div>
 
@@ -30,7 +30,7 @@
           </FormField>
           <FormField v-if="subscribeMode === 'selected'" label="订阅事件类型" full>
             <div class="event-chip-grid">
-              <label v-for="evt in CONTROL_LINK_EVENT_PRESETS" :key="evt" class="check-field">
+              <label v-for="evt in eventOptions" :key="evt" class="check-field">
                 <UiCheckbox
                   :model-value="selectedEvents.includes(evt)"
                   @update:model-value="toggleEvent(evt, $event)"
@@ -80,7 +80,10 @@
                 </div>
               </header>
               <div class="form-grid">
-                <FormField v-slot="{ controlAttrs }" label="匹配条件类型" :name="`rule-cond-type-${index}`">
+                <FormField v-if="rule.composite" label="组合条件（原样保留）" full>
+                  <code class="composite-condition">{{ JSON.stringify(rule.composite) }}</code>
+                </FormField>
+                <FormField v-else v-slot="{ controlAttrs }" label="匹配条件类型" :name="`rule-cond-type-${index}`">
                   <UiSelect v-model="rule.conditionType" v-bind="controlAttrs" :options="routeConditionSelectOptions" />
                 </FormField>
                 <FormField v-slot="{ controlAttrs }" label="命中动作" :name="`rule-action-type-${index}`">
@@ -95,22 +98,24 @@
                   />
                 </FormField>
 
-                <FormField v-if="conditionMeta(rule.conditionType).inputKind === 'ip_version'" v-slot="{ controlAttrs }" label="IP 版本">
-                  <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: 'IPv4 (4)', value: '4' }, { label: 'IPv6 (6)', value: '6' }]" />
-                </FormField>
-                <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'boolean'" v-slot="{ controlAttrs }" label="匹配布尔值">
-                  <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: '是（true）', value: 'true' }, { label: '否（false）', value: 'false' }]" />
-                </FormField>
-                <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'network'" v-slot="{ controlAttrs }" label="网络层协议">
-                  <UiSelect v-model="rule.valuesText" v-bind="controlAttrs" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }, { label: 'TCP 与 UDP', value: 'tcp, udp' }]" />
-                </FormField>
-                <FormField v-else v-slot="{ controlAttrs }" :label="conditionMeta(rule.conditionType).inputKind === 'rule_set' ? '规则集 Tag' : '匹配值列表（逗号或换行分隔）'" full>
-                  <UiInput
-                    v-model="rule.valuesText"
-                    v-bind="controlAttrs"
-                    :placeholder="conditionMeta(rule.conditionType).placeholder"
-                  />
-                </FormField>
+                <template v-if="!rule.composite">
+                  <FormField v-if="conditionMeta(rule.conditionType).inputKind === 'ip_version'" v-slot="{ controlAttrs }" label="IP 版本">
+                    <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: 'IPv4 (4)', value: '4' }, { label: 'IPv6 (6)', value: '6' }, { label: 'IPv4 和 IPv6', value: '4,6' }]" />
+                  </FormField>
+                  <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'boolean'" v-slot="{ controlAttrs }" label="匹配布尔值">
+                    <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: '是（true）', value: 'true' }, { label: '否（false）', value: 'false' }]" />
+                  </FormField>
+                  <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'network'" v-slot="{ controlAttrs }" label="网络层协议">
+                    <UiSelect v-model="rule.valuesText" v-bind="controlAttrs" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }, { label: 'TCP 与 UDP', value: 'tcp, udp' }]" />
+                  </FormField>
+                  <FormField v-else v-slot="{ controlAttrs }" :label="conditionMeta(rule.conditionType).inputKind === 'rule_set' ? '规则集 Tag' : '匹配值列表（逗号或换行分隔）'" full>
+                    <UiInput
+                      v-model="rule.valuesText"
+                      v-bind="controlAttrs"
+                      :placeholder="conditionMeta(rule.conditionType).placeholder"
+                    />
+                  </FormField>
+                </template>
 
                 <FormField v-if="rule.actionType === 'route'" v-slot="{ controlAttrs }" label="目标 Outbound Tag" full>
                   <UiInput v-model.trim="rule.outbound" v-bind="controlAttrs" placeholder="例如 endpoint-1-egress 或 direct" />
@@ -121,6 +126,42 @@
         </div>
       </UiSection>
 
+      <UiSection title="DNS 服务器" variant="outlined">
+        <template #actions>
+          <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-server" @click="addDnsServer">
+            <UiIcon name="plus" />添加服务器
+          </UiButton>
+        </template>
+        <div class="policy-stack">
+          <p class="muted">配置分流时，请先添加 DNS 服务器，并指定未命中规则时使用的默认服务器。</p>
+          <article v-for="(server, index) in dnsServers" :key="server.uid" class="rule-card">
+            <div class="rule-card-head">
+              <strong>DNS #{{ index + 1 }}</strong>
+              <UiButton variant="danger" size="sm" type="button" @click="dnsServers.splice(index, 1)">删除服务器</UiButton>
+            </div>
+            <div class="form-grid">
+              <FormField v-slot="{ controlAttrs }" label="服务器标签" :name="`dns-tag-${index}`" required>
+                <UiInput v-model.trim="server.tag" v-bind="controlAttrs" placeholder="internal-dns" />
+              </FormField>
+              <FormField v-slot="{ controlAttrs }" label="解析方式" :name="`dns-type-${index}`">
+                <UiSelect v-model="server.type" v-bind="controlAttrs" :options="[{ label: 'UDP', value: 'udp' }, { label: '系统解析器', value: 'system' }]" />
+              </FormField>
+              <template v-if="server.type === 'udp'">
+                <FormField v-slot="{ controlAttrs }" label="服务器 IP" :name="`dns-host-${index}`" required>
+                  <UiInput v-model.trim="server.host" v-bind="controlAttrs" placeholder="192.0.2.53" />
+                </FormField>
+                <FormField v-slot="{ controlAttrs }" label="端口" :name="`dns-port-${index}`" required>
+                  <UiInput v-model.number="server.port" v-bind="controlAttrs" type="number" min="1" max="65535" />
+                </FormField>
+              </template>
+            </div>
+          </article>
+          <FormField v-if="dnsServers.length" v-slot="{ controlAttrs }" label="默认 DNS 服务器" name="dns-default" required>
+            <UiSelect v-model="defaultServer" v-bind="controlAttrs" :options="serverOptions" />
+          </FormField>
+        </div>
+      </UiSection>
+
       <UiSection title="DNS 分流规则（dns.dispatch）" variant="outlined">
         <template #meta>
           <UiButton variant="secondary" size="sm" type="button" data-testid="add-dns-dispatch" @click="addDnsDispatch">
@@ -128,7 +169,7 @@
           </UiButton>
         </template>
         <div class="policy-stack">
-          <p class="muted">Zero 约束：<code>dns.dispatch</code> 仅允许使用 <code>domain</code>、<code>domain_exact</code>、<code>domain_keyword</code>、<code>domain_regex</code> 以及非纯 CIDR <code>rule_set</code>。</p>
+          <p class="muted">Zero 约束：<code>dns.dispatch</code> 仅允许使用 <code>domain</code>、<code>domain_exact</code>、<code>domain_keyword</code> 和 <code>domain_regex</code>。节点没有可引用的规则集。</p>
           <div v-if="dnsDispatchRules.length" class="rule-list">
             <article v-for="(item, index) in dnsDispatchRules" :key="item.uid" class="rule-card">
               <header class="rule-card-head">
@@ -139,13 +180,16 @@
                 <UiButton variant="danger" size="sm" type="button" @click="dnsDispatchRules.splice(index, 1)">删除</UiButton>
               </header>
               <div class="form-grid">
-                <FormField v-slot="{ controlAttrs }" label="条件类型">
+                <FormField v-if="item.composite" label="组合条件（原样保留）" full>
+                  <code class="composite-condition">{{ JSON.stringify(item.composite) }}</code>
+                </FormField>
+                <FormField v-else v-slot="{ controlAttrs }" label="条件类型">
                   <UiSelect v-model="item.conditionType" v-bind="controlAttrs" :options="dnsDispatchConditionOptions" />
                 </FormField>
                 <FormField v-slot="{ controlAttrs }" label="目标 DNS Server Tag" required>
-                  <UiInput v-model.trim="item.server" v-bind="controlAttrs" placeholder="例如 internal-dns" />
+                  <UiSelect v-model="item.server" v-bind="controlAttrs" :options="serverOptions" />
                 </FormField>
-                <FormField v-slot="{ controlAttrs }" :label="item.conditionType === 'rule_set' ? '非纯 CIDR 规则集 Tag' : '域名匹配值（逗号或换行分隔）'" full>
+                <FormField v-if="!item.composite" v-slot="{ controlAttrs }" :label="item.conditionType === 'rule_set' ? '非纯 CIDR 规则集 Tag' : '域名匹配值（逗号或换行分隔）'" full>
                   <UiInput v-model="item.valuesText" v-bind="controlAttrs" :placeholder="conditionMeta(item.conditionType).placeholder" />
                 </FormField>
               </div>
@@ -176,12 +220,14 @@ import {
   validateZeroRouteCondition,
   type ControlLinkConnectOptions,
   type NodeDNSDispatchRule,
+  type NodeDNSServer,
   type NodeRouteRule,
   type ZeroRouteCondition,
   type ZeroRouteConditionType,
 } from '../utils/zeroRoutePolicy'
 import EmptyState from './EmptyState.vue'
 import FormField from './FormField.vue'
+import TransientFeedback from './TransientFeedback.vue'
 import PageAlert from './PageAlert.vue'
 import UiButton from './UiButton.vue'
 import UiCheckbox from './UiCheckbox.vue'
@@ -194,6 +240,7 @@ interface EditableRouteRule {
   uid: number
   name: string
   conditionType: ZeroRouteConditionType
+  composite?: ZeroRouteCondition
   valuesText: string
   scalarValue: string
   actionType: 'direct' | 'reject' | 'route'
@@ -204,6 +251,7 @@ interface EditableDnsDispatchRule {
   uid: number
   name: string
   conditionType: ZeroRouteConditionType
+  composite?: ZeroRouteCondition
   valuesText: string
   server: string
 }
@@ -223,18 +271,27 @@ const controlLink = reactive({
 })
 const subscribeMode = ref<'none' | 'all' | 'selected'>('none')
 const selectedEvents = ref<string[]>(['config.changed', 'flow.completed'])
+const eventOptions = computed(() => Array.from(new Set([...CONTROL_LINK_EVENT_PRESETS, ...selectedEvents.value])))
 const asnDatabase = ref('')
 const routeRules = ref<EditableRouteRule[]>([])
+const dnsServers = ref<{ uid: number; tag: string; type: 'udp' | 'system'; host: string; port: number }[]>([])
+const defaultServer = ref('')
+const serverOptions = computed(() => dnsServers.value.filter(s => s.tag).map(s => ({ label: s.tag, value: s.tag })))
+
+function addDnsServer() {
+  dnsServers.value.push({ uid: nextUid++, tag: '', type: 'udp', host: '', port: 53 })
+}
+
 const dnsDispatchRules = ref<EditableDnsDispatchRule[]>([])
 
 const routeConditionSelectOptions = computed(() =>
-  ZERO_ROUTE_CONDITION_OPTIONS.map(opt => ({
+  ZERO_ROUTE_CONDITION_OPTIONS.filter(opt => opt.value !== 'rule_set').map(opt => ({
     label: `[${opt.category}] ${opt.label}`,
     value: opt.value,
   })),
 )
 const dnsDispatchConditionOptions = computed(() =>
-  ZERO_ROUTE_CONDITION_OPTIONS.filter(opt => opt.dnsDispatchAllowed).map(opt => ({
+  ZERO_ROUTE_CONDITION_OPTIONS.filter(opt => opt.dnsDispatchAllowed && opt.value !== 'rule_set').map(opt => ({
     label: opt.label,
     value: opt.value,
   })),
@@ -285,10 +342,16 @@ function addDnsDispatch() {
   })
 }
 
+// A single selector cannot represent a tree. Preserve the complete tree
+// during unrelated edits, including the action and DNS server selection.
+function compositeCondition(cond: ZeroRouteCondition) {
+  return ['all', 'any', 'not'].includes(cond.type) ? cond : undefined
+}
+
 function fromWireCondition(cond: ZeroRouteCondition): { type: ZeroRouteConditionType; valuesText: string; scalarValue: string } {
   const type = (cond?.type || 'domain') as ZeroRouteConditionType
   if (type === 'ip_version') {
-    return { type, valuesText: '', scalarValue: String(cond.value ?? 4) }
+    return { type, valuesText: '', scalarValue: cond.values?.length ? [...new Set(cond.values)].sort().join(',') : String(cond.value ?? 4) }
   }
   if (type === 'ip_is_private' || type === 'source_ip_is_private') {
     return { type, valuesText: '', scalarValue: String(cond.value !== false) }
@@ -306,7 +369,7 @@ function fromWireCondition(cond: ZeroRouteCondition): { type: ZeroRouteCondition
 function toWireCondition(type: ZeroRouteConditionType, valuesText: string, scalarValue: string): ZeroRouteCondition {
   const meta = conditionMeta(type)
   if (meta.inputKind === 'ip_version') {
-    return { type, value: Number(scalarValue) === 6 ? 6 : 4 }
+    return { type, values: scalarValue.split(',').map(Number) }
   }
   if (meta.inputKind === 'boolean') {
     return { type, value: scalarValue !== 'false' }
@@ -343,12 +406,19 @@ async function load() {
     }
     const rp = data.route_policy || { rules: [], dns_dispatch: [] }
     asnDatabase.value = rp.asn_database || ''
+    defaultServer.value = rp.dns_default_server ?? ''
+    dnsServers.value = Object.entries(rp.dns_servers ?? {}).map(([tag, server]) => ({
+      uid: nextUid++, tag, type: server.type,
+      host: server.type === 'udp' ? server.host : '',
+      port: server.type === 'udp' ? server.port ?? 53 : 53,
+    }))
     routeRules.value = (rp.rules || []).map(rule => {
       const parsed = fromWireCondition(rule.condition)
       return {
         uid: nextUid++,
         name: rule.name || '',
         conditionType: parsed.type,
+        composite: compositeCondition(rule.condition),
         valuesText: parsed.valuesText,
         scalarValue: parsed.scalarValue || (parsed.type === 'ip_version' ? '4' : 'true'),
         actionType: rule.action?.type || 'direct',
@@ -361,6 +431,7 @@ async function load() {
         uid: nextUid++,
         name: item.name || '',
         conditionType: parsed.type,
+        composite: compositeCondition(item.condition),
         valuesText: parsed.valuesText,
         server: item.server || '',
       }
@@ -377,6 +448,26 @@ async function save() {
   error.value = ''
   message.value = ''
 
+  if (subscribeMode.value === 'selected' && !selectedEvents.value.length) {
+    error.value = '请至少选择一种订阅事件，或切换为不自动订阅。'
+    return
+  }
+  const servers: Record<string, NodeDNSServer> = Object.create(null)
+  for (const server of dnsServers.value) {
+    if (!server.tag || servers[server.tag]) {
+      error.value = 'DNS 服务器标签不能为空或重复。'
+      return
+    }
+    if (server.type === 'udp' && (!server.host || !Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) {
+      error.value = '请填写 UDP DNS 服务器 IP 和有效端口。'
+      return
+    }
+    servers[server.tag] = server.type === 'system' ? { type: 'system' } : { type: 'udp', host: server.host, port: server.port }
+  }
+  if ((dnsServers.value.length || dnsDispatchRules.value.length) && !servers[defaultServer.value]) {
+    error.value = '请先添加 DNS 服务器并选择默认服务器。'
+    return
+  }
   const clPayload: ControlLinkConnectOptions = {
     connect_timeout_ms: Number(controlLink.connect_timeout_ms),
     announce_health_on_connect: Boolean(controlLink.announce_health_on_connect),
@@ -395,8 +486,8 @@ async function save() {
   const compiledRules: NodeRouteRule[] = []
   for (let i = 0; i < routeRules.value.length; i++) {
     const item = routeRules.value[i]
-    const cond = toWireCondition(item.conditionType, item.valuesText, item.scalarValue)
-    const condErr = validateZeroRouteCondition(cond)
+    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, item.scalarValue)
+    const condErr = validateZeroRouteCondition(cond, { nodePolicy: true })
     if (condErr) {
       error.value = `第 ${i + 1} 条路由规则校验失败：${condErr}`
       return
@@ -417,12 +508,12 @@ async function save() {
   const compiledDispatch: NodeDNSDispatchRule[] = []
   for (let i = 0; i < dnsDispatchRules.value.length; i++) {
     const item = dnsDispatchRules.value[i]
-    if (!item.server.trim()) {
+    if (!servers[item.server.trim()]) {
       error.value = `第 ${i + 1} 条 DNS 分流规则必须填写目标 DNS Server Tag`
       return
     }
-    const cond = toWireCondition(item.conditionType, item.valuesText, '')
-    const condErr = validateZeroRouteCondition(cond, { dnsDispatch: true })
+    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, '')
+    const condErr = validateZeroRouteCondition(cond, { dnsDispatch: true, nodePolicy: true })
     if (condErr) {
       error.value = `第 ${i + 1} 条 DNS 分流规则校验失败：${condErr}`
       return
@@ -441,6 +532,7 @@ async function save() {
       route_policy: {
         ...(asnDatabase.value ? { asn_database: asnDatabase.value } : {}),
         rules: compiledRules,
+        ...(dnsServers.value.length ? { dns_servers: servers, dns_default_server: defaultServer.value } : {}),
         dns_dispatch: compiledDispatch,
       },
     })
@@ -460,6 +552,7 @@ watch(() => props.nodeId, () => { void load() }, { immediate: true })
 
 <style scoped>
 .node-policy-panel { display: grid; gap: 14px; }
+.composite-condition { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .policy-stack { display: grid; gap: 12px; }
 .event-chip-grid { display: flex; flex-wrap: wrap; gap: 10px 16px; }
 .rule-list { display: grid; gap: 10px; }

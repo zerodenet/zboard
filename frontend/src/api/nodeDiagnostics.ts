@@ -128,6 +128,7 @@ export interface NodeLANDeviceSummary {
 }
 
 export interface NodeFlowsSnapshot {
+  partial?: boolean
   node_id: number
   source: 'control_link' | 'ssh_control_socket' | 'event_cache' | string
   active_flows: FlowRecord[]

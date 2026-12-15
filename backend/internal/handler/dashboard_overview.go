@@ -87,33 +87,11 @@ func (h *handlers) loadDashboardOverview(ctx context.Context, period dashboardPe
 	if err != nil {
 		return dashboardOverviewResponse{}, err
 	}
-	snapshot.Infrastructure = h.enrichDashboardInfrastructure(ctx, snapshot.Infrastructure)
-	return dashboardOverviewResponse{Period: period, Business: snapshot.Business, Service: snapshot.Service, Subscriptions: snapshot.Subscriptions, Attention: snapshot.Attention, Infrastructure: snapshot.Infrastructure, Coverage: snapshot.Coverage, Trend: snapshot.Trend, AsOf: now}, nil
-}
-
-func (h *handlers) enrichDashboardInfrastructure(ctx context.Context, infra observability.DashboardInfrastructure) observability.DashboardInfrastructure {
-	infra.ManagedNodes = infra.SSHVerified
-	onlineIDs := h.controlLinkHub().OnlineNodeIDs()
-	if len(onlineIDs) == 0 || h.db == nil {
-		return infra
-	}
-	var counts struct {
-		ControlOnline     int64
-		ControlWithoutSSH int64
-	}
-	err := h.db.WithContext(ctx).Table("nodes").
-		Select(`COUNT(*) AS control_online, COALESCE(SUM(CASE WHEN ssh_verified_at IS NULL OR ssh_host_key_fingerprint = '' THEN 1 ELSE 0 END), 0) AS control_without_ssh`).
-		Where("id IN ? AND lifecycle_status <> ?", onlineIDs, "archived").
-		Scan(&counts).Error
+	snapshot.Infrastructure, err = h.services.Dashboard.WithControlLinks(ctx, snapshot.Infrastructure, h.controlLinkHub().OnlineNodeIDs())
 	if err != nil {
-		return infra
+		return dashboardOverviewResponse{}, err
 	}
-	infra.ControlLinkOnline = counts.ControlOnline
-	infra.ManagedNodes = infra.SSHVerified + counts.ControlWithoutSSH
-	if infra.NodesTotal > 0 && infra.ManagedNodes > infra.NodesTotal {
-		infra.ManagedNodes = infra.NodesTotal
-	}
-	return infra
+	return dashboardOverviewResponse{Period: period, Business: snapshot.Business, Service: snapshot.Service, Subscriptions: snapshot.Subscriptions, Attention: snapshot.Attention, Infrastructure: snapshot.Infrastructure, Coverage: snapshot.Coverage, Trend: snapshot.Trend, AsOf: now}, nil
 }
 
 func buildDashboardTrendPoints(period dashboardPeriod, rows []dashboardTrendRow) []dashboardTrendPoint {
@@ -184,7 +162,10 @@ func (h *handlers) loadDashboardView(ctx context.Context, period dashboardPeriod
 	}
 	switch view {
 	case "current":
-		snapshot.Infrastructure = h.enrichDashboardInfrastructure(ctx, snapshot.Infrastructure)
+		snapshot.Infrastructure, err = h.services.Dashboard.WithControlLinks(ctx, snapshot.Infrastructure, h.controlLinkHub().OnlineNodeIDs())
+		if err != nil {
+			return nil, err
+		}
 		return map[string]any{"as_of": now, "active_subscriptions": snapshot.Business.ActiveSubscriptions,
 			"service":       map[string]any{"active_subscriptions": snapshot.Service.ActiveSubscriptions, "active_flows": snapshot.Service.ActiveFlows, "observed_active_subscriptions": snapshot.Service.ObservedActiveSubscriptions, "observed_active_flows": snapshot.Service.ObservedActiveFlows, "online_nodes": snapshot.Service.OnlineNodes, "enabled_nodes": snapshot.Service.EnabledNodes},
 			"subscriptions": snapshot.Subscriptions, "attention": snapshot.Attention, "infrastructure": snapshot.Infrastructure, "coverage": snapshot.Coverage}, nil

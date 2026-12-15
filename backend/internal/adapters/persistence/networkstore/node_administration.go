@@ -132,6 +132,13 @@ func (s NodeAdministration) UpdateNodeAdministration(ctx context.Context, actor 
 		if err := tx.First(&row, row.ID).Error; err != nil {
 			return err
 		}
+		// The intent must commit with the node edit. A failed enqueue rolls back
+		// the edit and audit instead of reporting an unpublished policy as saved.
+		if request.Config != nil && row.IsEnabled && !network.NodeManagementClosed(row.LifecycleStatus) {
+			if err := EnqueuePublication(tx, row.ID, 0, actor); err != nil {
+				return err
+			}
+		}
 		out = nodeAdministrationRecord(row)
 		return nil
 	})

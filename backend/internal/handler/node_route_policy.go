@@ -46,7 +46,11 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.Method == http.MethodGet {
-		cfg, _ := zeroadapter.ParseAndValidateNodeZeroConfig(node.Config)
+		cfg, err := zeroadapter.ReadNodeZeroConfig(node.Config)
+		if err != nil {
+			BadRequest(w, err.Error())
+			return
+		}
 		rp := cfg.RoutePolicy
 		if rp == nil {
 			rp = &zeroadapter.NodeRoutePolicy{
@@ -96,7 +100,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	_, err = h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
+	updated, err := h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
 		ID:     node.ID,
 		Config: &mergedConfig,
 	})
@@ -108,13 +112,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	publishQueued := false
-	if node.IsEnabled && !networkcap.NodeManagementClosed(node.LifecycleStatus) {
-		if err := enqueueNodeConfigPublishOnly(h.db, node.ID, 0, claims.UserID); err == nil {
-			publishQueued = true
-		}
-	}
-
+	publishQueued := updated.IsEnabled && !networkcap.NodeManagementClosed(updated.LifecycleStatus)
 	parsed, _ := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig)
 	rp := parsed.RoutePolicy
 	if rp == nil {

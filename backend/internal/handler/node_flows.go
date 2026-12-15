@@ -256,6 +256,7 @@ type nodeLANDeviceSummary struct {
 }
 
 type nodeFlowsResponse struct {
+	Partial     bool                     `json:"partial,omitempty"`
 	NodeID      uint                     `json:"node_id"`
 	Source      string                   `json:"source"`
 	ActiveFlows []zeroadapter.FlowRecord `json:"active_flows"`
@@ -306,6 +307,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	var activeFlows, recentFlows []zeroadapter.FlowRecord
 	source := "event_cache"
 	fetchedLive := false
+	partial := false
 
 	// Priority 1: Live outbound reverse control link (`api.control.connect`).
 	if session := h.controlLinkHub().Get(node.ID); session != nil {
@@ -317,6 +319,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 		if activeErr == nil || recentErr == nil {
 			source = "control_link"
 			fetchedLive = true
+			partial = activeErr != nil || recentErr != nil
 			if activeErr == nil {
 				activeFlows = active
 			}
@@ -342,6 +345,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 					if activeErr == nil || recentErr == nil {
 						source = "ssh_control_socket"
 						fetchedLive = true
+						partial = activeErr != nil || recentErr != nil
 						if activeErr == nil {
 							activeFlows = active
 						}
@@ -381,6 +385,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	OK(w, nodeFlowsResponse{
 		NodeID:      node.ID,
 		Source:      source,
+		Partial:     partial,
 		ActiveFlows: activeFlows,
 		RecentFlows: recentFlows,
 		Devices:     devices,

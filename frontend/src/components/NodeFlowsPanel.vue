@@ -1,7 +1,9 @@
 <template>
   <section class="node-flows-panel">
     <PageAlert v-if="error" tone="danger" title="流观测读取失败">{{ error }}</PageAlert>
-    <PageAlert v-if="message" tone="success" title="设备策略已更新">{{ message }}</PageAlert>
+    <TransientFeedback :success="message" success-title="设备策略已更新" />
+    <PageAlert v-if="snapshot?.partial" tone="warning" title="部分实时查询失败">当前列表可能不完整，请刷新后重试。</PageAlert>
+    <PageAlert v-else-if="snapshot?.source === 'event_cache'" tone="warning" title="实时连接不可用">当前仅显示缓存事件，列表为空时仍可能有活跃连接。</PageAlert>
 
     <div class="flows-toolbar">
       <div class="flows-toolbar-meta">
@@ -63,11 +65,13 @@
               <span v-else class="muted">默认规则</span>
             </td>
             <td class="table-action-column">
-              <div class="device-actions">
-                <UiButton variant="ghost" size="sm" type="button" @click="filterByDevice(device.mac)">查看流</UiButton>
+              <RowActions :label="`${device.mac} 设备策略`" :trigger-key="`device-${device.mac}`">
+                <template #primary>
+                  <UiButton variant="ghost" size="sm" type="button" @click="filterByDevice(device.mac)">查看流</UiButton>
+                </template>
                 <UiButton variant="secondary" size="sm" type="button" :loading="policyBusyMac === device.mac" @click="applyDeviceMacRule(device.mac, 'direct')">直连</UiButton>
                 <UiButton variant="danger" size="sm" type="button" :loading="policyBusyMac === device.mac" @click="applyDeviceMacRule(device.mac, 'reject')">拒绝</UiButton>
-              </div>
+              </RowActions>
             </td>
           </tr>
         </tbody>
@@ -147,6 +151,8 @@ import { normalizeApiErrorMessage } from '../utils/apiError'
 import { formatBytes } from '../utils/format'
 import DataTable from './DataTable.vue'
 import EmptyState from './EmptyState.vue'
+import RowActions from './RowActions.vue'
+import TransientFeedback from './TransientFeedback.vue'
 import PageAlert from './PageAlert.vue'
 import StatusBadge from './StatusBadge.vue'
 import TableText from './TableText.vue'
@@ -226,14 +232,16 @@ async function applyDeviceMacRule(mac: string, action: 'direct' | 'reject') {
       condition: { type: 'source_mac', values: [mac] },
       action: { type: action },
     })
-    await updateNodeRoutePolicy(props.nodeId, {
+    const result = await updateNodeRoutePolicy(props.nodeId, {
       route_policy: {
-        ...(current.route_policy?.asn_database ? { asn_database: current.route_policy.asn_database } : {}),
+        ...current.route_policy,
         rules,
         dns_dispatch: current.route_policy?.dns_dispatch || [],
       },
     })
-    message.value = `已为设备 ${mac} 下发 source_mac → ${action} 策略并触发节点配置发布。`
+    message.value = result.publish_queued
+      ? `设备 ${mac} 的 ${action} 策略已保存并加入发布队列。`
+      : `设备 ${mac} 的 ${action} 策略已保存，未加入发布队列。`
     emit('policyUpdated')
     await load()
   } catch (cause: any) {
@@ -257,5 +265,4 @@ watch(() => props.nodeId, () => {
 .flow-cell { display: grid; gap: 2px; }
 .mac-pill { font-size: 11px; color: var(--muted); }
 .policy-tags { display: flex; gap: 4px; flex-wrap: wrap; }
-.device-actions { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
 </style>

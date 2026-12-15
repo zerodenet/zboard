@@ -63,6 +63,10 @@ describe('Zero control-plane alignment UI components', () => {
     tabs.vm.$emit('update:modelValue', 'trace')
     await flushPromises()
 
+    await wrapper.find('#trace-route-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.runNodeTraceRoute).not.toHaveBeenCalled()
+    expect(wrapper.get('#trace-host').attributes('aria-invalid')).toBe('true')
     await wrapper.find('#trace-host').setValue('payments.prod.internal')
     await wrapper.find('#trace-sni').setValue('payments.prod.internal')
     await wrapper.find('#trace-source-ip').setValue('192.168.1.50')
@@ -135,15 +139,17 @@ describe('Zero control-plane alignment UI components', () => {
       publish_queued: true,
     })
 
-    const wrapper = mount(NodeFlowsPanel, { props: { nodeId: 9 } })
+    const wrapper = mount(NodeFlowsPanel, { attachTo: document.body, props: { nodeId: 9 } })
     await flushPromises()
 
     expect(wrapper.text()).toContain('aa:bb:cc:dd:ee:01')
     expect(wrapper.text()).toContain('UID: 1000')
 
-    const rejectBtn = wrapper.findAll('button').find(btn => btn.text().trim() === '拒绝')
+    await wrapper.get('[aria-haspopup="menu"]').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    const rejectBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')).find(btn => btn.textContent?.trim() === '拒绝')
     expect(rejectBtn).toBeTruthy()
-    await rejectBtn!.trigger('click')
+    rejectBtn!.click()
     await flushPromises()
 
     expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledWith(9, expect.objectContaining({
@@ -156,11 +162,47 @@ describe('Zero control-plane alignment UI components', () => {
     }))
   })
 
+  it('keeps nested matchers and dual-stack preferences intact on unrelated edits', async () => {
+    const rules = [
+      { condition: { type: 'all', conditions: [
+        { type: 'source_ip_cidr', values: ['192.0.2.0/24'] },
+        { type: 'not', condition: { type: 'app_protocol', values: ['tls'] } },
+      ] }, action: { type: 'direct' } },
+      { condition: { type: 'ip_version', values: [4, 6] }, action: { type: 'reject' } },
+    ]
+    mocks.fetchNodeRoutePolicy.mockResolvedValue({ node_id: 11, route_policy: { rules } })
+    mocks.updateNodeRoutePolicy.mockResolvedValue({ publish_queued: false })
+    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 11 } })
+    await flushPromises()
+    await wrapper.get('[data-testid="add-dns-dispatch"]').trigger('click')
+    await wrapper.get('[data-testid="save-node-policy"]').trigger('click')
+    expect(mocks.updateNodeRoutePolicy).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('选择默认服务器')
+    await wrapper.get('[data-testid="add-dns-server"]').trigger('click')
+    await wrapper.get('#dns-tag-0').setValue('corp')
+    await wrapper.get('#dns-host-0').setValue('192.0.2.53')
+    const selects = wrapper.findAllComponents({ name: 'UiSelect' })
+    selects.at(-1)!.vm.$emit('update:modelValue', 'corp')
+    selects.at(-3)!.vm.$emit('update:modelValue', 'corp')
+    await wrapper.findAll('.rule-card').at(-1)!.findAll('input').at(-1)!.setValue('qa.invalid')
+    await wrapper.get('[data-testid="save-node-policy"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledWith(11, expect.objectContaining({
+      route_policy: expect.objectContaining({ rules, dns_default_server: 'corp',
+        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } },
+      }),
+    }))
+  })
+
   it('saves control_link options, zero-trust principal route rule, asn_database, and dns.dispatch', async () => {
     mocks.fetchNodeRoutePolicy.mockResolvedValue({
       node_id: 11,
       control_link: { connect_timeout_ms: 15000, announce_health_on_connect: true, auto_subscribe_events: null },
-      route_policy: { asn_database: '', rules: [], dns_dispatch: [] },
+      route_policy: {
+        asn_database: '', rules: [],
+        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } }, dns_default_server: 'corp',
+        dns_dispatch: [{ server: 'corp', condition: { type: 'domain_exact', values: ['qa.invalid'] } }],
+      },
     })
     mocks.updateNodeRoutePolicy.mockResolvedValue({
       node_id: 11,
@@ -187,6 +229,8 @@ describe('Zero control-plane alignment UI components', () => {
         announce_health_on_connect: true,
       }),
       route_policy: expect.objectContaining({
+        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } }, dns_default_server: 'corp',
+        dns_dispatch: [{ server: 'corp', condition: { type: 'domain_exact', values: ['qa.invalid'] } }],
         asn_database: '/var/lib/zerodenet/GeoLite2-ASN.mmdb',
         rules: [expect.objectContaining({
           condition: { type: 'principal', values: ['spiffe://prod.internal/ns/payments/*'] },

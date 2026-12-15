@@ -1008,7 +1008,7 @@ func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model
 			probe.BinarySHA256 = node.KernelState.InstalledSHA256
 			probe.ConfigSHA256 = node.KernelState.AppliedConfigSHA256
 		}
-		if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && !checked.CheckedAt.IsZero() && (probe.BinarySHA256 == "" || checked.BinarySHA256 == probe.BinarySHA256) {
+		if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && !checked.CheckedAt.IsZero() && probe.BinarySHA256 != "" && checked.BinarySHA256 == probe.BinarySHA256 {
 			probe.DeviceLoad = checked.Supported
 		} else {
 			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)

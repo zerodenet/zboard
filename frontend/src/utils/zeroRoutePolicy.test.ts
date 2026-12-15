@@ -29,6 +29,9 @@ describe('zeroRoutePolicy contract validators', () => {
   })
 
   it('validates api.control.connect options', () => {
+    expect(validateControlLinkConnectOptions({ auto_subscribe_events: ['unknown.event'] })).toBeTruthy()
+    expect(validateControlLinkConnectOptions({ auto_subscribe_events: ['flow.started', 'flow.started'] })).toBeTruthy()
+    expect(validateControlLinkConnectOptions({ auto_subscribe_events: ['stats.device_load_sampled', 'flow.routed'] })).toBeNull()
     expect(validateControlLinkConnectOptions({
       connect_timeout_ms: 15000,
       announce_health_on_connect: true,
@@ -79,6 +82,8 @@ describe('zeroRoutePolicy contract validators', () => {
     expect(validateZeroRouteCondition({ type: 'process_path_regex', values: ['^/usr/bin/.*'] })).toBeNull()
     expect(validateZeroRouteCondition({ type: 'process_uid', values: [0, 1000] })).toBeNull()
     expect(validateZeroRouteCondition({ type: 'domain_exact', values: ['api.example.com'] })).toBeNull()
+    expect(validateZeroRouteCondition({ type: 'ip_version', values: [4, 6] })).toBeNull()
+    expect(validateZeroRouteCondition({ type: 'ip_version', values: [4, 5] })).toBeTruthy()
     expect(validateZeroRouteCondition({ type: 'ip_version', value: 4 })).toBeNull()
     expect(validateZeroRouteCondition({ type: 'ip_version', value: 6 })).toBeNull()
     expect(validateZeroRouteCondition({ type: 'ip_is_private', value: true })).toBeNull()
@@ -91,6 +96,7 @@ describe('zeroRoutePolicy contract validators', () => {
 
     const cidrOnly = new Set(['cn-ip'])
     expect(validateZeroRouteCondition({ type: 'domain_exact', values: ['api.example.com'] }, { dnsDispatch: true, cidrOnlyRuleSets: cidrOnly })).toBeNull()
+    expect(validateZeroRouteCondition({ type: 'rule_set', tag: 'cn-domains' }, { nodePolicy: true })).toBeTruthy()
     expect(validateZeroRouteCondition({ type: 'rule_set', tag: 'cn-domains' }, { dnsDispatch: true, cidrOnlyRuleSets: cidrOnly })).toBeNull()
     expect(validateZeroRouteCondition({ type: 'rule_set', tag: 'cn-ip' }, { dnsDispatch: true, cidrOnlyRuleSets: cidrOnly })).toBeTruthy()
     expect(validateZeroRouteCondition({ type: 'source_mac', values: ['aa:bb:cc:dd:ee:ff'] }, { dnsDispatch: true, cidrOnlyRuleSets: cidrOnly })).toBeTruthy()

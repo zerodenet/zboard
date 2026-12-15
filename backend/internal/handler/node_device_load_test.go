@@ -3,7 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gorilla/websocket"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,7 +150,48 @@ func TestControlLinkPublicationPreservesDeviceLoadForMatchingKernel(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := newZeroControlLinkSession(node.ID, node.AssetTag, "node-1", "zero.api.v2", "v0.1.0", "test-core", nil)
+	// A real session must handle config.validate even when the installed
+	// binary has no SHA. An inconclusive load probe must not reuse another SHA.
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		for {
+			var req struct {
+				ID     uint64          `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if conn.ReadJSON(&req) != nil {
+				return
+			}
+			if req.Method != "config.validate" {
+				t.Errorf("unexpected command %s", req.Method)
+				return
+			}
+			reply := map[string]any{"api_id": "zero.api.v2", "id": req.ID, "ok": true, "result": map[string]any{"accepted": true}}
+			if strings.Contains(string(req.Params), zeroadapter.DeviceLoadEvent) {
+				reply["ok"] = false
+				reply["error"] = map[string]string{"code": "unavailable", "message": "validation temporarily unavailable"}
+			}
+			if conn.WriteJSON(reply) != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := newZeroControlLinkSession(node.ID, node.AssetTag, "node-1", "zero.api.v2", "v0.1.0", "test-core", conn)
+	done := make(chan struct{})
+	go func() { defer close(done); session.runReadLoop(nil, nil, nil) }()
+	defer func() { session.Close(websocket.CloseNormalClosure, "test complete"); <-done }()
 	hub := h.controlLinkHub()
 	hub.Register(node.ID, session)
 	defer hub.Unregister(node.ID, session)

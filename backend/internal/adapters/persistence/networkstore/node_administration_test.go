@@ -241,3 +241,35 @@ func TestSSHCleanupIdentityDistinguishesJumpRoutesAndMatchesPinnedKeys(t *testin
 		t.Fatalf("the current node must not count as a shared host: %v", err)
 	}
 }
+
+func TestNodeConfigUpdateRollsBackWhenPublicationFails(t *testing.T) {
+	db, _ := administrationFixture(t)
+	seedNodeAdministrationAdmin(t, db)
+	service := nodeAdministrationService(db)
+	ctx := t.Context()
+	node, err := service.Create(ctx, 1, network.NodeCreateChange{Name: "config", Config: "{}", IsEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"route_policy":{"rules":[]}}`
+	req := network.NodeUpdateRequest{ID: node.ID, Config: &cfg}
+	if _, err := service.Update(ctx, 1, req); err != nil {
+		t.Fatal(err)
+	}
+	var intent model.NodeConfigPublish
+	if err := db.First(&intent, "node_id = ?", node.ID).Error; err != nil || intent.RequestedBy != 1 {
+		t.Fatalf("missing publish intent: %+v %v", intent, err)
+	}
+	if err := db.Migrator().DropTable(&model.NodeConfigPublish{}); err != nil {
+		t.Fatal(err)
+	}
+	other := "{}"
+	req.Config = &other
+	if _, err := service.Update(ctx, 1, req); err == nil {
+		t.Fatal("expected enqueue error")
+	}
+	var stored model.Node
+	if err := db.First(&stored, node.ID).Error; err != nil || stored.Config != cfg {
+		t.Fatalf("config not rolled back: %s %v", stored.Config, err)
+	}
+}

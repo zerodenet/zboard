@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +14,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 )
+
+// Keep both protocols reserved on the same address until the child starts.
+// A TCP ephemeral port can already be occupied by an unrelated UDP listener.
+func reserveNativeDirectPair(t *testing.T, host string) (net.Listener, net.PacketConn) {
+	t.Helper()
+	for attempt := 0; attempt < 32; attempt++ {
+		tcp, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			if host == "::1" && errors.Is(err, syscall.EAFNOSUPPORT) {
+				t.Skipf("IPv6 host unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		udp, err := net.ListenPacket("udp", tcp.Addr().String())
+		if err == nil {
+			return tcp, udp
+		}
+		tcp.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no paired loopback port available")
+	return nil, nil
+}
 
 func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 	binary := os.Getenv("ZERO_NATIVE_TEST_BINARY")
@@ -40,10 +67,7 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 		{"missing interface cannot fall back", "127.0.0.1", "only_ipv6", "zb-no-device", false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			echo, err := net.Listen("tcp6", "[::1]:0")
-			if err != nil {
-				t.Skipf("IPv6 host unavailable: %v", err)
-			}
+			echo, udpEcho := reserveNativeDirectPair(t, "::1")
 			defer echo.Close()
 			go func() {
 				for {
@@ -54,10 +78,6 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 					go func() { defer conn.Close(); io.Copy(conn, conn) }()
 				}
 			}()
-			udpEcho, err := net.ListenPacket("udp6", echo.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
 			defer udpEcho.Close()
 			go func() {
 				buf := make([]byte, 2048)
@@ -69,12 +89,10 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 					udpEcho.WriteTo(buf[:n], peer)
 				}
 			}()
-			reservation, err := net.Listen("tcp", net.JoinHostPort(scenario.listen, "0"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			reservation, udpReservation := reserveNativeDirectPair(t, scenario.listen)
+			defer reservation.Close()
+			defer udpReservation.Close()
 			port := reservation.Addr().(*net.TCPAddr).Port
-			reservation.Close()
 			root, err := os.MkdirTemp("/tmp", "zb-direct-")
 			if err != nil {
 				t.Fatal(err)
@@ -163,22 +181,37 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 			kernel := exec.CommandContext(ctx, binary, "run", "--control-socket", socket, config)
 			kernel.Stdout = log
 			kernel.Stderr = log
+			if err := reservation.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := udpReservation.Close(); err != nil {
+				t.Fatal(err)
+			}
 			if err := kernel.Start(); err != nil {
 				t.Fatal(err)
 			}
 			defer func() { cancel(); kernel.Wait() }()
 			deadline := time.Now().Add(5 * time.Second)
-			ready := false
+			// A successful TCP handshake alone can precede runtime readiness.
+			// Check the private child's IPC first and keep the actual data connection.
+			var tcp net.Conn
+			address := net.JoinHostPort(scenario.listen, fmt.Sprint(port))
 			for time.Now().Before(deadline) {
-				connection, err := net.DialTimeout("tcp", net.JoinHostPort(scenario.listen, fmt.Sprint(port)), 100*time.Millisecond)
-				if err == nil {
-					connection.Close()
-					ready = true
-					break
+				control, e := net.DialTimeout("unix", socket, 100*time.Millisecond)
+				if e == nil {
+					control.SetDeadline(deadline)
+					health, probeErr := NewControlClient(control).HealthContext(ctx)
+					control.Close()
+					if probeErr == nil && health.IsHealthy() {
+						tcp, err = net.DialTimeout("tcp", address, 100*time.Millisecond)
+						if err == nil {
+							break
+						}
+					}
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			if !ready {
+			if tcp == nil {
 				output, _ := os.ReadFile(filepath.Join(root, "kernel.log"))
 				if !scenario.success && scenario.iface != "" && bytes.Contains(bytes.ToLower(output), []byte("interface")) {
 					t.Log("missing interface rejected before listener startup")
@@ -187,9 +220,12 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 				t.Fatalf("kernel listener did not start: %s", output)
 			}
 			for _, transport := range []string{"tcp", "udp"} {
-				conn, err := net.Dial(transport, net.JoinHostPort(scenario.listen, fmt.Sprint(port)))
-				if err != nil {
-					t.Fatal(err)
+				conn := tcp
+				if transport == "udp" {
+					conn, err = net.Dial(transport, address)
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
 				payload := []byte("family-constrained")
@@ -198,7 +234,8 @@ func TestNativeDirectIPv6SourceInterfaceAndListen(t *testing.T) {
 				_, readErr := io.ReadFull(conn, response)
 				conn.Close()
 				if scenario.success && (writeErr != nil || readErr != nil || !bytes.Equal(payload, response)) {
-					t.Fatalf("%s constrained echo failed: %v %v", transport, writeErr, readErr)
+					output, _ := os.ReadFile(filepath.Join(root, "kernel.log"))
+					t.Fatalf("%s constrained echo failed: %v %v kernel=%s", transport, writeErr, readErr, output)
 				}
 				if !scenario.success && writeErr == nil && readErr == nil {
 					t.Fatalf("%s bypassed hard dial constraint", transport)

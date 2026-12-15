@@ -262,6 +262,7 @@ func TestRuntimeConfigurationRendersRoutePolicyAndASNDatabase(t *testing.T) {
 						{"name": "block-iot", "condition": {"type": "source_mac", "values": ["aa:bb:cc:dd:ee:ff"]}, "action": {"type": "reject"}},
 						{"name": "allow-payments", "condition": {"type": "principal", "values": ["spiffe://prod.internal/ns/payments/*"]}, "action": {"type": "direct"}}
 					],
+					"dns_servers":{"internal":{"type":"udp","host":"192.0.2.53"}},"dns_default_server":"internal",
 					"dns_dispatch": [
 						{"name": "corp-dns", "condition": {"type": "domain_exact", "values": ["corp.internal"]}, "server": "internal"}
 					]
@@ -288,7 +289,10 @@ func TestRuntimeConfigurationRendersRoutePolicyAndASNDatabase(t *testing.T) {
 	if _, hasName := firstRule["name"]; hasName {
 		t.Fatalf("control-plane rule metadata `name` must be stripped before emitting to Zero: %#v", firstRule)
 	}
-	dns := doc["dns"].(map[string]any)
+	dns := doc["runtime"].(map[string]any)["dns"].(map[string]any)
+	if dns["default_server"] != "internal" || dns["servers"] == nil || doc["dns"] != nil {
+		t.Fatalf("invalid runtime DNS: %#v", dns)
+	}
 	dispatch := dns["dispatch"].([]any)
 	if len(dispatch) != 1 {
 		t.Fatalf("expected 1 dns.dispatch rule, got %d", len(dispatch))

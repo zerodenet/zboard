@@ -80,57 +80,57 @@
       </template>
 
       <template v-else>
-        <PageAlert v-if="traceError" tone="danger" title="路由诊断失败">{{ traceError }}</PageAlert>
         <PageAlert v-if="!canDiagnose" tone="warning" title="需要反向控制通道或已验证的 SSH">路由诊断需要通过反向控制通道或 SSH 控制套接字调用 Zero <code>diagnostics.trace_route</code>。</PageAlert>
 
-        <form id="trace-route-form" class="form-grid" novalidate @submit.prevent="runTrace">
-          <FormField v-slot="{ controlAttrs }" label="目标域名 / 主机（host）" name="trace-host">
+        <form ref="traceRoot" id="trace-route-form" class="form-grid" novalidate @submit.prevent="runTrace">
+          <PageAlert v-if="traceErrors.formError.value" class="field-full" tone="danger" title="路由诊断失败">{{ traceErrors.formError.value }}</PageAlert>
+          <FormField v-slot="{ controlAttrs }" label="目标域名 / 主机（host）" name="trace-host" :error="traceErrors.fields.host">
             <UiInput v-model.trim="traceForm.host" v-bind="controlAttrs" placeholder="api.example.com" />
           </FormField>
-          <FormField v-slot="{ controlAttrs }" label="目标端口（port）" name="trace-port">
+          <FormField v-slot="{ controlAttrs }" label="目标端口（port）" name="trace-port" :error="traceErrors.fields.port">
             <UiInput v-model.trim="traceForm.port" v-bind="controlAttrs" type="number" min="1" max="65535" placeholder="443" />
           </FormField>
-          <FormField v-slot="{ controlAttrs }" label="网络协议（network）" name="trace-network">
+          <FormField v-slot="{ controlAttrs }" label="网络协议（network）" name="trace-network" :error="traceErrors.fields.network">
             <UiSelect v-model="traceForm.network" v-bind="controlAttrs" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }]" />
           </FormField>
-          <FormField v-slot="{ controlAttrs }" label="入站标签（inbound）" name="trace-inbound">
+          <FormField v-slot="{ controlAttrs }" label="入站标签（inbound）" name="trace-inbound" :error="traceErrors.fields.inbound">
             <UiInput v-model.trim="traceForm.inbound" v-bind="controlAttrs" placeholder="endpoint-1" />
           </FormField>
 
           <details class="field-full trace-optional" open>
             <summary>可选测试条件（SNI / 来源 MAC / 进程 / 零信任主体 / 解析 IP）</summary>
             <div class="form-grid" style="margin-top:10px">
-              <FormField v-slot="{ controlAttrs }" label="SNI（sni）" name="trace-sni">
+              <FormField v-slot="{ controlAttrs }" label="SNI（sni）" name="trace-sni" :error="traceErrors.fields.sni">
                 <UiInput v-model.trim="traceForm.sni" v-bind="controlAttrs" placeholder="payments.prod.internal" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="应用协议（app_protocol）" name="trace-app-protocol">
+              <FormField v-slot="{ controlAttrs }" label="应用协议（app_protocol）" name="trace-app-protocol" :error="traceErrors.fields.app_protocol">
                 <UiInput v-model.trim="traceForm.app_protocol" v-bind="controlAttrs" placeholder="tls / http / quic" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="来源 IP（source_ip）" name="trace-source-ip">
+              <FormField v-slot="{ controlAttrs }" label="来源 IP（source_ip）" name="trace-source-ip" :error="traceErrors.fields.source_ip">
                 <UiInput v-model.trim="traceForm.source_ip" v-bind="controlAttrs" placeholder="192.168.1.50" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="来源端口（source_port）" name="trace-source-port">
+              <FormField v-slot="{ controlAttrs }" label="来源端口（source_port）" name="trace-source-port" :error="traceErrors.fields.source_port">
                 <UiInput v-model.trim="traceForm.source_port" v-bind="controlAttrs" type="number" min="1" max="65535" placeholder="54321" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="来源 MAC（source_mac）" name="trace-source-mac">
+              <FormField v-slot="{ controlAttrs }" label="来源 MAC（source_mac）" name="trace-source-mac" :error="traceErrors.fields.source_mac">
                 <UiInput v-model.trim="traceForm.source_mac" v-bind="controlAttrs" placeholder="aa:bb:cc:dd:ee:ff" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="已解析 IP（resolved_ips）" name="trace-resolved-ips" hint="多个 IP 用逗号分隔。">
+              <FormField v-slot="{ controlAttrs }" label="已解析 IP（resolved_ips）" name="trace-resolved-ips" :error="traceErrors.fields.resolved_ips" hint="多个 IP 用逗号分隔。">
                 <UiInput v-model.trim="traceForm.resolved_ips" v-bind="controlAttrs" placeholder="1.1.1.1, 2606:4700::1111" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="进程名称（process_name）" name="trace-process-name">
+              <FormField v-slot="{ controlAttrs }" label="进程名称（process_name）" name="trace-process-name" :error="traceErrors.fields.process_name">
                 <UiInput v-model.trim="traceForm.process_name" v-bind="controlAttrs" placeholder="curl" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="进程路径（process_path）" name="trace-process-path">
+              <FormField v-slot="{ controlAttrs }" label="进程路径（process_path）" name="trace-process-path" :error="traceErrors.fields.process_path">
                 <UiInput v-model.trim="traceForm.process_path" v-bind="controlAttrs" placeholder="/usr/bin/curl" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="进程 UID（process_uid）" name="trace-process-uid">
+              <FormField v-slot="{ controlAttrs }" label="进程 UID（process_uid）" name="trace-process-uid" :error="traceErrors.fields.process_uid">
                 <UiInput v-model.trim="traceForm.process_uid" v-bind="controlAttrs" type="number" min="0" placeholder="1000" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="用户（user）" name="trace-user">
+              <FormField v-slot="{ controlAttrs }" label="用户（user）" name="trace-user" :error="traceErrors.fields.user">
                 <UiInput v-model.trim="traceForm.user" v-bind="controlAttrs" placeholder="alice" />
               </FormField>
-              <FormField v-slot="{ controlAttrs }" label="零信任主体（principal）" name="trace-principal" full>
+              <FormField v-slot="{ controlAttrs }" label="零信任主体（principal）" name="trace-principal" :error="traceErrors.fields.principal" full>
                 <UiInput v-model.trim="traceForm.principal" v-bind="controlAttrs" placeholder="spiffe://prod.internal/ns/payments/sa/api" />
               </FormField>
             </div>
@@ -165,6 +165,7 @@
 </template>
 
 <script setup lang="ts">
+import { useFormErrors } from '../composables/useFormState'
 import TableText from './TableText.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import {
@@ -207,7 +208,9 @@ const snapshot = ref<NodeDiagnosticSnapshot | null>(null)
 let requestSequence = 0
 
 const traceLoading = ref(false)
-const traceError = ref('')
+const traceErrors = useFormErrors()
+const traceRoot = ref<HTMLFormElement | null>(null)
+let traceSequence = 0
 const traceResponse = ref<TraceRouteResponse | null>(null)
 const traceForm = reactive({
   host: '',
@@ -227,14 +230,26 @@ const traceForm = reactive({
   resolved_ips: '',
 })
 
+for (const key of Object.keys(traceForm) as (keyof typeof traceForm)[]) {
+  watch(() => traceForm[key], () => {
+    traceErrors.clear(key)
+    if (key === 'sni') traceErrors.clear('host')
+    traceResponse.value = null
+    traceSequence++
+    traceLoading.value = false
+  })
+}
+
 watch(() => [props.open, props.nodeId] as const, ([open, nodeId], previous) => {
+  traceSequence++
+  traceLoading.value = false
   if (!open || !nodeId) return
   if (!previous || !previous[0] || previous[1] !== nodeId) {
     activeTab.value = 'status'
     snapshot.value = null
     error.value = ''
     traceResponse.value = null
-    traceError.value = ''
+    traceErrors.clear()
     if (canDiagnose.value) void run()
   }
 }, { immediate: true })
@@ -256,11 +271,21 @@ async function run() {
 
 async function runTrace() {
   if (!props.nodeId || !canDiagnose.value || traceLoading.value) return
-  traceError.value = ''
+  const sequence = ++traceSequence
+  traceResponse.value = null
+  const problems: Record<string, string> = {}
   if (!traceForm.host.trim() && !traceForm.sni.trim()) {
-    traceError.value = '请至少填写目标域名/主机（host）或 SNI。'
-    return
+    problems.host = '请填写目标主机或 SNI。'
   }
+  for (const key of ['port', 'source_port', 'process_uid'] as const) {
+    const raw = traceForm[key].trim()
+    const min = key === 'process_uid' ? 0 : 1
+    const max = key === 'process_uid' ? 4294967295 : 65535
+    if (raw && (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max)) {
+      problems[key] = `请输入 ${min} 到 ${max} 之间的整数。`
+    }
+  }
+  if (!await traceErrors.applyValidation(problems, traceRoot) || sequence !== traceSequence) return
   const params: TraceRouteParams = {}
   if (traceForm.host.trim()) params.host = traceForm.host.trim()
   if (traceForm.port.trim()) params.port = Number(traceForm.port)
@@ -281,11 +306,12 @@ async function runTrace() {
 
   traceLoading.value = true
   try {
-    traceResponse.value = await runNodeTraceRoute(props.nodeId, params)
+    const result = await runNodeTraceRoute(props.nodeId, params)
+    if (sequence === traceSequence) traceResponse.value = result
   } catch (cause: any) {
-    traceError.value = normalizeApiErrorMessage(cause, '远程路由诊断失败，请检查参数或节点控制通道状态。')
+    if (sequence === traceSequence) await traceErrors.applyApiError(cause, '远程路由诊断失败，请检查参数或节点控制通道状态。', traceRoot)
   } finally {
-    traceLoading.value = false
+    if (sequence === traceSequence) traceLoading.value = false
   }
 }
 

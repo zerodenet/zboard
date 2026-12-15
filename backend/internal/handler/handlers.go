@@ -1158,9 +1158,6 @@ func (h *handlers) NodeUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		ServerError(w, err)
 		return
 	}
-	if normalizedConfig != nil && node.IsEnabled && !networkcap.NodeManagementClosed(node.LifecycleStatus) {
-		_ = enqueueNodeConfigPublishOnly(h.db, node.ID, 0, claims.UserID)
-	}
 	OK(w, node)
 }
 

@@ -270,6 +270,7 @@ func TestZeroContractAlignmentControlLinkAnnouncementTraceRouteFlowsAndPolicy(t 
 				{"name": "block-mac", "condition": {"type": "source_mac", "values": ["AA-BB-CC-DD-EE-01"]}, "action": {"type": "reject"}},
 				{"name": "spiffe-payments", "condition": {"type": "principal", "values": ["spiffe://prod.internal/ns/payments/*"]}, "action": {"type": "direct"}}
 			],
+			"dns_servers":{"corp":{"type":"udp","host":"192.0.2.53"}},"dns_default_server":"corp",
 			"dns_dispatch": [
 				{"condition": {"type": "domain_exact", "values": ["internal.corp"]}, "server": "corp"}
 			]
@@ -521,10 +522,13 @@ func TestControlLinkSSHFreeKernelStateDetectionDeviceLoadAndDashboard(t *testing
 	}
 
 	// 4. Dashboard infrastructure enrichment must count control_link_online and managed_nodes even when ssh_verified == 0!
-	enriched := h.enrichDashboardInfrastructure(t.Context(), observability.DashboardInfrastructure{
+	enriched, err := h.services.Dashboard.WithControlLinks(t.Context(), observability.DashboardInfrastructure{
 		NodesTotal:  1,
 		SSHVerified: 0,
-	})
+	}, h.controlLinkHub().OnlineNodeIDs())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if enriched.ControlLinkOnline != 1 || enriched.ManagedNodes != 1 {
 		t.Fatalf("expected ControlLinkOnline=1 ManagedNodes=1, got %+v", enriched)
 	}

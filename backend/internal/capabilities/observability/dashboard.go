@@ -194,3 +194,25 @@ func (s Dashboard) View(ctx context.Context, period DashboardPeriod, now time.Ti
 	}
 	return repository.LoadDashboardView(ctx, period, now.UTC(), buckets, view)
 }
+
+// WithControlLinks adds live control sessions without counting SSH-managed
+// nodes twice. A failed read must not be presented as zero online sessions.
+func (s Dashboard) WithControlLinks(ctx context.Context, infra DashboardInfrastructure, ids []uint) (DashboardInfrastructure, error) {
+	infra.ManagedNodes = infra.SSHVerified
+	if len(ids) == 0 {
+		return infra, nil
+	}
+	repo, ok := s.Repository.(interface {
+		ControlLinkCounts(context.Context, []uint) (online, withoutSSH int64, err error)
+	})
+	if !ok {
+		return infra, ErrDashboardInvalid
+	}
+	online, additional, err := repo.ControlLinkCounts(ctx, ids)
+	if err != nil {
+		return infra, err
+	}
+	infra.ControlLinkOnline = online
+	infra.ManagedNodes = min(infra.NodesTotal, infra.SSHVerified+additional)
+	return infra, nil
+}

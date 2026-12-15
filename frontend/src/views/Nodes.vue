@@ -92,30 +92,30 @@
               <td class="numeric-column" data-column-priority="2"><span :aria-label="node.traffic_usage ? undefined : '暂无流量采样'">{{ node.traffic_usage ? formatBytes(node.traffic_usage.used_bytes) : '—' }}</span></td>
               <td data-column-priority="3"><TimeBadge :value="node.connector_last_seen_at" /></td>
               <td class="table-action-column">
-                <div class="node-row-quick-actions">
+                <RowActions :label="`${node.name} 更多操作`" :trigger-key="`node-actions-${node.id}`">
+                  <template #primary>
+                    <UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" :aria-label="`查看节点 ${node.name}`" @click="selectNode(node)">查看<UiIcon name="chevron" /></UiButton>
+                  </template>
                   <UiButton
                     v-if="node.lifecycle_status !== 'archived'"
                     variant="ghost"
                     size="sm"
-                    icon
                     type="button"
                     :disabled="!node.ssh_verified_at && !node.connector_online && !node.control_link_online"
                     :title="`快速诊断 / 路由追踪：${node.name}`"
                     :aria-label="`快速诊断 ${node.name}`"
                     @click="openQuickDiagnostics(node)"
-                  ><UiIcon name="activity" /></UiButton>
+                  ><UiIcon name="activity" />快速诊断</UiButton>
                   <UiButton
                     v-if="node.lifecycle_status !== 'archived'"
                     variant="ghost"
                     size="sm"
-                    icon
                     type="button"
                     :title="`查看实时连接与局域网设备：${node.name}`"
                     :aria-label="`查看 ${node.name} 的连接与设备`"
                     @click="selectNode(node, 'flows')"
-                  ><UiIcon name="network" /></UiButton>
-                  <UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" :aria-label="`查看节点 ${node.name}`" @click="selectNode(node)">查看<UiIcon name="chevron" /></UiButton>
-                </div>
+                  ><UiIcon name="network" />连接与设备</UiButton>
+                </RowActions>
               </td>
             </tr>
           </tbody>
@@ -474,6 +474,7 @@ import PageAlert from '../components/PageAlert.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
+import RowActions from '../components/RowActions.vue'
 import RowActionMenu from '../components/RowActionMenu.vue'
 import PortInput from '../components/PortInput.vue'
 import SshTerminalDialog from '../components/SshTerminalDialog.vue'
@@ -1302,14 +1303,14 @@ onBeforeUnmount(stopKernelPolling)
   border: 1px solid transparent; transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 .node-signal-icon.is-success {
-  color: var(--success, #15803d);
-  background: color-mix(in srgb, var(--success, #16a34a) 12%, transparent);
-  border-color: color-mix(in srgb, var(--success, #16a34a) 24%, transparent);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  border-color: color-mix(in srgb, var(--success) 24%, transparent);
 }
 .node-signal-icon.is-warning {
-  color: var(--warning, #b45309);
-  background: color-mix(in srgb, var(--warning, #d97706) 13%, transparent);
-  border-color: color-mix(in srgb, var(--warning, #d97706) 28%, transparent);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
 }
 .node-signal-icon.is-muted {
   color: var(--muted);
@@ -1321,10 +1322,9 @@ onBeforeUnmount(stopKernelPolling)
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; border-radius: 50%; font-size: 11px; flex: 0 0 auto;
 }
-.node-kernel-dot.is-warning { color: var(--warning, #b45309); background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent); }
-.node-kernel-dot.is-danger { color: var(--danger, #dc2626); background: color-mix(in srgb, var(--danger, #dc2626) 14%, transparent); }
+.node-kernel-dot.is-warning { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.node-kernel-dot.is-danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .node-kernel-dot.is-neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
-.node-row-quick-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 2px; }
 .kernel-list-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kernel-list-version { display: inline-block; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .node-detail { min-width: 0; gap: 20px; container-type: inline-size; }

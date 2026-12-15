@@ -3300,7 +3300,7 @@ paths:
       operationId: getNodeFlows
       tags: [nodes, admin]
       summary: Read active/recent flows (with MAC/UID) and LAN device summary for a node
-      description: Admin only. Consumes Zero active_flows/recent_flows over control link or cached flow.* events.
+      description: Admin only. Returns Zero active_flows and recent_flows from the control link, SSH socket or event cache. A partial response indicates that one live query failed. Empty cached results do not confirm that there are no active flows.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
@@ -3342,7 +3342,38 @@ paths:
               type: object
               properties:
                 control_link: { type: object }
-                route_policy: { type: object }
+                route_policy:
+                  type: object
+                  properties:
+                    asn_database: { type: string }
+                    rules: { type: array, maxItems: 256, items: { type: object } }
+                    dns_default_server: { type: string, description: Required when DNS servers or dispatch rules are configured. Must name a configured server. }
+                    dns_servers:
+                      type: object
+                      additionalProperties:
+                        oneOf:
+                          - type: object
+                            additionalProperties: false
+                            required: [type]
+                            properties:
+                              type: { type: string, enum: [system] }
+                          - type: object
+                            additionalProperties: false
+                            required: [type, host]
+                            properties:
+                              type: { type: string, enum: [udp] }
+                              host: { type: string, description: IPv4 or IPv6 address }
+                              port: { type: integer, minimum: 1, maximum: 65535, default: 53 }
+                    dns_dispatch:
+                      type: array
+                      maxItems: 128
+                      items:
+                        type: object
+                        required: [condition, server]
+                        properties:
+                          name: { type: string }
+                          condition: { type: object }
+                          server: { type: string, description: Key in dns_servers }
       responses:
         "200":
           description: Saved configuration and publication status

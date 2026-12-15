@@ -65,7 +65,7 @@ func (h *handlers) deviceLoadForPublication(ctx context.Context, node model.Node
 	if err != nil || !checked.Supported {
 		return false
 	}
-	return probe.BinarySHA256 == "" || checked.BinarySHA256 == "" || checked.BinarySHA256 == probe.BinarySHA256
+	return probe.BinarySHA256 != "" && checked.BinarySHA256 == probe.BinarySHA256
 }
 
 func parseDeviceLoadSample(event zeroEventEnvelope) (deviceLoadSample, error) {

@@ -145,7 +145,7 @@ func ParseControlHealthAnnouncement(raw []byte) (ControlHealth, bool) {
 	return health, true
 }
 
-// TraceRouteParams mirrors Zero's `diagnostics.trace_route` command parameters.
+// TraceRouteParams is the public HTTP diagnostic request.
 type TraceRouteParams struct {
 	Host        string   `json:"host,omitempty"`
 	Domain      string   `json:"domain,omitempty"`
@@ -225,36 +225,10 @@ type FlowRecord struct {
 
 type ControlFlowEntry struct {
 	Record *FlowRecord `json:"record,omitempty"`
-	// Flattened fallback if a kernel serializes FlowRecord directly.
-	FlowID      string           `json:"flow_id,omitempty"`
-	State       string           `json:"state,omitempty"`
-	Network     string           `json:"network,omitempty"`
-	InboundTag  string           `json:"inbound_tag,omitempty"`
-	OutboundTag string           `json:"outbound_tag,omitempty"`
-	Source      *FlowSource      `json:"source,omitempty"`
-	Destination *FlowDestination `json:"destination,omitempty"`
-	Traffic     *FlowTraffic     `json:"traffic,omitempty"`
-	Auth        *FlowAuth        `json:"auth,omitempty"`
 }
 
 func (e ControlFlowEntry) Normalize() *FlowRecord {
-	if e.Record != nil {
-		return e.Record
-	}
-	if e.FlowID == "" {
-		return nil
-	}
-	return &FlowRecord{
-		FlowID:      e.FlowID,
-		State:       e.State,
-		Network:     e.Network,
-		InboundTag:  e.InboundTag,
-		OutboundTag: e.OutboundTag,
-		Source:      e.Source,
-		Destination: e.Destination,
-		Traffic:     e.Traffic,
-		Auth:        e.Auth,
-	}
+	return e.Record
 }
 
 func (h ControlHealth) IsHealthy() bool {
@@ -568,7 +542,7 @@ func (c *ControlClient) CommandResultContext(ctx context.Context, name string, p
 
 func (c *ControlClient) TraceRouteContext(ctx context.Context, params TraceRouteParams) (TraceRouteResult, error) {
 	var raw map[string]any
-	if err := c.CommandResultContext(ctx, "diagnostics.trace_route", params, &raw); err != nil {
+	if err := c.CommandResultContext(ctx, "diagnostics.trace_route", params.command(), &raw); err != nil {
 		return TraceRouteResult{}, err
 	}
 	// Unwrap if Zero nests result under "trace_route" or "diagnostics.trace_route".
@@ -599,6 +573,7 @@ func (c *ControlClient) TraceRouteContext(ctx context.Context, params TraceRoute
 			out.Bypassed = &b
 		}
 	}
+	out.decodeRoute(target)
 	out.Raw = target
 	return out, nil
 }
@@ -615,19 +590,21 @@ func (c *ControlClient) queryFlowsContext(ctx context.Context, queryName string,
 	if limit <= 0 {
 		limit = 100
 	}
-	params := map[string]any{"limit": limit}
-	if len(filter) > 0 {
-		params["filter"] = filter
+	if filter == nil {
+		filter = map[string]any{}
 	}
+	params := map[string]any{"limit": limit, "filter": filter}
 	var entries []ControlFlowEntry
 	if err := c.QueryContext(ctx, queryName, params, &entries); err != nil {
 		return nil, err
 	}
 	records := make([]FlowRecord, 0, len(entries))
 	for _, entry := range entries {
-		if rec := entry.Normalize(); rec != nil {
-			records = append(records, *rec)
+		rec := entry.Normalize()
+		if rec == nil || rec.FlowID == "" {
+			return nil, ErrControlEvidence
 		}
+		records = append(records, *rec)
 	}
 	return records, nil
 }

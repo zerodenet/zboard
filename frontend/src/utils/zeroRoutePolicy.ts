@@ -49,7 +49,7 @@ export type ZeroRouteConditionType =
   | 'source_ip_is_private'
   | 'geoip'
   | 'source_geoip'
-  | 'geosite'
+  | 'sni'
   | 'asn'
   | 'principal'
   | 'spiffe_trust_domain'
@@ -88,7 +88,11 @@ export interface NodeDNSDispatchRule {
   server: string
 }
 
+export type NodeDNSServer = { type: 'system' } | { type: 'udp'; host: string; port?: number }
+
 export interface NodeRoutePolicy {
+  dns_servers?: Record<string, NodeDNSServer>
+  dns_default_server?: string
   asn_database?: string
   rules: NodeRouteRule[]
   dns_dispatch?: NodeDNSDispatchRule[]
@@ -111,14 +115,30 @@ export interface ZeroRouteConditionOption {
 export const DEFAULT_CONTROL_LINK_TIMEOUT_MS = 15000
 
 export const CONTROL_LINK_EVENT_PRESETS = [
-  'config.changed',
   'flow.started',
+  'flow.routed',
   'flow.updated',
   'flow.completed',
+  'flow.snapshot',
+  'principal.revoked',
+  'policy.selected',
+  'policy.probe.completed',
+  'policy.passive_relay_health.changed',
+  'stats.reset',
+  'stats.scopes_sampled',
+  'stats.host_interfaces_sampled',
+  'stats.device_load_sampled',
+  'dns.query.completed',
   'stats.sampled',
+  'packet_route.closed',
+  'endpoint.state_changed',
+  'endpoint.stats_sampled',
+  'config.changed',
   'engine.started',
   'engine.stopped',
   'engine.warning',
+  'ipc.connected',
+  'ipc.disconnected',
 ] as const
 
 export const ZERO_DNS_DISPATCH_ALLOWED_TYPES = new Set<string>([
@@ -148,7 +168,7 @@ export const ZERO_ROUTE_CONDITION_OPTIONS: ZeroRouteConditionOption[] = [
   { value: 'domain_keyword', label: '域名关键字（domain_keyword）', category: '域名与规则集', inputKind: 'strings', placeholder: 'google, metrics', dnsDispatchAllowed: true },
   { value: 'domain_regex', label: '域名正则（domain_regex）', category: '域名与规则集', inputKind: 'strings', placeholder: '^api\\.[a-z]+\\.example\\.com$', dnsDispatchAllowed: true },
   { value: 'rule_set', label: '规则集（rule_set）', category: '域名与规则集', inputKind: 'rule_set', placeholder: 'cn-domains', dnsDispatchAllowed: true },
-  { value: 'geosite', label: 'Geosite（geosite）', category: '域名与规则集', inputKind: 'strings', placeholder: 'cn, category-ads-all' },
+  { value: 'sni', label: 'TLS 服务器名（sni）', category: '域名与规则集', inputKind: 'strings', placeholder: 'api.example.com' },
 
   { value: 'ip_cidr', label: '目标 IP CIDR（ip_cidr）', category: 'IP 与地理 / ASN', inputKind: 'strings', placeholder: '10.0.0.0/8, 2001:db8::/32' },
   { value: 'source_ip_cidr', label: '来源 IP CIDR（source_ip_cidr）', category: 'IP 与地理 / ASN', inputKind: 'strings', placeholder: '192.168.1.0/24' },
@@ -223,8 +243,11 @@ export function validateControlLinkConnectOptions(opts?: ControlLinkConnectOptio
     }
   }
   if (Array.isArray(opts.auto_subscribe_events)) {
+    const seen = new Set<string>()
     for (const item of opts.auto_subscribe_events) {
-      if (!item.trim() || /\s/.test(item)) {
+      if (seen.has(item)) return `重复的订阅事件 ${item}`
+      seen.add(item)
+      if (!CONTROL_LINK_EVENT_PRESETS.some(event => event === item)) {
         return `auto_subscribe_events 包含无效事件名 "${item}"`
       }
     }
@@ -255,7 +278,7 @@ export function validateServerTlsMtlsOptions(opts: ServerTlsMtlsOptions): string
 
 export function validateZeroRouteCondition(
   cond: ZeroRouteCondition | null | undefined,
-  opts?: { dnsDispatch?: boolean; cidrOnlyRuleSets?: Set<string> },
+  opts?: { nodePolicy?: boolean; dnsDispatch?: boolean; cidrOnlyRuleSets?: Set<string> },
 ): string | null {
   if (!cond || typeof cond !== 'object') return '路由条件不能为空'
   const kind = String(cond.type || '').trim()
@@ -277,8 +300,8 @@ export function validateZeroRouteCondition(
     return validateZeroRouteCondition(cond.condition, opts)
   }
   if (kind === 'ip_version') {
-    const v = Number(cond.value)
-    if (v !== 4 && v !== 6) return 'ip_version 仅支持 4 或 6'
+    const versions = cond.values ?? [cond.value]
+    if (!versions.length || versions.some(v => v !== 4 && v !== 6)) return 'ip_version 仅支持 4 或 6'
     return null
   }
   if (kind === 'ip_is_private' || kind === 'source_ip_is_private') {
@@ -286,6 +309,7 @@ export function validateZeroRouteCondition(
     return null
   }
   if (kind === 'rule_set') {
+    if (opts?.nodePolicy) return '节点没有可引用的规则集，请改用具体匹配条件'
     const tag = String(cond.tag || '').trim()
     if (!tag) return 'rule_set 条件必须指定规则集 tag'
     if (opts?.dnsDispatch && opts.cidrOnlyRuleSets?.has(tag)) {

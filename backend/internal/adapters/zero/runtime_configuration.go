@@ -80,8 +80,8 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 			policyRules := make([]interface{}, 0, len(nodeZeroCfg.RoutePolicy.Rules))
 			for _, rule := range nodeZeroCfg.RoutePolicy.Rules {
 				policyRules = append(policyRules, map[string]interface{}{
-					"condition": rule.Condition,
-					"action":    rule.Action,
+					"condition": runtimeCondition(rule.Condition),
+					"action":    runtimeAction(rule.Action),
 				})
 			}
 			routeCfg["rules"] = policyRules
@@ -93,15 +93,17 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		"mode":      map[string]interface{}{"type": "rule"},
 		"route":     routeCfg,
 	}
-	if nodeZeroCfg.RoutePolicy != nil && len(nodeZeroCfg.RoutePolicy.DNSDispatch) > 0 {
+	if nodeZeroCfg.RoutePolicy != nil && len(nodeZeroCfg.RoutePolicy.DNSServers) > 0 {
 		dispatch := make([]interface{}, 0, len(nodeZeroCfg.RoutePolicy.DNSDispatch))
 		for _, item := range nodeZeroCfg.RoutePolicy.DNSDispatch {
 			dispatch = append(dispatch, map[string]interface{}{
-				"condition": item.Condition,
+				"condition": runtimeCondition(item.Condition),
 				"server":    item.Server,
 			})
 		}
-		config["dns"] = map[string]interface{}{"dispatch": dispatch}
+		config["runtime"] = map[string]any{"dns": map[string]any{
+			"servers": nodeZeroCfg.RoutePolicy.DNSServers, "default_server": nodeZeroCfg.RoutePolicy.DNSDefaultServer, "dispatch": dispatch,
+		}}
 	}
 	loadedPools := map[uint]*loadedPoolGraph{}
 	for _, endpoint := range request.Snapshot.Endpoints {
@@ -201,6 +203,9 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		inbounds = append(inbounds, BootstrapControlInbound())
 	}
 	config["inbounds"] = inbounds
+	if err := validatePolicyReferences(nodeZeroCfg.RoutePolicy, inbounds, config); err != nil {
+		return nil, "", err
+	}
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
 		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts)
 	} else if request.ConnectorContract == "legacy.push" {

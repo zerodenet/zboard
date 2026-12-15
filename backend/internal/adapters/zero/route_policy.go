@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -41,9 +42,11 @@ type NodeDNSDispatchRule struct {
 // NodeRoutePolicy holds node-level Zero routing policy extensions persisted in
 // `Node.Config["route_policy"]`.
 type NodeRoutePolicy struct {
-	ASNDatabase string                `json:"asn_database,omitempty"`
-	Rules       []NodeRouteRule       `json:"rules,omitempty"`
-	DNSDispatch []NodeDNSDispatchRule `json:"dns_dispatch,omitempty"`
+	DNSServers       map[string]NodeDNSServer `json:"dns_servers,omitempty"`
+	DNSDefaultServer string                   `json:"dns_default_server,omitempty"`
+	ASNDatabase      string                   `json:"asn_database,omitempty"`
+	Rules            []NodeRouteRule          `json:"rules,omitempty"`
+	DNSDispatch      []NodeDNSDispatchRule    `json:"dns_dispatch,omitempty"`
 }
 
 // NodeZeroConfig is the structured subset of `Node.Config` interpreted by
@@ -59,6 +62,8 @@ type RouteConditionValidationOptions struct {
 	DNSDispatch      bool
 	CIDROnlyRuleSets map[string]bool
 	AllowedTargets   map[string]struct{}
+	NodePolicy       bool
+	Inbounds         map[string]struct{}
 }
 
 var (
@@ -152,14 +157,15 @@ func ValidateControlLinkConnectOptions(opts *ControlLinkConnectOptions) error {
 		}
 	}
 	if opts.AutoSubscribeEvents != nil {
+		seen := make(map[string]bool)
 		for i, eventType := range *opts.AutoSubscribeEvents {
-			trimmed := strings.TrimSpace(eventType)
-			if trimmed == "" {
-				return fmt.Errorf("control_link.auto_subscribe_events[%d] 不能为空字符串", i)
+			if !knownControlEvents[eventType] {
+				return fmt.Errorf("control_link.auto_subscribe_events[%d] 不支持事件 %q", i, eventType)
 			}
-			if strings.ContainsAny(trimmed, " \t\r\n") {
-				return fmt.Errorf("control_link.auto_subscribe_events[%d] 包含非法空白字符", i)
+			if seen[eventType] {
+				return fmt.Errorf("control_link.auto_subscribe_events[%d] 重复事件 %q", i, eventType)
 			}
+			seen[eventType] = true
 		}
 	}
 	return nil
@@ -252,6 +258,22 @@ func validateOptionalStringList(obj map[string]any, key string) ([]string, error
 // extensions inside `Node.Config`. Empty or `{}` config is valid and returns an
 // empty NodeZeroConfig.
 func ParseAndValidateNodeZeroConfig(raw string) (NodeZeroConfig, error) {
+	cfg, err := ReadNodeZeroConfig(raw)
+	if err != nil {
+		return NodeZeroConfig{}, err
+	}
+	if err := ValidateControlLinkConnectOptions(cfg.ControlLink); err != nil {
+		return NodeZeroConfig{}, err
+	}
+	if err := ValidateNodeRoutePolicy(cfg.RoutePolicy); err != nil {
+		return NodeZeroConfig{}, err
+	}
+	return cfg, nil
+}
+
+// ReadNodeZeroConfig preserves legacy drafts so operators can repair invalid
+// server references. All writes and publications require validation.
+func ReadNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
 		return NodeZeroConfig{}, nil
@@ -271,9 +293,6 @@ func ParseAndValidateNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 		if err := dec.Decode(&cl); err != nil {
 			return NodeZeroConfig{}, fmt.Errorf("control_link 配置格式无效: %w", err)
 		}
-		if err := ValidateControlLinkConnectOptions(&cl); err != nil {
-			return NodeZeroConfig{}, err
-		}
 		cfg.ControlLink = &cl
 	}
 	if rawRP, ok := envelope["route_policy"]; ok && len(bytes.TrimSpace(rawRP)) > 0 && string(bytes.TrimSpace(rawRP)) != "null" {
@@ -283,9 +302,6 @@ func ParseAndValidateNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rp); err != nil {
 			return NodeZeroConfig{}, fmt.Errorf("route_policy 配置格式无效: %w", err)
-		}
-		if err := ValidateNodeRoutePolicy(&rp); err != nil {
-			return NodeZeroConfig{}, err
 		}
 		cfg.RoutePolicy = &rp
 	}
@@ -306,12 +322,15 @@ func ValidateNodeRoutePolicy(policy *NodeRoutePolicy) error {
 		return errors.New("route_policy.rules 最多允许 256 条规则")
 	}
 	for i, rule := range policy.Rules {
-		if err := ValidateZeroRouteCondition(rule.Condition, RouteConditionValidationOptions{}); err != nil {
+		if err := ValidateZeroRouteCondition(rule.Condition, RouteConditionValidationOptions{NodePolicy: true}); err != nil {
 			return fmt.Errorf("route_policy.rules[%d].condition: %w", i, err)
 		}
 		if err := ValidateZeroRouteAction(rule.Action, nil); err != nil {
 			return fmt.Errorf("route_policy.rules[%d].action: %w", i, err)
 		}
+	}
+	if err := policy.validateDNS(); err != nil {
+		return err
 	}
 	if len(policy.DNSDispatch) > 128 {
 		return errors.New("route_policy.dns_dispatch 最多允许 128 条规则")
@@ -320,7 +339,7 @@ func ValidateNodeRoutePolicy(policy *NodeRoutePolicy) error {
 		if strings.TrimSpace(item.Server) == "" {
 			return fmt.Errorf("route_policy.dns_dispatch[%d].server 不能为空", i)
 		}
-		if err := ValidateZeroRouteCondition(item.Condition, RouteConditionValidationOptions{DNSDispatch: true}); err != nil {
+		if err := ValidateZeroRouteCondition(item.Condition, RouteConditionValidationOptions{DNSDispatch: true, NodePolicy: true}); err != nil {
 			return fmt.Errorf("route_policy.dns_dispatch[%d].condition: %w", i, err)
 		}
 	}
@@ -343,7 +362,7 @@ func ValidateZeroRouteAction(action map[string]any, allowedTargets map[string]st
 		if outbound == "" {
 			return errors.New("route 动作必须指定 outbound")
 		}
-		if len(allowedTargets) > 0 {
+		if allowedTargets != nil {
 			if _, ok := allowedTargets[outbound]; !ok {
 				return fmt.Errorf("route 动作引用了不存在的 outbound %q", outbound)
 			}
@@ -399,9 +418,23 @@ func ValidateZeroRouteCondition(cond map[string]any, opts RouteConditionValidati
 		return ValidateZeroRouteCondition(child, opts)
 
 	case "domain", "domain_exact", "domain_keyword", "process_name", "process_path",
-		"geoip", "source_geoip", "geosite", "inbound", "protocol", "app_protocol", "user":
+		"geoip", "source_geoip", "sni", "protocol", "app_protocol", "user":
 		_, err := requireNonEmptyStringValues(cond, kind)
 		return err
+
+	case "inbound":
+		values, err := requireNonEmptyStringValues(cond, kind)
+		if err != nil {
+			return err
+		}
+		if opts.Inbounds != nil {
+			for _, tag := range values {
+				if _, ok := opts.Inbounds[tag]; !ok {
+					return fmt.Errorf("inbound 引用了不存在的入站 %q", tag)
+				}
+			}
+		}
+		return nil
 
 	case "domain_regex", "process_path_regex":
 		values, err := requireNonEmptyStringValues(cond, kind)
@@ -498,6 +531,11 @@ func ValidateZeroRouteCondition(cond map[string]any, opts RouteConditionValidati
 		return nil
 
 	case "rule_set":
+		// Node snapshots have no rule-set definitions. Subscription templates
+		// have their own registry and continue to use the generic validator.
+		if opts.NodePolicy {
+			return errors.New("节点未定义可引用的 rule_set，请改用具体匹配条件")
+		}
 		tag, _ := cond["tag"].(string)
 		tag = strings.TrimSpace(tag)
 		if tag != "" {
@@ -583,8 +621,14 @@ func validatePortValues(cond map[string]any, kind string) error {
 		}
 		if str, ok := item.(string); ok {
 			str = strings.TrimSpace(str)
-			if str == "" {
-				return fmt.Errorf("%s.values[%d] 端口范围不能为空", kind, i)
+			start, end, found := strings.Cut(str, "-")
+			if !found {
+				end = start
+			}
+			a, e1 := strconv.ParseUint(strings.TrimSpace(start), 10, 16)
+			b, e2 := strconv.ParseUint(strings.TrimSpace(end), 10, 16)
+			if e1 != nil || e2 != nil || a == 0 || a > b {
+				return fmt.Errorf("%s.values[%d] 端口范围无效", kind, i)
 			}
 			continue
 		}

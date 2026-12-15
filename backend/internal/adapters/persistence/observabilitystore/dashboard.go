@@ -314,3 +314,11 @@ func (s Dashboard) loadDashboard(ctx context.Context, period observability.Dashb
 	}
 	return result, nil
 }
+
+func (s Dashboard) ControlLinkCounts(ctx context.Context, ids []uint) (int64, int64, error) {
+	var counts struct{ Online, WithoutSSH int64 }
+	err := s.readDB().WithContext(ctx).Table("nodes").
+		Select(`COUNT(*) AS online, COALESCE(SUM(CASE WHEN ssh_verified_at IS NOT NULL AND ssh_host_key_fingerprint <> '' THEN 0 ELSE 1 END),0) AS without_ssh`).
+		Where("id IN ? AND "+currentNodeSQL, ids).Scan(&counts).Error
+	return counts.Online, counts.WithoutSSH, err
+}
