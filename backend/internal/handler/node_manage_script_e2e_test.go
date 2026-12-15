@@ -71,6 +71,10 @@ func makeMockZeroBinary(version string, failHealth bool) []byte {
 	}
 	return []byte(fmt.Sprintf(`#!/bin/sh
 case "$1" in
+  run)
+    printf 'Usage: zero run [--control-socket PATH] [--maintenance-dir DIR] CONFIG\n'
+    exit 0
+    ;;
   build_info)
     printf 'build_id: %s\n'
     printf 'features: status-api,connector\n'
@@ -119,7 +123,6 @@ case "$cmd" in
     exit 0
     ;;
   restart|start)
-    # Explicitly simulate zero.service stopping before starting new binary.
     printf '0\n' > "$STATE_DIR/active"
     printf 'restart\n' >> "$STATE_DIR/log"
     printf '1\n' > "$STATE_DIR/active"
@@ -136,15 +139,49 @@ esac
 `, stateDir))
 }
 
+func makeMockSysctlScript(stateDir string) []byte {
+	return []byte(fmt.Sprintf(`#!/bin/sh
+STATE_DIR="%s"
+mkdir -p "$STATE_DIR"
+[ -f "$STATE_DIR/cc" ] || printf 'cubic\n' > "$STATE_DIR/cc"
+[ -f "$STATE_DIR/qdisc" ] || printf 'pfifo_fast\n' > "$STATE_DIR/qdisc"
+[ -f "$STATE_DIR/avail" ] || printf 'cubic reno bbr\n' > "$STATE_DIR/avail"
+case "$1" in
+  -n)
+    case "$2" in
+      net.ipv4.tcp_available_congestion_control) cat "$STATE_DIR/avail" ;;
+      net.ipv4.tcp_congestion_control) cat "$STATE_DIR/cc" ;;
+      net.core.default_qdisc) cat "$STATE_DIR/qdisc" ;;
+    esac
+    exit 0
+    ;;
+  -w)
+    if [ -f "$STATE_DIR/fail_cc" ] && [ "$2" = "net.ipv4.tcp_congestion_control=bbr" ]; then
+      exit 1
+    fi
+    case "$2" in
+      net.core.default_qdisc=*) printf '%%s\n' "${2#*=}" > "$STATE_DIR/qdisc" ;;
+      net.ipv4.tcp_congestion_control=*) printf '%%s\n' "${2#*=}" > "$STATE_DIR/cc" ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0
+`, stateDir))
+}
+
 // TestZeroNodeManageScriptFullLifecycleE2E executes the real embedded POSIX
-// zero-node-manage.sh script against a live ZBoard HTTP server in an isolated
-// root filesystem, verifying:
-//  1. One-line bootstrap install (`GET /api/zero/bootstrap/script` | sh)
-//  2. Single-use token enforcement
-//  3. Reverse control-link upgrade (`zboard-zero-manage maintain <op_id>`)
-//  4. Idempotent duplicate maintenance replay
-//  5. Automatic rollback when the upgraded binary fails health checks
-//  6. Explicit rollback via maintenance plan (`action=rollback`)
+// zero-node-manage.sh script against a live ZBoard HTTP + WebSocket server in
+// an isolated root filesystem, verifying:
+//  1. One-line bootstrap install (`Authorization: Bearer` header, no token in URL/CLI)
+//     + `--maintenance-dir /var/lib/zerodenet/maintenance/v1` + `binding.json`
+//     + post-activation live WSS verification (no false success without WSS!)
+//  2. Frozen v1 single-slot file handoff (`request.json` -> `process-handoff` -> `receipt.json`)
+//  3. Idempotent duplicate replay & request.json preservation
+//  4. Broken upgrade automatic rollback (`receipt.json` state=rolled_back)
+//  5. Explicit rollback (`0.1.0 -> 0.0.3`)
+//  6. Durable pending-report retry (`flush-reports`)
+//  7. Safe BBR (`apply-bbr`): backup, verification, idempotency, and partial-failure rollback
 func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	shPath, extraPaths := findPOSIXShellForTest(t)
 
@@ -152,8 +189,8 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	h := f.h
 	adminToken := f.token
 
-	// Wire a real live HTTP server exposing bootstrap + maintenance + admin endpoints.
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/zero/control/ws", h.ZeroControlLinkWSHandler)
 	mux.HandleFunc("/api/zero/bootstrap/script", h.ZeroBootstrapScriptHandler)
 	mux.HandleFunc("/api/zero/bootstrap/redeem", h.ZeroBootstrapRedeemHandler)
 	mux.HandleFunc("/api/zero/maintenance/operations/", func(w http.ResponseWriter, r *http.Request) {
@@ -177,26 +214,34 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/zero/control/ws"
 
 	if err := h.db.Save(&model.Installation{ID: 1, SiteName: "Isolated E2E Panel", SiteURL: srv.URL}).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	// Prepare isolated virtual Linux root & mock systemctl.
 	fakeRoot := t.TempDir()
 	fakeRootPOSIX := toPOSIXPath(fakeRoot)
 	stateDir := filepath.Join(fakeRoot, "run", "mock-systemctl")
+	sysctlStateDir := filepath.Join(fakeRoot, "run", "mock-sysctl")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sysctlStateDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	systemctlPath := filepath.Join(fakeRoot, "mock-systemctl.sh")
 	if err := os.WriteFile(systemctlPath, makeMockSystemctlScript(toPOSIXPath(stateDir)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	sysctlPath := filepath.Join(fakeRoot, "mock-sysctl.sh")
+	if err := os.WriteFile(sysctlPath, makeMockSysctlScript(toPOSIXPath(sysctlStateDir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	buildEnv := func() []string {
 		base := os.Environ()
-		filtered := make([]string, 0, len(base)+8)
+		filtered := make([]string, 0, len(base)+10)
 		var origPath string
 		for _, kv := range base {
 			if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
@@ -213,6 +258,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 			"PATH="+origPath,
 			"ZERO_MANAGE_ROOT="+fakeRootPOSIX,
 			"ZERO_SYSTEMCTL_BIN="+toPOSIXPath(systemctlPath),
+			"ZERO_SYSCTL_BIN="+toPOSIXPath(sysctlPath),
 			"ZERO_SKIP_ROOT_CHECK=1",
 			"ZERO_SKIP_PLATFORM_CHECK=1",
 			"ZERO_VERIFY_TIMEOUT=2",
@@ -230,7 +276,6 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		return string(out), err
 	}
 
-	// Seed v0.0.3 mock zero binary as the managed local artifact.
 	bin003 := makeMockZeroBinary("0.0.3", false)
 	sha003 := setupTestNativeArtifact(t, h, "0.0.3", bin003)
 
@@ -249,11 +294,8 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// ------------------------------------------------------------------
 	// 1. Issue temporary bootstrap token & execute one-line install script
 	// ------------------------------------------------------------------
-	issueReq, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/v1/nodes/%d/bootstrap-token", srv.URL, node.ID),
+	issueReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/v1/nodes/%d/bootstrap-token", srv.URL, node.ID),
 		bytes.NewBufferString(`{"ttl_minutes":30,"max_uses":1,"version":"0.0.3","enable_bbr":false,"control_link":true,"announce_health_on_connect":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
 	issueReq.Header.Set("Authorization", "Bearer "+adminToken)
 	issueResp, err := http.DefaultClient.Do(issueReq)
 	if err != nil {
@@ -271,8 +313,10 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Download the generated wrapper script (exact URL embedded in one-line install command).
-	scriptResp, err := http.Get(issueEnv.Data.ScriptURL)
+	// Fetch bootstrap script using Authorization: Bearer header (token NOT in URL!).
+	scriptReq, _ := http.NewRequest(http.MethodGet, issueEnv.Data.ScriptURL, nil)
+	scriptReq.Header.Set("Authorization", "Bearer "+issueEnv.Data.Token)
+	scriptResp, err := http.DefaultClient.Do(scriptReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +326,6 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatalf("fetch bootstrap script failed: status=%d err=%v", scriptResp.StatusCode, err)
 	}
 
-	// Pipe the downloaded script directly into real POSIX sh (simulating `curl -fsSL ... | sudo sh`).
 	out, err := runShell(string(scriptBytes), "-s")
 	if err != nil {
 		t.Fatalf("one-line bootstrap install failed: %v\noutput:\n%s", err, out)
@@ -291,9 +334,10 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatalf("expected ZBOARD_KERNEL_ACTIVATED=1 in bootstrap output, got:\n%s", out)
 	}
 
-	// Verify installed artifacts inside isolated root.
+	// Verify frozen v1 installed layout, --maintenance-dir flag in zero.service, and binding.json.
 	manageBin := filepath.Join(fakeRoot, "usr", "local", "sbin", "zboard-zero-manage")
 	zeroBin := filepath.Join(fakeRoot, "usr", "local", "bin", "zero")
+	v1Dir := filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "v1")
 	for _, mustExist := range []string{
 		manageBin,
 		zeroBin,
@@ -303,31 +347,50 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zero.service"),
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.path"),
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.service"),
-		filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "requests"),
-		filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", "latest.json"),
+		filepath.Join(v1Dir, "binding.json"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {
 			t.Fatalf("expected installed file %s to exist: %v", mustExist, err)
 		}
 	}
-	// Verify installed runtime config enables host-managed api.maintenance handoff.
-	installedCfgBytes, err := os.ReadFile(filepath.Join(fakeRoot, "etc", "zerodenet", "current.json"))
+	zeroUnitRaw, _ := os.ReadFile(filepath.Join(fakeRoot, "etc", "systemd", "system", "zero.service"))
+	if !strings.Contains(string(zeroUnitRaw), "--maintenance-dir /var/lib/zerodenet/maintenance/v1") {
+		t.Fatalf("expected zero.service to enable --maintenance-dir, got:\n%s", string(zeroUnitRaw))
+	}
+	bindingRaw, _ := os.ReadFile(filepath.Join(v1Dir, "binding.json"))
+	if !strings.Contains(string(bindingRaw), fmt.Sprintf(`"source_id":"node-%d"`, node.ID)) {
+		t.Fatalf("unexpected binding.json: %s", string(bindingRaw))
+	}
+
+	// Before live WSS connects, bootstrap op MUST be awaiting_verification (NOT healthy/succeeded yet!).
+	var ksBeforeWS model.NodeKernelState
+	if err := h.db.Where("node_id = ?", node.ID).First(&ksBeforeWS).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ksBeforeWS.Status == "healthy" {
+		t.Fatalf("bootstrap must NOT become healthy before post-activation WSS connects: %+v", ksBeforeWS)
+	}
+
+	// Read Connector key installed into zero.env and connect live mock Zero v0.0.3 WSS!
+	zeroEnvRaw, err := os.ReadFile(filepath.Join(fakeRoot, "etc", "zerodenet", "zero.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var installedDoc struct {
-		API struct {
-			Maintenance *zeroadapter.MaintenanceAPIConfig `json:"maintenance"`
-		} `json:"api"`
-	}
-	if err := json.Unmarshal(installedCfgBytes, &installedDoc); err != nil {
-		t.Fatalf("failed to parse installed current.json: %v", err)
-	}
-	if installedDoc.API.Maintenance == nil || !installedDoc.API.Maintenance.Enabled || installedDoc.API.Maintenance.HandoffDir != zeroadapter.DefaultMaintenanceHandoffDir {
-		t.Fatalf("expected bootstrap runtime config to enable api.maintenance handoff, got:\n%s", string(installedCfgBytes))
+	connectorKey := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(zeroEnvRaw)), "ZERO_PANEL_API_KEY="))
+	sourceID := fmt.Sprintf("node-%d", node.ID)
+	closeWS, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003", true, nil)
+	defer closeWS()
+
+	// Wait for ZBoard on-connect reconciliation to verify live 0.0.3 and finalize succeeded.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var ks model.NodeKernelState
+		if h.db.Where("node_id = ?", node.ID).First(&ks).Error == nil && ks.Status == "healthy" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
-	// Verify DB state updated by real HTTP report callback without falsely marking SSH verified.
 	var refreshedNode model.Node
 	if err := h.db.First(&refreshedNode, node.ID).Error; err != nil {
 		t.Fatal(err)
@@ -340,18 +403,13 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ks.Status != "healthy" || ks.InstalledVersion != "0.0.3" || ks.InstalledSHA256 != sha003 {
-		t.Fatalf("unexpected kernel state after bootstrap: %+v", ks)
-	}
-	var bootOp model.NodeOperation
-	if err := h.db.Where("node_id = ?", node.ID).Order("id desc").First(&bootOp).Error; err != nil {
-		t.Fatal(err)
-	}
-	if bootOp.Status != "succeeded" {
-		t.Fatalf("unexpected bootstrap operation state: status=%s phase=%s", bootOp.Status, bootOp.Phase)
+		t.Fatalf("unexpected kernel state after verified bootstrap: %+v", ks)
 	}
 
-	// Verify single-use bootstrap token is now rejected.
-	retryResp, err := http.Get(issueEnv.Data.ScriptURL)
+	// Single-use bootstrap token must now be rejected.
+	retryReq, _ := http.NewRequest(http.MethodGet, issueEnv.Data.ScriptURL, nil)
+	retryReq.Header.Set("Authorization", "Bearer "+issueEnv.Data.Token)
+	retryResp, err := http.DefaultClient.Do(retryReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,8 +418,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatalf("expected exhausted single-use token to return 401, got %d", retryResp.StatusCode)
 	}
 
-	// Helper to seed a maintenance plan + cached binary blob + NodeOperation.
-	seedMaintenanceOp := func(kind, action, version string, binary []byte, rollbackTargetOpID uint) (uint, string) {
+	seedMaintenanceOp := func(kind, action, version string, binary []byte, rollbackTargetOpID uint, prevCoreID string) (uint, string) {
 		var binSHA string
 		if len(binary) > 0 {
 			var err error
@@ -372,6 +429,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		}
 		cfgBytes := []byte(fmt.Sprintf(`{"version":"%s","inbounds":[]}`, version))
 		cfgSum := sha256.Sum256(cfgBytes)
+		now := time.Now().UTC()
 		op := model.NodeOperation{
 			NodeID:         node.ID,
 			OperationType:  kind,
@@ -379,23 +437,26 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 			Phase:          "maintenance_accepted",
 			DesiredVersion: version,
 			DesiredSHA256:  binSHA,
+			StartedAt:      &now,
 			ResultSummary:  "seeded for E2E test",
 		}
 		if err := h.db.Create(&op).Error; err != nil {
 			t.Fatal(err)
 		}
 		plan := nodeMaintenancePlan{
-			OperationID:        op.ID,
-			NodeID:             node.ID,
-			Kind:               zeroadapter.MaintenanceKindKernelUpdate,
-			Action:             action,
-			DesiredVersion:     version,
-			DesiredSHA256:      binSHA,
-			ConfigSHA256:       hex.EncodeToString(cfgSum[:]),
-			RuntimeConfig:      cfgBytes,
-			RollbackTargetOpID: rollbackTargetOpID,
-			CreatedAt:          time.Now().UTC(),
-			ExpiresAt:          time.Now().UTC().Add(30 * time.Minute),
+			OperationID:            op.ID,
+			NodeID:                 node.ID,
+			Kind:                   zeroadapter.MaintenanceKindKernelUpdate,
+			Action:                 action,
+			DesiredVersion:         version,
+			DesiredSHA256:          binSHA,
+			ConfigSHA256:           hex.EncodeToString(cfgSum[:]),
+			RuntimeConfig:          cfgBytes,
+			RollbackTargetOpID:     rollbackTargetOpID,
+			PreviousCoreInstanceID: prevCoreID,
+			ActivationStartedAt:    now,
+			CreatedAt:              now,
+			ExpiresAt:              now.Add(30 * time.Minute),
 		}
 		if err := h.saveMaintenancePlan(plan); err != nil {
 			t.Fatal(err)
@@ -418,52 +479,60 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	}
 
 	// ------------------------------------------------------------------
-	// 2. Reverse control-link upgrade (0.0.3 -> 0.1.0) via zerodenet/core
-	//    durable file handoff (`requests/<op_id>.json` + `process-handoff`)
+	// 2. Frozen v1 single-slot file handoff (`request.json` -> `process-handoff`)
 	// ------------------------------------------------------------------
-	upgradeOpID, sha010 := seedMaintenanceOp("kernel_upgrade", "upgrade", "0.1.0", makeMockZeroBinary("0.1.0", false), 0)
-	reqFile := filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "requests", fmt.Sprintf("%d.json", upgradeOpID))
-	reqPayload := fmt.Sprintf(`{"schema_id":"zero.maintenance.request.v1","operation_id":"%d","kind":"kernel_update","state":"accepted","accepted_at_unix_ms":1765773600000,"current_version":"0.0.3"}`, upgradeOpID)
-	if err := os.WriteFile(reqFile, []byte(reqPayload), 0o640); err != nil {
+	upgradeOpID, sha010 := seedMaintenanceOp("upgrade", "upgrade", "0.1.0", makeMockZeroBinary("0.1.0", false), 0, "core-e2e-003")
+	reqFile := filepath.Join(v1Dir, "request.json")
+	recFile := filepath.Join(v1Dir, "receipt.json")
+	reqPayload := fmt.Sprintf(`{"operation_id":"%d","kind":"kernel_update"}`, upgradeOpID)
+	if err := os.WriteFile(reqFile, []byte(reqPayload), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	upOut, err := runShell("", toPOSIXPath(manageBin), "process-handoff")
 	if err != nil {
 		t.Fatalf("process-handoff upgrade 0.0.3 -> 0.1.0 failed: %v\noutput:\n%s", err, upOut)
 	}
-	// Request file must be removed so systemd.path DirectoryNotEmpty resets cleanly.
-	if _, err := os.Stat(reqFile); !os.IsNotExist(err) {
-		t.Fatalf("expected processed handoff request %s to be removed, stat err=%v", reqFile, err)
+	// request.json MUST be preserved across restarts per frozen contract!
+	if _, err := os.Stat(reqFile); err != nil {
+		t.Fatalf("expected request.json preserved for restart recovery, got err=%v", err)
 	}
-	// Executor status file must match zerodenet/core ExecutorStatusFile schema exactly.
-	upStatusRaw, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", fmt.Sprintf("%d.json", upgradeOpID)))
+	recRaw, err := os.ReadFile(recFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var upStatus struct {
-		OperationID     string `json:"operation_id"`
-		Kind            string `json:"kind"`
-		State           string `json:"state"`
-		UpdatedAtUnixMS uint64 `json:"updated_at_unix_ms"`
-		Message         string `json:"message"`
-		TargetVersion   string `json:"target_version"`
-		CurrentVersion  string `json:"current_version"`
+	var receiptDoc struct {
+		OperationID string `json:"operation_id"`
+		Kind        string `json:"kind"`
+		State       string `json:"state"`
 	}
-	if err := json.Unmarshal(upStatusRaw, &upStatus); err != nil {
-		t.Fatalf("invalid executor status JSON %q: %v", string(upStatusRaw), err)
+	if err := json.Unmarshal(recRaw, &receiptDoc); err != nil {
+		t.Fatalf("invalid receipt.json %q: %v", string(recRaw), err)
 	}
-	if upStatus.OperationID != strconv.FormatUint(uint64(upgradeOpID), 10) || upStatus.Kind != "kernel_update" || upStatus.State != "succeeded" || upStatus.UpdatedAtUnixMS == 0 || upStatus.TargetVersion != "0.1.0" || upStatus.CurrentVersion != "0.1.0" {
-		t.Fatalf("executor status did not match zerodenet/core schema: %+v raw=%s", upStatus, string(upStatusRaw))
+	if receiptDoc.OperationID != strconv.FormatUint(uint64(upgradeOpID), 10) || receiptDoc.Kind != "kernel_update" || receiptDoc.State != "succeeded" {
+		t.Fatalf("receipt.json did not match frozen schema: %+v raw=%s", receiptDoc, string(recRaw))
 	}
 	if ver := readZeroVersion(); ver != "0.1.0" {
 		t.Fatalf("expected active zero version 0.1.0 after upgrade, got %s", ver)
+	}
+
+	// Connect new post-activation Zero v0.1.0 WSS -> verifies and finalizes upgrade op!
+	closeWS()
+	closeWS2, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.1.0", "core-e2e-010", true, nil)
+	defer closeWS2()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var op model.NodeOperation
+		if h.db.First(&op, upgradeOpID).Error == nil && op.Status == "succeeded" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	var upgradeOp model.NodeOperation
 	if err := h.db.First(&upgradeOp, upgradeOpID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if upgradeOp.Status != "succeeded" {
-		t.Fatalf("unexpected upgrade op in DB: status=%s phase=%s", upgradeOp.Status, upgradeOp.Phase)
+		t.Fatalf("expected upgrade op verified succeeded after new WSS connected, got status=%s phase=%s", upgradeOp.Status, upgradeOp.Phase)
 	}
 	if err := h.db.Where("node_id = ?", node.ID).First(&ks).Error; err != nil {
 		t.Fatal(err)
@@ -475,9 +544,9 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// ------------------------------------------------------------------
 	// 3. Idempotent duplicate replay of the same operation_id
 	// ------------------------------------------------------------------
-	replayOut, err := runShell("", toPOSIXPath(manageBin), "maintain", strconv.FormatUint(uint64(upgradeOpID), 10), "kernel_update")
+	replayOut, err := runShell("", toPOSIXPath(manageBin), "process-handoff")
 	if err != nil {
-		t.Fatalf("idempotent maintain replay failed: %v\noutput:\n%s", err, replayOut)
+		t.Fatalf("idempotent process-handoff replay failed: %v\noutput:\n%s", err, replayOut)
 	}
 	if !strings.Contains(replayOut, "already reached terminal state (succeeded)") {
 		t.Fatalf("expected idempotent replay log message, got:\n%s", replayOut)
@@ -486,25 +555,23 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// ------------------------------------------------------------------
 	// 4. Broken upgrade (0.1.0 -> broken 0.2.0) triggers automatic rollback
 	// ------------------------------------------------------------------
-	brokenOpID, _ := seedMaintenanceOp("kernel_upgrade", "upgrade", "0.2.0", makeMockZeroBinary("0.2.0", true), 0)
-	brokenOut, err := runShell("", toPOSIXPath(manageBin), "maintain", strconv.FormatUint(uint64(brokenOpID), 10), "kernel_update")
+	brokenOpID, _ := seedMaintenanceOp("upgrade", "upgrade", "0.2.0", makeMockZeroBinary("0.2.0", true), 0, "core-e2e-010")
+	if err := os.WriteFile(reqFile, []byte(fmt.Sprintf(`{"operation_id":"%d","kind":"kernel_update"}`, brokenOpID)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brokenOut, err := runShell("", toPOSIXPath(manageBin), "process-handoff")
 	if err == nil {
 		t.Fatalf("expected broken 0.2.0 upgrade to return non-zero exit code after rollback, output:\n%s", brokenOut)
 	}
 	if !strings.Contains(brokenOut, "ZBOARD_KERNEL_ROLLED_BACK=1") {
 		t.Fatalf("expected automatic rollback signal, got:\n%s", brokenOut)
 	}
-	// Active binary MUST be restored to healthy 0.1.0!
 	if ver := readZeroVersion(); ver != "0.1.0" {
 		t.Fatalf("expected automatic rollback to restore 0.1.0, got %s", ver)
 	}
-	// Verify local maintenance status/<op_id>.json & ZBoard DB both record rolled_back.
-	statusJSON, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "maintenance", "status", fmt.Sprintf("%d.json", brokenOpID)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(statusJSON), `"state":"rolled_back"`) {
-		t.Fatalf("expected local status json to record state=rolled_back, got: %s", string(statusJSON))
+	recRaw, _ = os.ReadFile(recFile)
+	if !strings.Contains(string(recRaw), `"state":"rolled_back"`) {
+		t.Fatalf("expected receipt.json state=rolled_back, got: %s", string(recRaw))
 	}
 	var brokenOp model.NodeOperation
 	if err := h.db.First(&brokenOp, brokenOpID).Error; err != nil {
@@ -517,25 +584,66 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// ------------------------------------------------------------------
 	// 5. Explicit rollback via maintenance plan (0.1.0 -> 0.0.3)
 	// ------------------------------------------------------------------
-	rollbackOpID, _ := seedMaintenanceOp("kernel_rollback", "rollback", "", nil, upgradeOpID)
-	rbOut, err := runShell("", toPOSIXPath(manageBin), "maintain", strconv.FormatUint(uint64(rollbackOpID), 10), "kernel_update")
+	rollbackOpID, _ := seedMaintenanceOp("rollback", "rollback", "", nil, upgradeOpID, "core-e2e-010")
+	if err := os.WriteFile(reqFile, []byte(fmt.Sprintf(`{"operation_id":"%d","kind":"kernel_update"}`, rollbackOpID)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rbOut, err := runShell("", toPOSIXPath(manageBin), "process-handoff")
 	if err != nil {
-		t.Fatalf("explicit rollback via maintain failed: %v\noutput:\n%s", err, rbOut)
+		t.Fatalf("explicit rollback via process-handoff failed: %v\noutput:\n%s", err, rbOut)
 	}
 	if ver := readZeroVersion(); ver != "0.0.3" {
 		t.Fatalf("expected explicit rollback to restore 0.0.3, got %s", ver)
+	}
+	closeWS2()
+	closeWS3, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003-rb", true, nil)
+	defer closeWS3()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var op model.NodeOperation
+		if h.db.First(&op, rollbackOpID).Error == nil && op.Status == "succeeded" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	var rbOp model.NodeOperation
 	if err := h.db.First(&rbOp, rollbackOpID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if rbOp.Status != "succeeded" {
-		t.Fatalf("expected explicit rollback op succeeded, got status=%s phase=%s", rbOp.Status, rbOp.Phase)
+		t.Fatalf("expected explicit rollback op succeeded after reconnect, got status=%s phase=%s", rbOp.Status, rbOp.Phase)
 	}
-	if err := h.db.Where("node_id = ?", node.ID).First(&ks).Error; err != nil {
+
+	// ------------------------------------------------------------------
+	// 6. Safe BBR: partial failure rollback + clean activation + idempotency
+	// ------------------------------------------------------------------
+	failCCMarker := filepath.Join(sysctlStateDir, "fail_cc")
+	if err := os.WriteFile(failCCMarker, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ks.InstalledVersion != "0.0.3" {
-		t.Fatalf("expected kernel state after rollback to be 0.0.3, got %+v", ks)
+	if _, err := runShell("", toPOSIXPath(manageBin), "apply-bbr"); err == nil {
+		t.Fatal("expected apply-bbr to fail when congestion_control=bbr fails")
+	}
+	// Verify partial failure restored original qdisc (`pfifo_fast`) and removed managed conf!
+	qdiscAfterFail, _ := os.ReadFile(filepath.Join(sysctlStateDir, "qdisc"))
+	if strings.TrimSpace(string(qdiscAfterFail)) != "pfifo_fast" {
+		t.Fatalf("expected BBR partial failure to restore original qdisc pfifo_fast, got %q", string(qdiscAfterFail))
+	}
+	if _, err := os.Stat(filepath.Join(fakeRoot, "etc", "sysctl.d", "99-zboard-bbr.conf")); !os.IsNotExist(err) {
+		t.Fatal("expected failed BBR apply to remove 99-zboard-bbr.conf")
+	}
+
+	// Remove failure marker: BBR succeeds, backs up original values, and second run is idempotent!
+	_ = os.Remove(failCCMarker)
+	if out, err := runShell("", toPOSIXPath(manageBin), "apply-bbr"); err != nil {
+		t.Fatalf("apply-bbr failed: %v\n%s", err, out)
+	}
+	bbrBackup, err := os.ReadFile(filepath.Join(fakeRoot, "var", "lib", "zerodenet", "bbr-backup.env"))
+	if err != nil || !strings.Contains(string(bbrBackup), "ORIG_CC=cubic") || !strings.Contains(string(bbrBackup), "ORIG_QDISC=pfifo_fast") {
+		t.Fatalf("unexpected BBR backup: %q err=%v", string(bbrBackup), err)
+	}
+	idemOut, err := runShell("", toPOSIXPath(manageBin), "apply-bbr")
+	if err != nil || !strings.Contains(idemOut, "already active") {
+		t.Fatalf("expected idempotent second apply-bbr, got err=%v out=%s", err, idemOut)
 	}
 }

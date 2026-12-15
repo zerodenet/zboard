@@ -21,6 +21,7 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/application"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/jobs"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
+	"github.com/zerodenet/zboard/backend/internal/capabilities/observability"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"github.com/zerodenet/zboard/backend/internal/nodeinstall"
 	"gorm.io/gorm"
@@ -35,6 +36,8 @@ const (
 	zeroMaintenanceOrphanLeaseWindow = 15 * time.Minute
 )
 
+var errMaintenanceOutcomeUnknown = errors.New("maintenance outcome unknown pending reconciliation")
+
 type nodeRollbackRequest struct {
 	TargetOperationID uint   `json:"target_operation_id,omitempty"`
 	IdempotencyKey    string `json:"idempotency_key,omitempty"`
@@ -44,6 +47,10 @@ type nodeRollbackTaskContent struct {
 	RequestedBy       uint   `json:"requested_by"`
 	Actor             string `json:"actor"`
 	TargetOperationID uint   `json:"target_operation_id,omitempty"`
+}
+
+type nodeMaintenanceReconcileRequest struct {
+	Renotify bool `json:"renotify,omitempty"`
 }
 
 func (h *handlers) maintenanceReports() *maintenanceReportHub {
@@ -61,42 +68,40 @@ func (h *handlers) maintenanceBlobPath(sha string) string {
 
 func (h *handlers) storeMaintenanceBlob(binary []byte) (string, error) {
 	if len(binary) == 0 {
-		return "", errors.New("empty maintenance binary")
+		return "", errors.New("empty Zero binary")
 	}
 	sum := sha256.Sum256(binary)
 	sha := hex.EncodeToString(sum[:])
-	dir := filepath.Join(h.maintenancePlanDir(), "blobs")
+	target := h.maintenanceBlobPath(sha)
+	if info, err := os.Stat(target); err == nil && info.Size() == int64(len(binary)) {
+		return sha, nil
+	}
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	target := h.maintenanceBlobPath(sha)
-	if existing, err := os.ReadFile(target); err == nil {
-		exSum := sha256.Sum256(existing)
-		if hex.EncodeToString(exSum[:]) == sha {
-			return sha, nil
-		}
-	}
-	tmp, err := os.CreateTemp(dir, "."+sha+"-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".blob-*.tmp")
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return "", err
-	}
+	tmpName := tmp.Name()
 	if _, err := tmp.Write(binary); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = os.Remove(tmpName)
 		return "", err
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		_ = os.Remove(tmpPath)
+	_ = os.Chmod(tmpName, 0o600)
+	if err := os.Rename(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
 		return "", err
 	}
 	return sha, nil
@@ -104,36 +109,49 @@ func (h *handlers) storeMaintenanceBlob(binary []byte) (string, error) {
 
 func (h *handlers) loadMaintenanceBlob(ctx context.Context, sha string) ([]byte, error) {
 	sha = strings.ToLower(strings.TrimSpace(sha))
-	if !sha256Pattern.MatchString(sha) {
-		return nil, errors.New("invalid artifact sha256")
+	if !isHexSHA256(sha) {
+		return nil, errors.New("invalid binary sha256")
 	}
-	if data, err := h.offlineKernelStore().Load(ctx, sha); err == nil && len(data) > 0 {
-		return data, nil
+	if data, err := os.ReadFile(h.maintenanceBlobPath(sha)); err == nil {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) == sha {
+			return data, nil
+		}
+		return nil, errors.New("cached maintenance artifact digest mismatch")
 	}
-	data, err := os.ReadFile(h.maintenanceBlobPath(sha))
-	if err != nil {
-		return nil, err
+	if data, err := h.offlineKernelStore().Load(ctx, sha); err == nil {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) == sha {
+			return data, nil
+		}
+		return nil, errors.New("offline kernel artifact digest mismatch")
 	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != sha {
-		return nil, errors.New("cached maintenance artifact checksum mismatch")
+	return nil, os.ErrNotExist
+}
+
+func isHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
 	}
-	return data, nil
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *handlers) authenticateZeroMaintenanceNode(r *http.Request) (network.EventNode, error) {
 	sourceID := strings.TrimSpace(r.Header.Get("X-Zero-Source-Id"))
 	if sourceID == "" {
-		sourceID = strings.TrimSpace(r.URL.Query().Get("source_id"))
-	}
-	if sourceID == "" {
-		return network.EventNode{}, errors.New("missing X-Zero-Source-Id")
+		return network.EventNode{}, errors.New("X-Zero-Source-Id header is required")
 	}
 	return h.authenticateZeroEvent(r, sourceID)
 }
 
-// ZeroMaintenancePlanHandler serves the authenticated node's execution plan for
-// a given operation_id (supports JSON and `?format=env` for minimal POSIX sh).
+// ZeroMaintenancePlanHandler serves the locked, per-node isolated maintenance
+// plan for an active operation to the authenticated target node.
 // GET /api/zero/maintenance/operations/:id/plan
 func (h *handlers) ZeroMaintenancePlanHandler(w http.ResponseWriter, r *http.Request) {
 	eventNode, err := h.authenticateZeroMaintenanceNode(r)
@@ -155,12 +173,11 @@ func (h *handlers) ZeroMaintenancePlanHandler(w http.ResponseWriter, r *http.Req
 		Forbidden(w, "maintenance operation belongs to another node")
 		return
 	}
-	if !plan.ExpiresAt.IsZero() && time.Now().UTC().After(plan.ExpiresAt) {
-		writeJSON(w, http.StatusGone, "maintenance plan expired", nil)
-		return
-	}
 
-	panelURL := strings.TrimRight(h.resolvePanelPublicURL(r), "/")
+	panelURL, urlErr := h.resolveTrustedPanelURL()
+	if urlErr != nil {
+		panelURL = strings.TrimRight(h.resolvePanelPublicURL(r), "/")
+	}
 	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(plan.OperationID)
 	artifactURL := ""
 	if plan.DesiredSHA256 != "" && panelURL != "" {
@@ -182,7 +199,6 @@ func (h *handlers) ZeroMaintenancePlanHandler(w http.ResponseWriter, r *http.Req
 			{"ARTIFACT_URL", artifactURL},
 			{"ROLLBACK_TARGET_OPERATION_ID", rollbackTarget},
 			{"RUNTIME_CONFIG_B64", base64.StdEncoding.EncodeToString(plan.RuntimeConfig)},
-			{"RUNTIME_CONFIG_COMPAT_B64", base64.StdEncoding.EncodeToString(plan.CompatRuntimeConfig)},
 			{"MANAGE_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodeinstall.Script)},
 		})
 		return
@@ -224,10 +240,6 @@ func (h *handlers) ZeroMaintenanceArtifactHandler(w http.ResponseWriter, r *http
 		Forbidden(w, "maintenance artifact belongs to another node")
 		return
 	}
-	if !plan.ExpiresAt.IsZero() && time.Now().UTC().After(plan.ExpiresAt) {
-		writeJSON(w, http.StatusGone, "maintenance plan expired", nil)
-		return
-	}
 	if plan.DesiredSHA256 == "" {
 		NotFound(w)
 		return
@@ -238,16 +250,67 @@ func (h *handlers) ZeroMaintenanceArtifactHandler(w http.ResponseWriter, r *http
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Zero-Artifact-SHA256", plan.DesiredSHA256)
 	w.Header().Set("Content-Length", strconv.Itoa(len(binary)))
-	w.Header().Set("X-Zero-Artifact-Sha256", plan.DesiredSHA256)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(binary)
 }
 
-// ZeroMaintenanceReportHandler receives idempotent maintenance lifecycle
-// callbacks (`accepted`, `running`, `succeeded`, `rolled_back`, `failed`,
-// `rollback_failed`) from the decoupled node maintenance executor.
+func committedOperationStatus(op model.NodeOperation) (zeroadapter.MaintenanceStatus, bool) {
+	switch op.Status {
+	case "succeeded":
+		return zeroadapter.MaintenanceStatusSucceeded, true
+	case "failed":
+		switch op.Phase {
+		case "rolled_back":
+			return zeroadapter.MaintenanceStatusRolledBack, true
+		case "rollback_failed":
+			return zeroadapter.MaintenanceStatusRollbackFailed, true
+		default:
+			return zeroadapter.MaintenanceStatusFailed, true
+		}
+	default:
+		return "", false
+	}
+}
+
+func validateMaintenanceSuccessEvidence(op model.NodeOperation, plan *nodeMaintenancePlan, report nodeMaintenanceReport) error {
+	if strings.TrimSpace(report.InstalledVersion) == "" {
+		return errors.New("succeeded receipt missing actual installed_version")
+	}
+	if !isHexSHA256(report.InstalledSHA256) {
+		return errors.New("succeeded receipt missing valid actual installed_sha256")
+	}
+	if !isHexSHA256(report.AppliedConfigSHA256) {
+		return errors.New("succeeded receipt missing valid actual applied_config_sha256")
+	}
+	if op.OperationType != "rollback" {
+		if op.DesiredVersion != "" && report.InstalledVersion != strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") {
+			return fmt.Errorf("actual installed_version %q does not match locked desired_version %q", report.InstalledVersion, op.DesiredVersion)
+		}
+		if op.DesiredSHA256 != "" && report.InstalledSHA256 != strings.ToLower(strings.TrimSpace(op.DesiredSHA256)) {
+			return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, op.DesiredSHA256)
+		}
+		if plan != nil && plan.ConfigSHA256 != "" && report.AppliedConfigSHA256 != strings.ToLower(strings.TrimSpace(plan.ConfigSHA256)) {
+			return fmt.Errorf("actual applied_config_sha256 %q does not match locked config_sha256 %q", report.AppliedConfigSHA256, plan.ConfigSHA256)
+		}
+	}
+	return nil
+}
+
+// ZeroMaintenanceReportHandler receives status callbacks from the node-side
+// executor (`zboard-zero-manage`).
+//
+// Security & correctness invariants:
+//   - Authenticated by per-node Connector Bearer + X-Zero-Source-Id (403 cross-node).
+//   - Executor may never report `accepted`.
+//   - Conflicting late terminal states return 409 Conflict without mutation.
+//   - `succeeded` MUST include complete actual evidence (version, binary SHA, config SHA)
+//     matching locked targets; missing/contradictory evidence returns 422 and marks `unknown`.
+//   - An HTTP callback alone NEVER marks a node `healthy`/`succeeded` without live
+//     post-activation control-link health evidence!
+//
 // POST /api/zero/maintenance/operations/:id/report
 func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.Request) {
 	eventNode, err := h.authenticateZeroMaintenanceNode(r)
@@ -265,9 +328,9 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		BadRequest(w, err.Error())
 		return
 	}
-	status := zeroadapter.MaintenanceStatus(fields["status"]).Normalized()
-	if !status.IsValid() {
-		BadRequest(w, "invalid maintenance status")
+	status := zeroadapter.MaintenanceStatus(strings.ToLower(strings.TrimSpace(fields["status"])))
+	if !status.IsValid() || status == zeroadapter.MaintenanceStatusAccepted {
+		BadRequest(w, "invalid executor maintenance status (accepted is reserved for Zero handoff)")
 		return
 	}
 
@@ -282,6 +345,22 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 	}
 	if op.NodeID != eventNode.ID {
 		Forbidden(w, "maintenance operation belongs to another node")
+		return
+	}
+
+	// Enforce terminal immutability & idempotent replay.
+	if committed, isTerminal := committedOperationStatus(op); isTerminal {
+		if status == committed {
+			OK(w, map[string]any{
+				"accepted":     true,
+				"verified":     committed == zeroadapter.MaintenanceStatusSucceeded,
+				"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+				"status":       string(committed),
+				"idempotent":   true,
+			})
+			return
+		}
+		writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized as %s; conflicting status %s rejected", op.ID, committed, status), nil)
 		return
 	}
 
@@ -301,68 +380,213 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		ReportedAt:          now,
 	}
 
+	var planPtr *nodeMaintenancePlan
+	if loaded, loadErr := h.loadMaintenancePlan(op.ID); loadErr == nil {
+		planPtr = &loaded
+	}
+
+	if status == zeroadapter.MaintenanceStatusSucceeded {
+		if evErr := validateMaintenanceSuccessEvidence(op, planPtr, report); evErr != nil {
+			_ = h.markMaintenanceUnknown(r.Context(), op, fmt.Sprintf("执行器回传 succeeded 但缺少或矛盾实际证据：%v", evErr))
+			writeJSON(w, http.StatusUnprocessableEntity, evErr.Error(), map[string]any{
+				"accepted":     false,
+				"verified":     false,
+				"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+				"status":       "unknown",
+			})
+			return
+		}
+	}
+
+	// Persist durable receipt before acknowledging so panel restart never loses it.
+	if status.IsTerminal() {
+		if err := h.saveMaintenanceReceipt(report); err != nil {
+			ServerError(w, fmt.Errorf("persist maintenance receipt: %w", err))
+			return
+		}
+	}
+
 	hasWaiters := h.maintenanceReports().Record(report)
-	if err := h.applyMaintenanceReportToState(r.Context(), op, report, op.OperationType == "install" || !hasWaiters); err != nil {
+
+	if status == zeroadapter.MaintenanceStatusRunning {
+		if err := h.updateMaintenancePhase(r.Context(), op.ID, op.NodeID, "maintenance_running"); err != nil {
+			ServerError(w, err)
+			return
+		}
+		OK(w, map[string]any{
+			"accepted":     true,
+			"verified":     false,
+			"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+			"status":       string(status),
+		})
+		return
+	}
+
+	// Failure terminal states (rolled_back / failed / rollback_failed):
+	// When no in-process waiter is listening, finalize immediately.
+	if status != zeroadapter.MaintenanceStatusSucceeded {
+		if !hasWaiters {
+			if err := h.finalizeMaintenanceOperation(r.Context(), op, report, nil); err != nil {
+				ServerError(w, err)
+				return
+			}
+		}
+		OK(w, map[string]any{
+			"accepted":     true,
+			"verified":     true,
+			"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+			"status":       string(status),
+		})
+		return
+	}
+
+	// status == succeeded:
+	// An HTTP callback alone NEVER proves the upgraded/installed Zero is live and
+	// healthy! Advance to awaiting_verification; if no in-process waiter is active,
+	// attempt immediate live post-activation control-link verification.
+	if err := h.updateMaintenancePhase(r.Context(), op.ID, op.NodeID, "awaiting_verification"); err != nil {
 		ServerError(w, err)
 		return
 	}
+	if !hasWaiters {
+		node, loadErr := h.loadNodeContext(r.Context(), op.NodeID)
+		if loadErr == nil {
+			verifyCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			probe, vErr := h.tryVerifyLivePostActivationEvidence(verifyCtx, node, op, planPtr, report)
+			cancel()
+			if vErr == nil {
+				if err := h.finalizeMaintenanceOperation(r.Context(), op, report, &probe); err != nil {
+					ServerError(w, err)
+					return
+				}
+				OK(w, map[string]any{
+					"accepted":     true,
+					"verified":     true,
+					"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+					"status":       string(zeroadapter.MaintenanceStatusSucceeded),
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusAccepted, "executor receipt recorded; awaiting fresh post-activation control-link health verification", map[string]any{
+			"accepted":     true,
+			"verified":     false,
+			"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+			"status":       "awaiting_verification",
+		})
+		return
+	}
+
 	OK(w, map[string]any{
 		"accepted":     true,
+		"verified":     false,
 		"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
-		"status":       string(report.Status),
+		"status":       "awaiting_verification",
 	})
-}
-
-func (h *handlers) applyMaintenanceReportToState(ctx context.Context, op model.NodeOperation, report nodeMaintenanceReport, finalizeTerminal bool) error {
-	now := report.ReportedAt
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	// Already finalized -> idempotent no-op.
-	if op.Status != "running" {
-		return nil
-	}
-
-	switch report.Status {
-	case zeroadapter.MaintenanceStatusAccepted:
-		return h.updateMaintenancePhase(ctx, op.ID, op.NodeID, "maintenance_accepted")
-	case zeroadapter.MaintenanceStatusRunning:
-		return h.updateMaintenancePhase(ctx, op.ID, op.NodeID, "maintenance_running")
-	}
-
-	// For non-install operations managed by an active worker goroutine, only
-	// advance phase unless caller explicitly requests terminal finalization
-	// (e.g., bootstrap install or periodic recovery after ZBoard restart).
-	if !finalizeTerminal {
-		if report.Status == zeroadapter.MaintenanceStatusSucceeded {
-			return h.updateMaintenancePhase(ctx, op.ID, op.NodeID, "verifying")
-		}
-		return nil
-	}
-
-	return h.finalizeMaintenanceOperation(ctx, op, report)
 }
 
 func (h *handlers) updateMaintenancePhase(ctx context.Context, opID, nodeID uint, phase string) error {
 	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.NodeOperation{}).Where("id = ? AND status = ?", opID, "running").Update("phase", phase).Error; err != nil {
+		if err := tx.Model(&model.NodeOperation{}).Where("id = ? AND status IN ?", opID, []string{"running", "unknown"}).Update("phase", phase).Error; err != nil {
 			return err
 		}
 		return tx.Model(&model.NodeKernelState{}).Where("node_id = ? AND active_operation_id = ?", nodeID, opID).Update("phase", phase).Error
 	})
 }
 
-func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.NodeOperation, report nodeMaintenanceReport) error {
+// markMaintenanceUnknown records an uncertain outcome (`unknown`) without
+// deleting the maintenance plan or falsely marking the operation succeeded or
+// failed. Recovery continues reconciling the exact same operation_id.
+func (h *handlers) markMaintenanceUnknown(ctx context.Context, op model.NodeOperation, reason string) error {
+	reason = truncateKernelError(strings.TrimSpace(reason))
+	if reason == "" {
+		reason = "维护结果待核对（ACK 丢失、连接中断或验收未完成），将沿用原操作号持续核对"
+	}
+	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.NodeOperation
+		if err := tx.First(&row, op.ID).Error; err != nil {
+			return err
+		}
+		if _, terminal := committedOperationStatus(row); terminal {
+			return nil
+		}
+		if err := tx.Model(&row).Updates(map[string]any{
+			"status": "unknown",
+			"phase":  "outcome_unknown",
+			"error":  reason,
+		}).Error; err != nil {
+			return err
+		}
+		var state model.NodeKernelState
+		if tx.Where("node_id = ?", row.NodeID).First(&state).Error == nil {
+			return tx.Model(&state).Updates(map[string]any{
+				"status":              "unknown",
+				"phase":               "outcome_unknown",
+				"recommended_action":  "reconcile",
+				"last_error":          reason,
+				"active_operation_id": row.ID,
+			}).Error
+		}
+		return nil
+	})
+}
+
+// checkNodeMaintenanceBlocked enforces the frozen state machine rule that no
+// newer operation_id may be initiated while a prior operation is in-flight,
+// uncertain (`unknown`), or in `rollback_failed` (which requires explicit
+// operator repair & acknowledgment).
+func (h *handlers) checkNodeMaintenanceBlocked(ctx context.Context, nodeID uint) error {
+	var state model.NodeKernelState
+	if err := h.db.WithContext(ctx).Where("node_id = ?", nodeID).First(&state).Error; err == nil {
+		if state.Status == "rollback_failed" {
+			return errors.New("节点上次维护处于 rollback_failed 状态，必须先通过人工检查/SSH 修复并显式确认恢复后，才允许发起新操作")
+		}
+		if state.Status == "unknown" {
+			return errors.New("节点存在结果待核对（unknown）的维护任务，请先核对原操作号结果，禁止自动换号重试")
+		}
+	}
+	var blocking model.NodeOperation
+	err := h.db.WithContext(ctx).
+		Where("node_id = ? AND (status IN ? OR (status = ? AND phase = ?))",
+			nodeID,
+			[]string{"running", "unknown"},
+			"failed", "rollback_failed",
+		).
+		Order("id DESC").First(&blocking).Error
+	if err == nil {
+		if blocking.Status == "failed" && blocking.Phase == "rollback_failed" {
+			// Check if a newer succeeded operation already cleared it.
+			var newer model.NodeOperation
+			if h.db.WithContext(ctx).Where("node_id = ? AND id > ? AND status = ?", nodeID, blocking.ID, "succeeded").First(&newer).Error != nil {
+				return fmt.Errorf("操作 #%d 处于 rollback_failed 状态，需人工修复并确认后才可发起新维护任务", blocking.ID)
+			}
+		} else {
+			return fmt.Errorf("操作 #%d 仍处于 %s 状态，请先核对原操作号，禁止并发或换号重试", blocking.ID, blocking.Status)
+		}
+	}
+	return nil
+}
+
+// finalizeMaintenanceOperation commits a terminal maintenance state to DB.
+// For `succeeded`, `verifiedProbe` MUST be non-nil (proving live post-activation
+// control-link health or verified SSH probe) and actual evidence MUST be present.
+func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.NodeOperation, report nodeMaintenanceReport, verifiedProbe *kernelProbe) error {
 	now := report.ReportedAt
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	if report.Status == zeroadapter.MaintenanceStatusSucceeded {
+		if verifiedProbe == nil || !verifiedProbe.Installed || strings.TrimSpace(verifiedProbe.Version) == "" {
+			return h.markMaintenanceUnknown(ctx, op, "缺少激活后新连接或实时健康验收证据，拒绝直接判定成功")
+		}
+	}
+
 	err := h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row model.NodeOperation
 		if err := tx.First(&row, op.ID).Error; err != nil {
 			return err
 		}
-		if row.Status != "running" {
+		if _, terminal := committedOperationStatus(row); terminal {
 			return nil
 		}
 		var state model.NodeKernelState
@@ -370,9 +594,15 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 
 		switch report.Status {
 		case zeroadapter.MaintenanceStatusSucceeded:
+			actualVersion := strings.TrimPrefix(strings.TrimSpace(verifiedProbe.Version), "v")
+			actualBinarySHA := strings.ToLower(strings.TrimSpace(firstNonEmpty(report.InstalledSHA256, verifiedProbe.BinarySHA256)))
+			actualConfigSHA := strings.ToLower(strings.TrimSpace(firstNonEmpty(report.AppliedConfigSHA256, verifiedProbe.ConfigSHA256)))
+			if actualVersion == "" {
+				return errors.New("cannot finalize succeeded without actual installed version")
+			}
 			summary := report.Message
 			if summary == "" {
-				summary = fmt.Sprintf("Zero %s %s completed via node maintenance", report.InstalledVersion, row.OperationType)
+				summary = fmt.Sprintf("Zero %s %s verified healthy", actualVersion, row.OperationType)
 			}
 			if err := tx.Model(&row).Updates(map[string]any{
 				"status": "succeeded", "phase": "completed", "result_summary": summary, "error": "", "finished_at": now,
@@ -385,48 +615,43 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 				"recommended_action":  "none",
 				"service_status":      "active",
 				"control_status":      "healthy",
+				"installed_version":   actualVersion,
 				"last_detected_at":    now,
 				"last_healthy_at":     now,
 				"last_error":          "",
 				"active_operation_id": nil,
 			}
-			if report.PlatformOS != "" {
-				stateUpdates["platform_os"] = report.PlatformOS
+			if osVal := firstNonEmpty(report.PlatformOS, verifiedProbe.OperatingSystem); osVal != "" {
+				stateUpdates["platform_os"] = osVal
 			}
-			if report.Architecture != "" {
-				stateUpdates["architecture"] = report.Architecture
+			if archVal := firstNonEmpty(report.Architecture, verifiedProbe.Architecture); archVal != "" {
+				stateUpdates["architecture"] = archVal
 			}
-			if report.Libc != "" {
-				stateUpdates["libc"] = report.Libc
+			if libcVal := firstNonEmpty(report.Libc, verifiedProbe.Libc); libcVal != "" {
+				stateUpdates["libc"] = libcVal
 			}
-			if report.InstalledVersion != "" {
-				stateUpdates["installed_version"] = report.InstalledVersion
+			if actualBinarySHA != "" {
+				stateUpdates["installed_sha256"] = actualBinarySHA
 			}
-			if report.InstalledSHA256 != "" {
-				stateUpdates["installed_sha256"] = report.InstalledSHA256
-			}
-			if report.AppliedConfigSHA256 != "" {
-				stateUpdates["applied_config_sha256"] = report.AppliedConfigSHA256
+			if actualConfigSHA != "" {
+				stateUpdates["applied_config_sha256"] = actualConfigSHA
 			}
 			if hasState {
 				if err := tx.Model(&state).Updates(stateUpdates).Error; err != nil {
 					return err
 				}
 			}
-			if report.InstalledVersion != "" {
-				if err := tx.Model(&model.Node{}).Where("id = ?", row.NodeID).Updates(map[string]any{
-					"version": report.InstalledVersion,
-				}).Error; err != nil {
-					return err
-				}
+			nodeUpdates := map[string]any{"version": actualVersion}
+			if verifiedProbe.SSHVerified {
+				nodeUpdates["ssh_verified_at"] = now
+			}
+			if err := tx.Model(&model.Node{}).Where("id = ?", row.NodeID).Updates(nodeUpdates).Error; err != nil {
+				return err
 			}
 			return nil
 
 		case zeroadapter.MaintenanceStatusRolledBack:
-			msg := report.Error
-			if msg == "" {
-				msg = report.Message
-			}
+			msg := firstNonEmpty(report.Error, report.Message)
 			if msg == "" {
 				msg = "新版本健康检查未通过，节点已自动回滚至原版本并恢复运行"
 			} else {
@@ -453,6 +678,9 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 				if report.InstalledSHA256 != "" {
 					stateUpdates["installed_sha256"] = report.InstalledSHA256
 				}
+				if report.AppliedConfigSHA256 != "" {
+					stateUpdates["applied_config_sha256"] = report.AppliedConfigSHA256
+				}
 				if err := tx.Model(&state).Updates(stateUpdates).Error; err != nil {
 					return err
 				}
@@ -460,9 +688,9 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 			return nil
 
 		case zeroadapter.MaintenanceStatusRollbackFailed:
-			msg := report.Error
+			msg := firstNonEmpty(report.Error, report.Message)
 			if msg == "" {
-				msg = "升级失败且自动回滚未能恢复健康状态，请通过 SSH 或本地执行 zboard-zero-manage rollback 进行应急恢复"
+				msg = "升级失败且自动回滚未能恢复健康状态，请通过 SSH 或本机执行 zboard-zero-manage rollback 进行人工修复后确认解除锁定"
 			} else {
 				msg = "升级失败且自动回滚失败：" + msg
 			}
@@ -473,7 +701,11 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 			}
 			if hasState {
 				if err := tx.Model(&state).Updates(map[string]any{
-					"status": "degraded", "phase": "idle", "recommended_action": "repair", "last_error": truncateKernelError(msg), "active_operation_id": nil,
+					"status":              "rollback_failed",
+					"phase":               "rollback_failed",
+					"recommended_action":  "manual_review",
+					"last_error":          truncateKernelError(msg),
+					"active_operation_id": nil,
 				}).Error; err != nil {
 					return err
 				}
@@ -481,13 +713,7 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 			return nil
 
 		default: // MaintenanceStatusFailed
-			msg := report.Error
-			if msg == "" {
-				msg = report.Message
-			}
-			if msg == "" {
-				msg = "节点维护执行失败"
-			}
+			msg := firstNonEmpty(report.Error, report.Message, "节点维护执行失败（替换前中止，旧现场保持不变）")
 			if err := tx.Model(&row).Updates(map[string]any{
 				"status": "failed", "phase": "failed", "error": truncateKernelError(msg), "finished_at": now,
 			}).Error; err != nil {
@@ -513,21 +739,47 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 	return err
 }
 
+// isDefinitePreHandoffRejection reports whether a `maintenance.notify` error
+// came from an explicit structured Zero rejection before handoff could happen.
+// Transport drops, timeouts, and malformed ACKs return false -> `unknown`.
+func isDefinitePreHandoffRejection(err error) bool {
+	switch zeroadapter.MaintenanceErrorCode(err) {
+	case zeroadapter.MaintenanceErrInvalidArgument,
+		zeroadapter.MaintenanceErrPermissionDenied,
+		zeroadapter.MaintenanceErrFeatureDisabled,
+		zeroadapter.MaintenanceErrUnsupported,
+		zeroadapter.MaintenanceErrConflict:
+		return true
+	default:
+		return false
+	}
+}
+
 // reconcileNodeViaControlLink performs an SSH-free Zero kernel upgrade,
-// downgrade, or repair using the cross-repo `maintenance.notify.v1` contract.
+// downgrade, or repair using the frozen `maintenance.notify.v1` contract.
 func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.Node, session *zeroControlLinkSession, action network.BatchResourceAction) error {
+	if blockErr := h.checkNodeMaintenanceBlocked(ctx, node.ID); blockErr != nil {
+		return blockErr
+	}
 	state := h.services.KernelReconciliationState()
 	operation, err := state.Begin(ctx, network.KernelDetectionRequest{NodeID: node.ID, ActorID: action.ActorID})
 	if err != nil {
 		return err
 	}
 
-	failOp := func(cause error) error {
+	failPreHandoff := func(cause error) error {
 		h.deleteMaintenancePlan(operation.ID)
 		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
 		defer cancel()
 		_ = state.Fail(finalizeCtx, operation, cause)
 		return cause
+	}
+	markUnknown := func(cause error) error {
+		// NEVER delete the maintenance plan on uncertain outcomes!
+		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
+		defer cancel()
+		_ = h.markMaintenanceUnknown(markCtx, model.NodeOperation{ID: operation.ID, NodeID: node.ID}, cause.Error())
+		return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, cause)
 	}
 
 	setPhase := func(phase string) error {
@@ -539,11 +791,11 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	}
 
 	if err := setPhase("detecting"); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	probe, err := h.probeNodeKernelViaControlLink(ctx, node, session)
 	if err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	if probe.OperatingSystem == "" {
 		probe.OperatingSystem = "linux unknown"
@@ -552,16 +804,14 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		probe.Architecture = "x86_64"
 	}
 	if probe.Libc == "" {
-		// Default to musl when OS/libc was never probed via SSH; static musl
-		// binaries run across all Linux x86_64 distributions.
 		probe.Libc = "musl"
 	}
 	if err := state.RecordProbe(ctx, operation, kernelProbeCapability(probe)); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 
 	if err := setPhase("resolving_release"); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	var release zeroRelease
 	var binary []byte
@@ -569,7 +819,7 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	if action.KernelArtifactID != "" {
 		binary, err = h.offlineKernelStore().Load(ctx, action.KernelArtifactID)
 		if err != nil {
-			return failOp(fmt.Errorf("load offline kernel artifact: %w", err))
+			return failPreHandoff(fmt.Errorf("load offline kernel artifact: %w", err))
 		}
 		binarySHA = action.KernelArtifactID
 		release = zeroRelease{
@@ -583,47 +833,41 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	} else {
 		release, err = h.resolveZeroRelease(ctx, probe, action.KernelVersion)
 		if err != nil {
-			return failOp(fmt.Errorf("resolve Zero release: %w", err))
+			return failPreHandoff(fmt.Errorf("resolve Zero release: %w", err))
 		}
 	}
 	if next, err := state.RecordRelease(ctx, operation, kernelReleaseCapability(release)); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	} else {
 		operation = next
 	}
 
 	if err := setPhase("preparing_connector_credential"); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	trafficCred, err := h.prepareNodeTrafficReportCredential(ctx, node)
 	if err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	if trafficCred != nil {
 		if err := state.EnsureTrafficCredential(ctx, operation, *trafficCred); err != nil {
-			return failOp(err)
+			return failPreHandoff(err)
 		}
 	}
 	connectorCred, err := h.nodeConnectorCredential(node)
 	if err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	if err := h.services.NodeCredentialReconciliation(h.credentialCipher, true).ReconcileNode(ctx, node.ID); err != nil {
-		return failOp(fmt.Errorf("reconcile node subscription credentials: %w", err))
+		return failPreHandoff(fmt.Errorf("reconcile node subscription credentials: %w", err))
 	}
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressExtended := h.controlLinkForPublication(node, probe)
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, true,
+		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended,
 	)
 	if err != nil {
-		return failOp(err)
-	}
-	compatConfig, _, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, false,
-	)
-	if err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 
 	if network.CompareKernelVersions(probe.Version, release.Version) > 0 && !action.AllowDowngrade {
@@ -632,17 +876,17 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	}
 
 	if err := setPhase("downloading"); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	if len(binary) == 0 {
 		binary, binarySHA, err = downloadZeroBinary(ctx, release)
 		if err != nil {
-			return failOp(err)
+			return failPreHandoff(err)
 		}
 	}
 	cachedSHA, err := h.storeMaintenanceBlob(binary)
 	if err != nil {
-		return failOp(fmt.Errorf("cache maintenance binary: %w", err))
+		return failPreHandoff(fmt.Errorf("cache maintenance binary: %w", err))
 	}
 	binarySHA = cachedSHA
 
@@ -654,7 +898,7 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		opAction = "upgrade"
 	}
 	if next, err := state.RecordAction(ctx, operation, opAction); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	} else {
 		operation = next
 	}
@@ -668,7 +912,7 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	// Same-binary configuration-only change: apply directly over control link without restart!
 	if opAction == "configure" {
 		if _, _, err := h.publishNodeConfigWithOwnerLocked(ctx, node.ID, 0, action.ActorID, operation.ID, false, time.Now()); err != nil {
-			return failOp(err)
+			return failPreHandoff(err)
 		}
 		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
 		defer cancel()
@@ -676,75 +920,102 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		return err
 	}
 
-	// Persist durable maintenance plan before notifying Zero.
+	// Capture pre-activation session identity so post-activation verification
+	// proves a fresh Zero process actually replaced the old one.
+	prevCoreID := session.CoreInstanceID()
 	now := time.Now().UTC()
 	plan := nodeMaintenancePlan{
-		OperationID:         operation.ID,
-		NodeID:              node.ID,
-		Kind:                zeroadapter.MaintenanceKindKernelUpdate,
-		Action:              opAction,
-		DesiredVersion:      release.Version,
-		DesiredSHA256:       binarySHA,
-		ConfigSHA256:        configSHA,
-		RuntimeConfig:       runtimeConfig,
-		CompatRuntimeConfig: compatConfig,
-		CreatedAt:           now,
-		ExpiresAt:           now.Add(maintenancePlanDefaultTTL),
+		OperationID:            operation.ID,
+		NodeID:                 node.ID,
+		Kind:                   zeroadapter.MaintenanceKindKernelUpdate,
+		Action:                 opAction,
+		DesiredVersion:         release.Version,
+		DesiredSHA256:          binarySHA,
+		ConfigSHA256:           configSHA,
+		RuntimeConfig:          runtimeConfig,
+		PreviousCoreInstanceID: prevCoreID,
+		ActivationStartedAt:    now,
+		CreatedAt:              now,
+		ExpiresAt:              now.Add(maintenancePlanDefaultTTL),
 	}
 	if err := h.saveMaintenancePlan(plan); err != nil {
-		return failOp(fmt.Errorf("save maintenance plan: %w", err))
+		return failPreHandoff(fmt.Errorf("save maintenance plan: %w", err))
 	}
 
 	if err := setPhase("notifying_maintenance"); err != nil {
-		return failOp(err)
+		return failPreHandoff(err)
 	}
 	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(operation.ID)
-	notifyCtx, notifyCancel := context.WithTimeout(ctx, 15*time.Second)
-	ack, notifyErr := session.Client().MaintenanceNotifyContext(notifyCtx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
-	notifyCancel()
+	ack, notifyErr := session.Client().MaintenanceNotifyContext(ctx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
 	if notifyErr != nil {
-		return failOp(fmt.Errorf("dispatch maintenance.notify over reverse control link: %w", notifyErr))
+		if isDefinitePreHandoffRejection(notifyErr) {
+			return failPreHandoff(fmt.Errorf("Zero rejected maintenance.notify (%s): %w", zeroadapter.MaintenanceErrorCode(notifyErr), notifyErr))
+		}
+		// Transport drop, timeout, or malformed ACK: Zero MAY have persisted request.json!
+		// Record unknown and retain the durable plan for same-operation_id reconciliation.
+		return markUnknown(fmt.Errorf("maintenance.notify 结果不确定（ACK 丢失或连接中断）：%w", notifyErr))
 	}
 
 	// ACK only means handoff accepted — NEVER complete the operation here!
 	if err := setPhase("maintenance_accepted"); err != nil {
-		return failOp(err)
+		return markUnknown(err)
 	}
 	if ack.Status == zeroadapter.MaintenanceStatusRunning {
 		_ = setPhase("maintenance_running")
 	}
 
-	report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, operation.ID, release.Version, ack)
+	report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, operation.ID, ack)
 	if waitErr != nil {
-		return failOp(waitErr)
+		return markUnknown(waitErr)
+	}
+
+	opRow := model.NodeOperation{
+		ID:             operation.ID,
+		NodeID:         node.ID,
+		OperationType:  opAction,
+		Status:         "running",
+		DesiredVersion: release.Version,
+		DesiredSHA256:  binarySHA,
+		StartedAt:      &now,
 	}
 
 	if report.Status != zeroadapter.MaintenanceStatusSucceeded {
-		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), model.NodeOperation{ID: operation.ID, NodeID: node.ID, OperationType: opAction, Status: "running"}, report)
+		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), opRow, report, nil)
 		if report.Error != "" {
 			return errors.New(report.Error)
 		}
 		return fmt.Errorf("maintenance ended with status %s", report.Status)
 	}
 
-	// Acceptance verification: confirm the upgraded Zero node is healthy over
-	// its live reverse control link (or fresh connector telemetry).
-	_ = setPhase("verifying")
-	verifiedProbe, verifyErr := h.verifyReverseMaintenanceReconnect(ctx, node, report, release.Version, binarySHA, configSHA)
+	// If terminal status came only from `maintenance.status` polling without the
+	// HTTP callback's detailed SHA evidence yet, check durable receipt on disk.
+	if report.InstalledSHA256 == "" || report.AppliedConfigSHA256 == "" || report.InstalledVersion == "" {
+		if saved, ok := h.loadMaintenanceReceipt(operation.ID); ok && saved.Status == zeroadapter.MaintenanceStatusSucceeded {
+			report = saved
+		}
+	}
+	if evErr := validateMaintenanceSuccessEvidence(opRow, &plan, report); evErr != nil {
+		return markUnknown(fmt.Errorf("等待完整执行器回执证据：%w", evErr))
+	}
+
+	// Acceptance verification: confirm a fresh post-activation Zero reverse
+	// control link is healthy with matching actual version!
+	_ = setPhase("awaiting_verification")
+	verifiedProbe, verifyErr := h.verifyReverseMaintenanceReconnect(ctx, node, opRow, &plan, report)
 	if verifyErr != nil {
-		return failOp(verifyErr)
+		return markUnknown(verifyErr)
 	}
 
 	h.deleteMaintenancePlan(operation.ID)
 	h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
-	summary := fmt.Sprintf("Zero %s %s completed via reverse control link (maintenance.notify.v1)", release.Version, opAction)
+	summary := fmt.Sprintf("Zero %s %s completed and verified via reverse control link (maintenance.notify.v1)", verifiedProbe.Version, opAction)
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
 	defer cancel()
-	_, err = state.Complete(finalizeCtx, operation, kernelProbeCapability(verifiedProbe), kernelReleaseCapability(release), binarySHA, configSHA, summary, true, true, "")
+	_, err = state.Complete(finalizeCtx, operation, kernelProbeCapability(verifiedProbe), kernelReleaseCapability(release), report.InstalledSHA256, report.AppliedConfigSHA256, summary, true, true, "")
 	return err
 }
 
-func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID uint, targetVersion string, initialAck zeroadapter.MaintenanceStatusSnapshot) (nodeMaintenanceReport, error) {
+func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID uint, initialAck zeroadapter.MaintenanceStatusSnapshot) (nodeMaintenanceReport, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, zeroMaintenanceAwaitTimeout)
 	defer cancel()
 
@@ -753,13 +1024,17 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 	defer unsubscribe()
 
 	if initialAck.Status.IsTerminal() {
+		if saved, ok := h.loadMaintenanceReceipt(opID); ok && saved.Status == initialAck.Status {
+			return saved, nil
+		}
 		return nodeMaintenanceReport{
-			OperationID: opID,
-			NodeID:      nodeID,
-			Status:      initialAck.Status,
-			Message:     initialAck.Message,
-			Error:       initialAck.Error,
-			ReportedAt:  time.Now().UTC(),
+			OperationID:      opID,
+			NodeID:           nodeID,
+			Status:           initialAck.Status,
+			Message:          initialAck.Message,
+			Error:            initialAck.Error,
+			InstalledVersion: initialAck.CurrentVersion,
+			ReportedAt:       time.Now().UTC(),
 		}, nil
 	}
 
@@ -769,7 +1044,7 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 	for {
 		select {
 		case <-waitCtx.Done():
-			return nodeMaintenanceReport{}, fmt.Errorf("等待节点维护结果超时（operation_id=%s），后台恢复任务将继续追踪", opIDStr)
+			return nodeMaintenanceReport{}, fmt.Errorf("等待节点维护结果超时（operation_id=%s），已标记为 unknown 待核对", opIDStr)
 
 		case report := <-ch:
 			if report.Status == zeroadapter.MaintenanceStatusRunning {
@@ -780,29 +1055,40 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 			}
 
 		case <-ticker.C:
-			// Also poll `maintenance.status` over live reverse control link in case
-			// the node's HTTP callback was lost during a transient disconnect.
-			if session := h.controlLinkHub().Get(nodeID); session != nil {
-				pollCtx, pollCancel := context.WithTimeout(waitCtx, 5*time.Second)
+			if session := h.controlLinkHub().Get(nodeID); session != nil && session.SupportsMaintenanceNotify() {
+				pollCtx, pollCancel := context.WithTimeout(waitCtx, zeroadapter.MaintenanceRequestTimeout)
 				snap, err := session.Client().MaintenanceStatusContext(pollCtx, opIDStr)
 				pollCancel()
-				if err == nil && snap.Status.IsValid() {
-					if snap.OperationID == "" || snap.OperationID == opIDStr {
-						if snap.Status == zeroadapter.MaintenanceStatusRunning {
-							_ = h.updateMaintenancePhase(ctx, opID, nodeID, "maintenance_running")
+				if err == nil && snap.Status.IsValid() && snap.OperationID == opIDStr {
+					if snap.Status == zeroadapter.MaintenanceStatusRunning {
+						_ = h.updateMaintenancePhase(ctx, opID, nodeID, "maintenance_running")
+					}
+					if snap.Status.IsTerminal() {
+						// Prefer full persisted executor receipt if already delivered; NEVER fabricate target version!
+						if saved, ok := h.loadMaintenanceReceipt(opID); ok && saved.Status == snap.Status {
+							return saved, nil
 						}
-						if snap.Status.IsTerminal() {
-							installedVer := firstNonEmpty(snap.CurrentVersion, snap.TargetVersion, targetVersion)
-							return nodeMaintenanceReport{
-								OperationID:      opID,
-								NodeID:           nodeID,
-								Status:           snap.Status,
-								Message:          snap.Message,
-								Error:            snap.Error,
-								InstalledVersion: installedVer,
-								ReportedAt:       time.Now().UTC(),
-							}, nil
+						// If Zero already sees `succeeded` in receipt.json, give the executor's
+						// HTTPS callback a brief chance to land if it's still in flight.
+						if snap.Status == zeroadapter.MaintenanceStatusSucceeded {
+							select {
+							case cbReport := <-ch:
+								if cbReport.Status.IsTerminal() {
+									return cbReport, nil
+								}
+							case <-time.After(1500 * time.Millisecond):
+							case <-waitCtx.Done():
+							}
 						}
+						return nodeMaintenanceReport{
+							OperationID:      opID,
+							NodeID:           nodeID,
+							Status:           snap.Status,
+							Message:          snap.Message,
+							Error:            snap.Error,
+							InstalledVersion: snap.CurrentVersion,
+							ReportedAt:       time.Now().UTC(),
+						}, nil
 					}
 				}
 			}
@@ -810,85 +1096,131 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 	}
 }
 
-func (h *handlers) verifyReverseMaintenanceReconnect(ctx context.Context, node model.Node, report nodeMaintenanceReport, expectedVersion, expectedBinarySHA, expectedConfigSHA string) (kernelProbe, error) {
+// tryVerifyLivePostActivationEvidence performs a single live check that:
+//  1. A fresh post-activation reverse control link session is online for node.ID.
+//  2. Live HealthContext confirms healthy=true and a non-empty core_instance_id
+//     (and for updates to an existing node, either a new core_instance_id or a
+//     connection established strictly after activation began).
+//  3. Live actual version matches report.InstalledVersion (and op.DesiredVersion when locked).
+//
+// NEVER backfills missing version or digests from desired targets!
+func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node model.Node, op model.NodeOperation, plan *nodeMaintenancePlan, report nodeMaintenanceReport) (kernelProbe, error) {
+	if err := validateMaintenanceSuccessEvidence(op, plan, report); err != nil {
+		return kernelProbe{}, err
+	}
+	session := h.controlLinkHub().Get(node.ID)
+	if session == nil {
+		return kernelProbe{}, errors.New("新内核尚未建立反向控制连接")
+	}
+
+	activationAt := op.CreatedAt
+	if op.StartedAt != nil && !op.StartedAt.IsZero() {
+		activationAt = *op.StartedAt
+	}
+	prevCoreID := ""
+	if plan != nil {
+		if !plan.ActivationStartedAt.IsZero() {
+			activationAt = plan.ActivationStartedAt
+		}
+		prevCoreID = strings.TrimSpace(plan.PreviousCoreInstanceID)
+	}
+
+	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+	health, err := session.Client().HealthContext(probeCtx)
+	probeCancel()
+	if err != nil {
+		return kernelProbe{}, fmt.Errorf("实时健康探测失败：%w", err)
+	}
+	if !health.IsHealthy() || strings.TrimSpace(health.CoreInstanceID) == "" {
+		return kernelProbe{}, errors.New("节点控制连接返回非健康状态或缺少 core_instance_id")
+	}
+	session.RecordHealth(health, false)
+
+	// Reject stale pre-activation sessions!
+	if prevCoreID != "" {
+		if health.CoreInstanceID == prevCoreID && !session.ConnectedAt().After(activationAt) {
+			return kernelProbe{}, errors.New("当前在线连接仍是激活前旧进程实例，等待新内核重连")
+		}
+	} else if !activationAt.IsZero() && session.ConnectedAt().Before(activationAt.Add(-1*time.Second)) {
+		return kernelProbe{}, errors.New("当前在线连接早于本次激活时间，等待新连接建立")
+	}
+
+	liveVer := strings.TrimPrefix(strings.TrimSpace(firstNonEmpty(health.EngineBuildID, health.Version)), "v")
+	if liveVer == "" {
+		return kernelProbe{}, errors.New("新内核健康响应缺少实际版本号")
+	}
+	if liveVer != report.InstalledVersion {
+		return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与执行器回执版本 %q 不一致", liveVer, report.InstalledVersion)
+	}
+	if op.OperationType != "rollback" && op.DesiredVersion != "" {
+		wantVer := strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v")
+		if liveVer != wantVer {
+			return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与目标版本 %q 不一致", liveVer, wantVer)
+		}
+	}
+
+	probe := kernelProbe{
+		OperatingSystem: report.PlatformOS,
+		Architecture:    report.Architecture,
+		Libc:            report.Libc,
+		Systemd:         true,
+		Installed:       true,
+		Version:         liveVer,
+		BinarySHA256:    report.InstalledSHA256,
+		ConfigSHA256:    report.AppliedConfigSHA256,
+		ServiceStatus:   "active",
+		ControlStatus:   "healthy",
+		ControlLink:     true,
+		SSHVerified:     false,
+	}
+	if node.KernelState != nil {
+		if probe.OperatingSystem == "" {
+			probe.OperatingSystem = node.KernelState.PlatformOS
+		}
+		if probe.Architecture == "" {
+			probe.Architecture = node.KernelState.Architecture
+		}
+		if probe.Libc == "" {
+			probe.Libc = node.KernelState.Libc
+		}
+	}
+	return probe, nil
+}
+
+func (h *handlers) verifyReverseMaintenanceReconnect(ctx context.Context, node model.Node, op model.NodeOperation, plan *nodeMaintenancePlan, report nodeMaintenanceReport) (kernelProbe, error) {
 	verifyCtx, cancel := context.WithTimeout(ctx, zeroMaintenanceReconnectTimeout)
 	defer cancel()
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	var lastErr error
 	for {
-		if session := h.controlLinkHub().Get(node.ID); session != nil {
-			probeCtx, probeCancel := context.WithTimeout(verifyCtx, 5*time.Second)
-			health, err := session.Client().HealthContext(probeCtx)
-			probeCancel()
-			if err == nil && health.IsHealthy() {
-				session.RecordHealth(health, false)
-				ver := strings.TrimPrefix(strings.TrimSpace(health.EngineBuildID), "v")
-				if ver == "" {
-					ver = strings.TrimPrefix(strings.TrimSpace(health.Version), "v")
-				}
-				if ver == "" {
-					ver = report.InstalledVersion
-				}
-				if ver == "" {
-					ver = expectedVersion
-				}
-				if expectedVersion != "" && ver != "" && ver != expectedVersion {
-					// Keep waiting briefly in case old session hasn't been replaced yet.
-				} else {
-					probe := kernelProbe{
-						OperatingSystem: report.PlatformOS,
-						Architecture:    report.Architecture,
-						Libc:            report.Libc,
-						Systemd:         true,
-						Installed:       true,
-						Version:         ver,
-						BinarySHA256:    firstNonEmpty(report.InstalledSHA256, expectedBinarySHA),
-						ConfigSHA256:    firstNonEmpty(report.AppliedConfigSHA256, expectedConfigSHA),
-						ServiceStatus:   "active",
-						ControlStatus:   "healthy",
-						ControlLink:     true,
-						SSHVerified:     false,
-					}
-					if node.KernelState != nil {
-						if probe.OperatingSystem == "" {
-							probe.OperatingSystem = node.KernelState.PlatformOS
-						}
-						if probe.Architecture == "" {
-							probe.Architecture = node.KernelState.Architecture
-						}
-						if probe.Libc == "" {
-							probe.Libc = node.KernelState.Libc
-						}
-					}
-					return probe, nil
-				}
-			}
+		probe, err := h.tryVerifyLivePostActivationEvidence(verifyCtx, node, op, plan, report)
+		if err == nil {
+			return probe, nil
 		}
+		lastErr = err
 		select {
 		case <-verifyCtx.Done():
-			// If the node already reported succeeded with matching SHA, trust the
-			// report if control link reconnect is delayed slightly, otherwise fail.
-			if report.Status == zeroadapter.MaintenanceStatusSucceeded && report.InstalledSHA256 != "" && (expectedBinarySHA == "" || report.InstalledSHA256 == expectedBinarySHA) {
-				return kernelProbe{
-					OperatingSystem: firstNonEmpty(report.PlatformOS, "linux unknown"),
-					Architecture:    firstNonEmpty(report.Architecture, "x86_64"),
-					Libc:            report.Libc,
-					Systemd:         true,
-					Installed:       true,
-					Version:         firstNonEmpty(report.InstalledVersion, expectedVersion),
-					BinarySHA256:    report.InstalledSHA256,
-					ConfigSHA256:    firstNonEmpty(report.AppliedConfigSHA256, expectedConfigSHA),
-					ServiceStatus:   "active",
-					ControlStatus:   "healthy",
-					SSHVerified:     false,
-				}, nil
-			}
-			return kernelProbe{}, fmt.Errorf("节点维护报告成功，但 %s 内未在反向控制通道确认新版本健康上线", zeroMaintenanceReconnectTimeout)
+			return kernelProbe{}, fmt.Errorf("已收到执行器成功回执，但 %s 内未通过新反向控制连接健康验收（%v），已标记为 unknown 待核对", zeroMaintenanceReconnectTimeout, lastErr)
 		case <-ticker.C:
 		}
 	}
+}
+
+func (h *handlers) recordMaintenanceAudit(ctx context.Context, userID uint, action string, nodeID uint, details map[string]any) {
+	if h == nil || h.services == nil {
+		return
+	}
+	encoded, _ := json.Marshal(details)
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = h.services.Audit.RecordAdmin(auditCtx, userID, observability.AuditEvent{
+		Action: action,
+		Target: fmt.Sprintf("node:%d", nodeID),
+		Detail: string(encoded),
+	})
 }
 
 func firstNonEmpty(values ...string) string {
@@ -920,6 +1252,10 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 			return
 		}
 		ServerError(w, err)
+		return
+	}
+	if blockErr := h.checkNodeMaintenanceBlocked(r.Context(), node.ID); blockErr != nil {
+		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
 		return
 	}
 	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
@@ -983,8 +1319,14 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 		writeOperationTaskError(w, err)
 		return
 	}
+	task := taskFromBatchReceipt(receipt.BatchReceipt)
+	h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.kernel_rollback", node.ID, map[string]any{
+		"target_operation_id": targetOpID,
+		"task_id":             task.ID,
+		"via_control_link":    h.controlLinkHub().SupportsMaintenanceNotify(node.ID),
+	})
 	h.StartAdminTaskWorker()
-	writeJSON(w, http.StatusAccepted, "kernel rollback task accepted", taskFromBatchReceipt(receipt.BatchReceipt))
+	writeJSON(w, http.StatusAccepted, "kernel rollback task accepted", task)
 }
 
 func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task, item model.TaskItem) error {
@@ -1006,6 +1348,9 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 	if err != nil {
 		return err
 	}
+	if blockErr := h.checkNodeMaintenanceBlocked(ctx, node.ID); blockErr != nil {
+		return blockErr
+	}
 	now := time.Now().UTC()
 	op := model.NodeOperation{
 		NodeID:        node.ID,
@@ -1024,67 +1369,82 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 
 	if session := h.controlLinkHub().Get(node.ID); session != nil && session.SupportsMaintenanceNotify() {
 		plan := nodeMaintenancePlan{
-			OperationID:        op.ID,
-			NodeID:             node.ID,
-			Kind:               zeroadapter.MaintenanceKindKernelUpdate,
-			Action:             "rollback",
-			RollbackTargetOpID: content.TargetOperationID,
-			CreatedAt:          now,
-			ExpiresAt:          now.Add(maintenancePlanDefaultTTL),
+			OperationID:            op.ID,
+			NodeID:                 node.ID,
+			Kind:                   zeroadapter.MaintenanceKindKernelUpdate,
+			Action:                 "rollback",
+			RollbackTargetOpID:     content.TargetOperationID,
+			PreviousCoreInstanceID: session.CoreInstanceID(),
+			ActivationStartedAt:    now,
+			CreatedAt:              now,
+			ExpiresAt:              now.Add(maintenancePlanDefaultTTL),
 		}
 		if err := h.saveMaintenancePlan(plan); err != nil {
 			_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
 				OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusFailed, Error: err.Error(), ReportedAt: time.Now().UTC(),
-			})
+			}, nil)
 			return err
 		}
 		opIDStr := zeroadapter.CanonicalMaintenanceOperationID(op.ID)
-		notifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		ack, notifyErr := session.Client().MaintenanceNotifyContext(notifyCtx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
-		cancel()
+		ack, notifyErr := session.Client().MaintenanceNotifyContext(ctx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
 		if notifyErr != nil {
-			h.deleteMaintenancePlan(op.ID)
-			_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
-				OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusFailed, Error: notifyErr.Error(), ReportedAt: time.Now().UTC(),
-			})
-			return notifyErr
+			if isDefinitePreHandoffRejection(notifyErr) {
+				_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
+					OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusFailed, Error: notifyErr.Error(), ReportedAt: time.Now().UTC(),
+				}, nil)
+				return notifyErr
+			}
+			_ = h.markMaintenanceUnknown(context.WithoutCancel(ctx), op, fmt.Sprintf("回滚通知结果不确定：%v", notifyErr))
+			return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, notifyErr)
 		}
 		_ = h.updateMaintenancePhase(ctx, op.ID, node.ID, "maintenance_accepted")
-		report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, op.ID, "", ack)
+		report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, op.ID, ack)
 		if waitErr != nil {
-			_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
-				OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusFailed, Error: waitErr.Error(), ReportedAt: time.Now().UTC(),
-			})
-			return waitErr
+			_ = h.markMaintenanceUnknown(context.WithoutCancel(ctx), op, waitErr.Error())
+			return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, waitErr)
 		}
-		if report.Status == zeroadapter.MaintenanceStatusSucceeded {
-			if verified, vErr := h.verifyReverseMaintenanceReconnect(ctx, node, report, "", "", ""); vErr == nil {
-				report.InstalledVersion = firstNonEmpty(report.InstalledVersion, verified.Version)
-				report.InstalledSHA256 = firstNonEmpty(report.InstalledSHA256, verified.BinarySHA256)
-			}
-			h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
-		}
-		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, report)
 		if report.Status != zeroadapter.MaintenanceStatusSucceeded {
+			_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, report, nil)
 			return errors.New(firstNonEmpty(report.Error, "kernel rollback failed"))
 		}
-		return nil
+		if report.InstalledSHA256 == "" || report.AppliedConfigSHA256 == "" || report.InstalledVersion == "" {
+			if saved, ok := h.loadMaintenanceReceipt(op.ID); ok && saved.Status == zeroadapter.MaintenanceStatusSucceeded {
+				report = saved
+			}
+		}
+		verified, vErr := h.verifyReverseMaintenanceReconnect(ctx, node, op, &plan, report)
+		if vErr != nil {
+			_ = h.markMaintenanceUnknown(context.WithoutCancel(ctx), op, vErr.Error())
+			return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, vErr)
+		}
+		h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
+		return h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, report, &verified)
 	}
 
-	// SSH fallback rollback
+	// Explicit SSH fallback rollback (only when maintenance.notify.v1 was NOT used).
 	if err := h.rollbackNodeKernel(ctx, node, content.TargetOperationID); err != nil {
 		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
 			OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusRollbackFailed, Error: err.Error(), ReportedAt: time.Now().UTC(),
-		})
+		}, nil)
 		return err
 	}
-	probe, _ := h.probeNodeKernelContext(ctx, node)
+	probe, probeErr := h.probeNodeKernelContext(ctx, node)
+	if probeErr != nil || !probe.Installed || probe.Version == "" || probe.ServiceStatus != "active" || probe.ControlStatus != "healthy" {
+		reason := "SSH 回滚执行后未能确认 Zero 处于健康运行状态"
+		if probeErr != nil {
+			reason = fmt.Sprintf("%s：%v", reason, probeErr)
+		}
+		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
+			OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusRollbackFailed, Error: reason, ReportedAt: time.Now().UTC(),
+		}, nil)
+		return errors.New(reason)
+	}
 	h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
-	_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
+	return h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
 		OperationID:         op.ID,
 		NodeID:              node.ID,
 		Status:              zeroadapter.MaintenanceStatusSucceeded,
-		Message:             fmt.Sprintf("已通过 SSH 回滚至操作 #%d 之前的内核版本", content.TargetOperationID),
+		Message:             fmt.Sprintf("已通过 SSH 回滚至操作 #%d 之前的内核版本并验证健康", content.TargetOperationID),
 		PlatformOS:          probe.OperatingSystem,
 		Architecture:        probe.Architecture,
 		Libc:                probe.Libc,
@@ -1092,13 +1452,163 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 		InstalledSHA256:     probe.BinarySHA256,
 		AppliedConfigSHA256: probe.ConfigSHA256,
 		ReportedAt:          time.Now().UTC(),
+	}, &probe)
+}
+
+// NodeMaintenanceReconcileHandler allows an administrator to explicitly
+// reconcile a `running` or `unknown` maintenance operation using the SAME
+// operation_id (optionally re-notifying with the exact same operation_id ONLY
+// when Zero explicitly reports `not_found`).
+// POST /api/v1/nodes/:id/kernel/maintenance/reconcile
+func (h *handlers) NodeMaintenanceReconcileHandler(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	nodeID, err := parsePathID(r.URL.Path, "/api/v1/nodes/")
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	var req nodeMaintenanceReconcileRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeBody(r, &req); err != nil {
+			BadRequest(w, err.Error())
+			return
+		}
+	}
+	var op model.NodeOperation
+	if err := h.db.WithContext(r.Context()).
+		Where("node_id = ? AND status IN ?", nodeID, []string{"running", "unknown"}).
+		Order("id DESC").First(&op).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			OK(w, map[string]any{"reconciled": false, "message": "当前节点没有进行中或待核对的维护操作"})
+			return
+		}
+		ServerError(w, err)
+		return
+	}
+
+	outcome, rErr := h.reconcileSingleMaintenanceOperation(r.Context(), op, req.Renotify)
+	if rErr != nil {
+		ServerError(w, rErr)
+		return
+	}
+	h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.maintenance_reconcile", nodeID, map[string]any{
+		"operation_id": op.ID,
+		"renotify":     req.Renotify,
+		"outcome":      outcome,
 	})
-	return nil
+	OK(w, map[string]any{
+		"operation_id": op.ID,
+		"outcome":      outcome,
+	})
+}
+
+// NodeMaintenanceAcknowledgeRepairHandler explicitly clears a `rollback_failed`
+// manual-review lock ONLY after verifying that the node is currently healthy
+// (via live control link health or verified SSH probe).
+// POST /api/v1/nodes/:id/kernel/maintenance/acknowledge-repair
+func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter, r *http.Request) {
+	claims, err := h.requireAdmin(w, r)
+	if err != nil {
+		return
+	}
+	nodeID, err := parsePathID(r.URL.Path, "/api/v1/nodes/")
+	if err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
+	node, err := h.loadNodeContext(r.Context(), nodeID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			NotFound(w)
+			return
+		}
+		ServerError(w, err)
+		return
+	}
+
+	var probe kernelProbe
+	if session := h.controlLinkHub().Get(node.ID); session != nil {
+		p, pErr := h.probeNodeKernelViaControlLink(r.Context(), node, session)
+		if pErr == nil && p.Installed && p.ControlStatus == "healthy" && p.Version != "" {
+			probe = p
+		}
+	}
+	if !probe.Installed {
+		if sshErr := h.validateNodeSSH(node); sshErr == nil {
+			p, pErr := h.probeNodeKernelContext(r.Context(), node)
+			if pErr == nil && p.Installed && p.ServiceStatus == "active" && p.ControlStatus == "healthy" && p.Version != "" {
+				probe = p
+			}
+		}
+	}
+	if !probe.Installed || probe.Version == "" {
+		BadRequest(w, "未能通过实时反向控制连接或 SSH 验证 Zero 已恢复健康运行，无法解除 rollback_failed 锁定")
+		return
+	}
+
+	now := time.Now().UTC()
+	err = h.db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		op := model.NodeOperation{
+			NodeID:         node.ID,
+			OperationType:  "repair",
+			Status:         "succeeded",
+			Phase:          "completed",
+			RequestedBy:    claims.UserID,
+			DesiredVersion: probe.Version,
+			ResultSummary:  fmt.Sprintf("人工修复后已确认 Zero %s 恢复健康并解除 rollback_failed 锁定", probe.Version),
+			StartedAt:      &now,
+			FinishedAt:     &now,
+		}
+		if err := tx.Create(&op).Error; err != nil {
+			return err
+		}
+		updates := map[string]any{
+			"status":              "healthy",
+			"phase":               "idle",
+			"recommended_action":  "none",
+			"installed_version":   probe.Version,
+			"service_status":      "active",
+			"control_status":      "healthy",
+			"last_detected_at":    now,
+			"last_healthy_at":     now,
+			"last_error":          "",
+			"active_operation_id": nil,
+		}
+		if probe.BinarySHA256 != "" {
+			updates["installed_sha256"] = probe.BinarySHA256
+		}
+		if probe.ConfigSHA256 != "" {
+			updates["applied_config_sha256"] = probe.ConfigSHA256
+		}
+		if err := tx.Model(&model.NodeKernelState{}).Where("node_id = ?", node.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+		nodeUpdates := map[string]any{"version": probe.Version}
+		if probe.SSHVerified {
+			nodeUpdates["ssh_verified_at"] = now
+		}
+		return tx.Model(&model.Node{}).Where("id = ?", node.ID).Updates(nodeUpdates).Error
+	})
+	if err != nil {
+		ServerError(w, err)
+		return
+	}
+	h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.maintenance_acknowledge_repair", node.ID, map[string]any{
+		"verified_version": probe.Version,
+		"ssh_verified":     probe.SSHVerified,
+	})
+	OK(w, map[string]any{
+		"cleared":          true,
+		"verified_version": probe.Version,
+	})
 }
 
 // nodeMaintenanceJobs returns the periodic recovery job that reconciles
-// in-flight reverse-control-link maintenance operations after disconnects or
-// ZBoard process restarts.
+// in-flight and uncertain (`unknown`) maintenance operations after disconnects
+// or ZBoard process restarts.
 func (h *handlers) nodeMaintenanceJobs() []application.PeriodicJob {
 	return []application.PeriodicJob{
 		{
@@ -1113,6 +1623,22 @@ func (h *handlers) nodeMaintenanceJobs() []application.PeriodicJob {
 	}
 }
 
+func (h *handlers) reconcilePendingMaintenanceForNode(ctx context.Context, nodeID uint) error {
+	if h.db == nil || nodeID == 0 {
+		return nil
+	}
+	var ops []model.NodeOperation
+	if err := h.db.WithContext(ctx).
+		Where("node_id = ? AND status IN ?", nodeID, []string{"running", "unknown"}).
+		Order("id ASC").Limit(5).Find(&ops).Error; err != nil || len(ops) == 0 {
+		return err
+	}
+	for _, op := range ops {
+		_, _ = h.reconcileSingleMaintenanceOperation(ctx, op, false)
+	}
+	return nil
+}
+
 func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
 	if h.db == nil {
 		return nil
@@ -1120,10 +1646,11 @@ func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
 	now := time.Now().UTC()
 	var ops []model.NodeOperation
 	err := h.db.WithContext(ctx).
-		Where("status = ? AND phase IN ? AND updated_at < ?",
+		Where("(status = ? AND phase IN ? AND updated_at < ?) OR status = ?",
 			"running",
-			[]string{"notifying_maintenance", "maintenance_accepted", "maintenance_running", "staging", "verifying"},
-			now.Add(-20*time.Second),
+			[]string{"notifying_maintenance", "maintenance_accepted", "maintenance_running", "staging", "verifying", "awaiting_verification"},
+			now.Add(-15*time.Second),
+			"unknown",
 		).
 		Order("id ASC").Limit(20).Find(&ops).Error
 	if err != nil || len(ops) == 0 {
@@ -1133,46 +1660,113 @@ func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		opIDStr := zeroadapter.CanonicalMaintenanceOperationID(op.ID)
-		if session := h.controlLinkHub().Get(op.NodeID); session != nil && session.SupportsMaintenanceNotify() {
-			pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			snap, pollErr := session.Client().MaintenanceStatusContext(pollCtx, opIDStr)
-			cancel()
-			if pollErr == nil && snap.Status.IsTerminal() && (snap.OperationID == "" || snap.OperationID == opIDStr) {
-				healthCtx, hCancel := context.WithTimeout(ctx, 3*time.Second)
-				health, _ := session.Client().HealthContext(healthCtx)
-				hCancel()
-				ver := firstNonEmpty(
-					strings.TrimPrefix(strings.TrimSpace(health.EngineBuildID), "v"),
-					snap.CurrentVersion,
-					strings.TrimPrefix(strings.TrimSpace(session.KernelVersion()), "v"),
-				)
-				_ = h.finalizeMaintenanceOperation(ctx, op, nodeMaintenanceReport{
-					OperationID:      op.ID,
-					NodeID:           op.NodeID,
-					Status:           snap.Status,
-					Message:          snap.Message,
-					Error:            snap.Error,
-					InstalledVersion: ver,
-					ReportedAt:       now,
-				})
-				continue
+		_, _ = h.reconcileSingleMaintenanceOperation(ctx, op, false)
+	}
+	return nil
+}
+
+func (h *handlers) reconcileSingleMaintenanceOperation(ctx context.Context, op model.NodeOperation, allowRenotify bool) (string, error) {
+	now := time.Now().UTC()
+	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(op.ID)
+	var planPtr *nodeMaintenancePlan
+	if loaded, err := h.loadMaintenancePlan(op.ID); err == nil {
+		planPtr = &loaded
+	}
+	receipt, hasReceipt := h.loadMaintenanceReceipt(op.ID)
+
+	// 1. If we already have a durable terminal executor receipt on disk:
+	if hasReceipt && receipt.Status.IsTerminal() {
+		if receipt.Status != zeroadapter.MaintenanceStatusSucceeded {
+			if err := h.finalizeMaintenanceOperation(ctx, op, receipt, nil); err != nil {
+				return "", err
+			}
+			return string(receipt.Status), nil
+		}
+		node, err := h.loadNodeContext(ctx, op.NodeID)
+		if err == nil {
+			probe, vErr := h.tryVerifyLivePostActivationEvidence(ctx, node, op, planPtr, receipt)
+			if vErr == nil {
+				if err := h.finalizeMaintenanceOperation(ctx, op, receipt, &probe); err != nil {
+					return "", err
+				}
+				return string(zeroadapter.MaintenanceStatusSucceeded), nil
 			}
 		}
+	}
+
+	// 2. Poll live Zero `maintenance.status` over reverse control link for the exact same operation_id.
+	if session := h.controlLinkHub().Get(op.NodeID); session != nil && session.SupportsMaintenanceNotify() {
+		pollCtx, cancel := context.WithTimeout(ctx, zeroadapter.MaintenanceRequestTimeout)
+		snap, pollErr := session.Client().MaintenanceStatusContext(pollCtx, opIDStr)
+		cancel()
+		if pollErr == nil && snap.Status.IsValid() && snap.OperationID == opIDStr {
+			if snap.Status == zeroadapter.MaintenanceStatusRunning {
+				_ = h.updateMaintenancePhase(ctx, op.ID, op.NodeID, "maintenance_running")
+				return "running", nil
+			}
+			if snap.Status.IsTerminal() {
+				if snap.Status != zeroadapter.MaintenanceStatusSucceeded {
+					rep := nodeMaintenanceReport{
+						OperationID:      op.ID,
+						NodeID:           op.NodeID,
+						Status:           snap.Status,
+						Message:          snap.Message,
+						Error:            snap.Error,
+						InstalledVersion: snap.CurrentVersion,
+						ReportedAt:       now,
+					}
+					if err := h.finalizeMaintenanceOperation(ctx, op, rep, nil); err != nil {
+						return "", err
+					}
+					return string(snap.Status), nil
+				}
+				// Zero reports `succeeded` in receipt.json, but ZBoard STILL requires
+				// actual executor evidence (version, binary SHA, config SHA) + live
+				// post-activation control-link health before finalizing `succeeded`.
+				if hasReceipt && receipt.Status == zeroadapter.MaintenanceStatusSucceeded {
+					node, err := h.loadNodeContext(ctx, op.NodeID)
+					if err == nil {
+						if probe, vErr := h.tryVerifyLivePostActivationEvidence(ctx, node, op, planPtr, receipt); vErr == nil {
+							if err := h.finalizeMaintenanceOperation(ctx, op, receipt, &probe); err != nil {
+								return "", err
+							}
+							return string(zeroadapter.MaintenanceStatusSucceeded), nil
+						}
+					}
+				}
+				return "awaiting_verification", nil
+			}
+			return string(snap.Status), nil
+		}
+
+		// If Zero explicitly confirms `not_found`, the original notification never
+		// landed on disk. Only when operator explicitly requests `renotify` and the
+		// durable plan still exists may we re-send using the EXACT SAME operation_id.
+		if zeroadapter.MaintenanceErrorCode(pollErr) == zeroadapter.MaintenanceErrNotFound && allowRenotify && planPtr != nil {
+			ack, nErr := session.Client().MaintenanceNotifyContext(ctx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
+			if nErr == nil {
+				_ = h.db.WithContext(ctx).Model(&model.NodeOperation{}).Where("id = ?", op.ID).Updates(map[string]any{
+					"status": "running", "phase": "maintenance_accepted", "error": "",
+				}).Error
+				_ = h.db.WithContext(ctx).Model(&model.NodeKernelState{}).Where("node_id = ?", op.NodeID).Updates(map[string]any{
+					"status": "reconciling", "phase": "maintenance_accepted", "active_operation_id": op.ID, "last_error": "",
+				}).Error
+				return string(ack.Status), nil
+			}
+		}
+	}
+
+	// 3. Lease expiry: transition stalled `running` operations to `unknown` (NEVER `failed`!).
+	if op.Status == "running" {
 		startedAt := op.CreatedAt
 		if op.StartedAt != nil {
 			startedAt = *op.StartedAt
 		}
 		if now.Sub(startedAt) > zeroMaintenanceOrphanLeaseWindow {
-			log.Printf("expiring orphaned node maintenance operation %d for node %d", op.ID, op.NodeID)
-			_ = h.finalizeMaintenanceOperation(ctx, op, nodeMaintenanceReport{
-				OperationID: op.ID,
-				NodeID:      op.NodeID,
-				Status:      zeroadapter.MaintenanceStatusFailed,
-				Error:       "维护操作超过租约时间未收到节点终态回执，已自动结束锁定以便重试",
-				ReportedAt:  now,
-			})
+			log.Printf("marking stalled node maintenance operation %d for node %d as unknown pending reconciliation", op.ID, op.NodeID)
+			_ = h.markMaintenanceUnknown(ctx, op, "维护操作超过租约时间未完成验收，已转为 unknown 待核对（原计划与操作号已保留）")
+			return "unknown", nil
 		}
 	}
-	return nil
+	return op.Status, nil
 }

@@ -210,16 +210,12 @@ func (p preparedHandlerKernelRelease) PrepareActivation(ctx context.Context) (ne
 	if err := p.h.services.NodeCredentialReconciliation(p.h.credentialCipher, true).ReconcileNode(ctx, p.node.ID); err != nil {
 		return nil, fmt.Errorf("reconcile node subscription credentials: %w", err)
 	}
-	runtimeConfig, configSHA, _, err := p.h.compileNodeRuntimeConfigForCapabilities(ctx, p.node, credential.Raw, false, false, false, false, true)
-	if err != nil {
-		return nil, err
-	}
-	compatConfig, _, _, err := p.h.compileNodeRuntimeConfigForCapabilities(ctx, p.node, credential.Raw, false, false, false, false, false)
+	runtimeConfig, configSHA, err := p.h.compileNodeRuntimeConfigContext(ctx, p.node, credential.Raw, p.release.Version)
 	if err != nil {
 		return nil, err
 	}
 	return &preparedHandlerKernelActivation{
-		h: p.h, node: p.node, release: p.release, runtimeConfig: runtimeConfig, compatConfig: compatConfig,
+		h: p.h, node: p.node, release: p.release, runtimeConfig: runtimeConfig,
 		configSHA: configSHA, credential: credential,
 	}, nil
 }
@@ -229,7 +225,6 @@ type preparedHandlerKernelActivation struct {
 	node          model.Node
 	release       zeroRelease
 	runtimeConfig []byte
-	compatConfig  []byte
 	configSHA     string
 	credential    pendingNodeCredential
 }
@@ -262,7 +257,7 @@ func (p *preparedHandlerKernelActivation) Materialize(ctx context.Context) (netw
 	}
 	return &preparedHandlerKernelMaterialization{
 		h: p.h, node: p.node, binary: binary, binarySHA: binarySHA,
-		runtimeConfig: p.runtimeConfig, compatConfig: p.compatConfig, connectorKey: p.credential.Raw,
+		runtimeConfig: p.runtimeConfig, connectorKey: p.credential.Raw,
 		targetVersion: p.release.Version,
 		offlineVersion: func() string {
 			if p.release.OfflineID != "" {
@@ -295,7 +290,6 @@ type preparedHandlerKernelMaterialization struct {
 	binary            []byte
 	binarySHA         string
 	runtimeConfig     []byte
-	compatConfig      []byte
 	connectorKey      string
 	offlineVersion    string
 	targetVersion     string
@@ -327,9 +321,9 @@ func (p *preparedHandlerKernelMaterialization) Install(ctx context.Context, oper
 	}
 
 	if p.offlineVersion != "" {
-		return (zeroadapter.KernelInstaller{Dialer: zeroKernelRemoteDialer{h: p.h, node: p.node}}).Install(ctx, zeroadapter.KernelInstallRequest{OperationID: operationID, Binary: p.binary, BinarySHA256: p.binarySHA, RuntimeConfig: p.runtimeConfig, CompatRuntimeConfig: p.compatConfig, ConnectorKey: p.connectorKey, UseSCP: true, ExpectedVersion: p.offlineVersion, PreserveLegacyEventState: p.node.LastSeenAt != nil})
+		return (zeroadapter.KernelInstaller{Dialer: zeroKernelRemoteDialer{h: p.h, node: p.node}}).Install(ctx, zeroadapter.KernelInstallRequest{OperationID: operationID, Binary: p.binary, BinarySHA256: p.binarySHA, RuntimeConfig: p.runtimeConfig, ConnectorKey: p.connectorKey, UseSCP: true, ExpectedVersion: p.offlineVersion, PreserveLegacyEventState: p.node.LastSeenAt != nil})
 	}
-	return (zeroadapter.KernelInstaller{Dialer: zeroKernelRemoteDialer{h: p.h, node: p.node}}).Install(ctx, zeroadapter.KernelInstallRequest{OperationID: operationID, Binary: p.binary, BinarySHA256: p.binarySHA, RuntimeConfig: p.runtimeConfig, CompatRuntimeConfig: p.compatConfig, ConnectorKey: p.connectorKey, ExpectedVersion: p.targetVersion, PreserveLegacyEventState: p.node.LastSeenAt != nil})
+	return p.h.installNodeKernel(ctx, p.node, operationID, p.binary, p.binarySHA, p.runtimeConfig, p.connectorKey, p.targetVersion)
 }
 
 func (p *preparedHandlerKernelMaterialization) Rollback(ctx context.Context, operationID uint) error {
@@ -931,17 +925,10 @@ func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, 
 	}
 	enableControlLink := len(controlLink) > 0 && controlLink[0]
 	suppressExtended := len(controlLink) > 1 && controlLink[1]
-	enableMaintenance := len(controlLink) > 2 && controlLink[2]
-	var maintCfg *zeroadapter.MaintenanceAPIConfig
-	if enableMaintenance {
-		cfg := zeroadapter.DefaultMaintenanceAPIConfig()
-		maintCfg = &cfg
-	}
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
 		DeviceLoad: deviceLoad, ControlLink: enableControlLink, SuppressControlLinkExtended: suppressExtended,
-		Maintenance: maintCfg,
 	})
 }
 

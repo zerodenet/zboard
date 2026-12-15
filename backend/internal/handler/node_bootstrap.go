@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,7 +30,7 @@ const (
 	defaultBootstrapTokenTTLMinutes = 30
 	minBootstrapTokenTTLMinutes     = 5
 	maxBootstrapTokenTTLMinutes     = 24 * 60
-	maxBootstrapTokenUses           = 10
+	maxBootstrapTokenUses           = 1
 )
 
 type bootstrapTokenIssueRequest struct {
@@ -80,21 +81,53 @@ func hashBootstrapToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (h *handlers) resolvePanelPublicURL(r *http.Request) string {
-	if h.db != nil {
-		var installation model.Installation
-		if err := h.db.Select("site_url").First(&installation, 1).Error; err == nil {
-			if trimmed := strings.TrimRight(strings.TrimSpace(installation.SiteURL), "/"); trimmed != "" {
-				return trimmed
-			}
-		}
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
 	}
-	if r != nil && strings.TrimSpace(r.Host) != "" {
-		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-			scheme = "https"
-		}
-		return scheme + "://" + strings.TrimSpace(r.Host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// resolveTrustedPanelURL returns the explicitly configured panel SiteURL.
+// It NEVER falls back to untrusted HTTP Host headers and requires HTTPS for
+// all non-loopback hosts so bootstrap scripts and credentials are never sent
+// over unauthenticated plaintext HTTP or forged origins.
+func (h *handlers) resolveTrustedPanelURL() (string, error) {
+	if h == nil || h.db == nil {
+		return "", errors.New("站点地址（site_url）未配置")
+	}
+	var installation model.Installation
+	if err := h.db.Select("site_url").First(&installation, 1).Error; err != nil {
+		return "", errors.New("请先在系统设置中配置有效的 HTTPS 站点地址（site_url）")
+	}
+	raw := strings.TrimRight(strings.TrimSpace(installation.SiteURL), "/")
+	if raw == "" {
+		return "", errors.New("请先在系统设置中配置有效的 HTTPS 站点地址（site_url）")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return "", errors.New("系统设置中的站点地址（site_url）格式无效")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme == "https" {
+		return raw, nil
+	}
+	if scheme == "http" && isLoopbackHost(parsed.Hostname()) {
+		return raw, nil
+	}
+	return "", errors.New("一键安装与反向维护要求站点地址（site_url）使用受信任的 HTTPS 协议（仅本地回环地址允许 HTTP）")
+}
+
+func (h *handlers) resolvePanelPublicURL(r *http.Request) string {
+	if trusted, err := h.resolveTrustedPanelURL(); err == nil {
+		return trusted
 	}
 	return ""
 }
@@ -146,11 +179,12 @@ func buildBootstrapTokenView(nodeID uint, rec *zeroadapter.NodeBootstrapTokenRec
 	view.Active = !expired && !exhausted
 	if rawToken != "" && panelURL != "" {
 		view.Token = rawToken
-		scriptURL := fmt.Sprintf("%s/api/zero/bootstrap/script?node_id=%d&token=%s",
-			strings.TrimRight(panelURL, "/"), nodeID, url.QueryEscape(rawToken))
+		// Keep temporary bootstrap token OUT of URLs & access logs by passing it in Authorization header.
+		scriptURL := fmt.Sprintf("%s/api/zero/bootstrap/script?node_id=%d",
+			strings.TrimRight(panelURL, "/"), nodeID)
 		view.ScriptURL = scriptURL
-		view.InstallCommand = fmt.Sprintf("curl -fsSL %q | sudo sh", scriptURL)
-		view.DownloadCommand = fmt.Sprintf("curl -fsSL %q -o zero-install.sh && sudo sh zero-install.sh", scriptURL)
+		view.InstallCommand = fmt.Sprintf("curl -fsSL -H %s %q | sudo sh", shellQuote("Authorization: Bearer "+rawToken), scriptURL)
+		view.DownloadCommand = fmt.Sprintf("curl -fsSL -H %s %q -o zero-install.sh && chmod 0700 zero-install.sh && sudo sh ./zero-install.sh", shellQuote("Authorization: Bearer "+rawToken), scriptURL)
 	}
 	return view
 }
@@ -196,7 +230,7 @@ func (h *handlers) NodeBootstrapTokenHandler(w http.ResponseWriter, r *http.Requ
 		BadRequest(w, "节点已归档或正在删除，无法签发安装令牌。")
 		return
 	}
-	panelURL := h.resolvePanelPublicURL(r)
+	panelURL, panelURLErr := h.resolveTrustedPanelURL()
 	now := time.Now().UTC()
 
 	switch r.Method {
@@ -221,10 +255,15 @@ func (h *handlers) NodeBootstrapTokenHandler(w http.ResponseWriter, r *http.Requ
 			ServerError(w, err)
 			return
 		}
+		h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.bootstrap_token.revoke", node.ID, map[string]any{"revoked": true})
 		OK(w, buildBootstrapTokenView(node.ID, nil, "", panelURL, now))
 		return
 
 	case http.MethodPost:
+		if panelURLErr != nil {
+			BadRequest(w, panelURLErr.Error())
+			return
+		}
 		var req bootstrapTokenIssueRequest
 		if r.Body != nil && r.ContentLength != 0 {
 			if err := decodeBody(r, &req); err != nil {
@@ -244,8 +283,8 @@ func (h *handlers) NodeBootstrapTokenHandler(w http.ResponseWriter, r *http.Requ
 		if maxUses == 0 {
 			maxUses = 1
 		}
-		if maxUses < 1 || maxUses > maxBootstrapTokenUses {
-			BadRequest(w, fmt.Sprintf("最大使用次数需在 1 至 %d 之间。", maxBootstrapTokenUses))
+		if maxUses != 1 {
+			BadRequest(w, "临时引导令牌仅支持单次兑换（max_uses=1）；如需重新安装请重新签发令牌。")
 			return
 		}
 		version := strings.TrimPrefix(strings.TrimSpace(req.Version), "v")
@@ -317,6 +356,14 @@ func (h *handlers) NodeBootstrapTokenHandler(w http.ResponseWriter, r *http.Requ
 			ServerError(w, err)
 			return
 		}
+		h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.bootstrap_token.issue", node.ID, map[string]any{
+			"token_prefix": prefix,
+			"ttl_minutes":  ttl,
+			"max_uses":     maxUses,
+			"version":      version,
+			"enable_bbr":   req.EnableBBR,
+			"control_link": enableControlLink,
+		})
 		OK(w, buildBootstrapTokenView(node.ID, record, rawToken, panelURL, now))
 		return
 
@@ -351,13 +398,20 @@ func validateBootstrapTokenRecord(rec *zeroadapter.NodeBootstrapTokenRecord, raw
 // download and inspect the script before running `sudo sh`.
 func (h *handlers) ZeroBootstrapScriptHandler(w http.ResponseWriter, r *http.Request) {
 	rawNodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
-	rawToken := strings.TrimSpace(r.URL.Query().Get("token"))
-	if rawToken == "" {
-		rawToken = strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+	// Reject tokens in query strings to prevent accidental leakage into access logs/history.
+	if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
+		BadRequest(w, "bootstrap token must be sent in Authorization: Bearer header, not URL query parameters")
+		return
+	}
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	rawToken := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if rawToken == "" || rawToken == authHeader {
+		Unauthorized(w, "missing Authorization: Bearer bootstrap token")
+		return
 	}
 	nodeID64, err := strconv.ParseUint(rawNodeID, 10, 64)
-	if err != nil || nodeID64 == 0 || rawToken == "" {
-		Unauthorized(w, "missing or invalid node_id / bootstrap token")
+	if err != nil || nodeID64 == 0 {
+		Unauthorized(w, "missing or invalid node_id")
 		return
 	}
 	node, err := h.loadNodeContext(r.Context(), uint(nodeID64))
@@ -374,9 +428,9 @@ func (h *handlers) ZeroBootstrapScriptHandler(w http.ResponseWriter, r *http.Req
 		Unauthorized(w, err.Error())
 		return
 	}
-	panelURL := h.resolvePanelPublicURL(r)
-	if panelURL == "" {
-		BadRequest(w, "panel site_url is not configured")
+	panelURL, urlErr := h.resolveTrustedPanelURL()
+	if urlErr != nil {
+		BadRequest(w, urlErr.Error())
 		return
 	}
 
@@ -386,15 +440,19 @@ func (h *handlers) ZeroBootstrapScriptHandler(w http.ResponseWriter, r *http.Req
 	}
 	// Embed the full readable unified script so piping to `sudo sh` OR saving to
 	// a file and inspecting/editing works identically with zero second script hop.
+	// Pass ZBOARD_BOOTSTRAP_TOKEN via exported environment variable (not CLI arg)
+	// and protect temporary script with umask 077 / chmod 0700.
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
 	script.WriteString("# ZBoard Zero Node One-Line Installer\n")
 	script.WriteString(fmt.Sprintf("# Node: %s (ID=%d) | Panel: %s | Expires: %s\n", node.Name, node.ID, panelURL, cfg.BootstrapToken.ExpiresAt))
 	script.WriteString("# Safe to save, inspect, and customize before running with `sudo sh`.\n")
-	script.WriteString("set -eu\n\n")
+	script.WriteString("set -eu\n")
+	script.WriteString("umask 077\n\n")
 	script.WriteString(fmt.Sprintf("ZBOARD_PANEL_URL=${ZBOARD_PANEL_URL:-%s}\n", shellQuote(panelURL)))
 	script.WriteString(fmt.Sprintf("ZBOARD_NODE_ID=${ZBOARD_NODE_ID:-%s}\n", shellQuote(strconv.FormatUint(nodeID64, 10))))
 	script.WriteString(fmt.Sprintf("ZBOARD_BOOTSTRAP_TOKEN=${ZBOARD_BOOTSTRAP_TOKEN:-%s}\n", shellQuote(rawToken)))
+	script.WriteString("export ZBOARD_BOOTSTRAP_TOKEN\n")
 	script.WriteString("tmp_manage=$(mktemp \"${TMPDIR:-/tmp}/zboard-zero-manage.XXXXXX\")\n")
 	script.WriteString("trap 'rm -f \"$tmp_manage\"' EXIT\n")
 	script.WriteString("cat > \"$tmp_manage\" <<'__ZBOARD_ZERO_MANAGE_EOF__'\n")
@@ -403,8 +461,8 @@ func (h *handlers) ZeroBootstrapScriptHandler(w http.ResponseWriter, r *http.Req
 		script.WriteByte('\n')
 	}
 	script.WriteString("__ZBOARD_ZERO_MANAGE_EOF__\n")
-	script.WriteString("chmod 0755 \"$tmp_manage\"\n")
-	script.WriteString(fmt.Sprintf("sh \"$tmp_manage\" install --panel-url \"$ZBOARD_PANEL_URL\" --node-id \"$ZBOARD_NODE_ID\" --bootstrap-token \"$ZBOARD_BOOTSTRAP_TOKEN\" --self-script \"$tmp_manage\"%s \"$@\"\n", bbrFlag))
+	script.WriteString("chmod 0700 \"$tmp_manage\"\n")
+	script.WriteString(fmt.Sprintf("sh \"$tmp_manage\" install --panel-url \"$ZBOARD_PANEL_URL\" --node-id \"$ZBOARD_NODE_ID\" --self-script \"$tmp_manage\"%s \"$@\"\n", bbrFlag))
 
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -542,20 +600,14 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// 4. Compile runtime configuration with reverse control link & maintenance handoff enabled,
-	// plus a compatibility variant without api.maintenance for pre-maintenance.notify.v1 binaries.
+	// 4. Compile runtime configuration with reverse control link enabled.
+	// Per frozen maintenance.notify.v1 contract, maintenance authorization is
+	// passed via host CLI flag `--maintenance-dir`, never in runtime.json.
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false, true,
+		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false,
 	)
 	if err != nil {
 		ServerError(w, fmt.Errorf("compile bootstrap runtime config: %w", err))
-		return
-	}
-	compatConfig, _, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		r.Context(), node, connectorCred.Raw, false, true, tokenRecord.ControlLink, false, false,
-	)
-	if err != nil {
-		ServerError(w, fmt.Errorf("compile bootstrap compat runtime config: %w", err))
 		return
 	}
 
@@ -591,7 +643,7 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		DesiredSHA256:       binarySHA,
 		ConfigSHA256:        configSHA,
 		RuntimeConfig:       runtimeConfig,
-		CompatRuntimeConfig: compatConfig,
+		ActivationStartedAt: now,
 		EnableBBR:           tokenRecord.EnableBBR,
 		CreatedAt:           now,
 		ExpiresAt:           now.Add(maintenancePlanDefaultTTL),
@@ -601,7 +653,11 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	panelURL := strings.TrimRight(h.resolvePanelPublicURL(r), "/")
+	panelURL, urlErr := h.resolveTrustedPanelURL()
+	if urlErr != nil {
+		BadRequest(w, urlErr.Error())
+		return
+	}
 	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(operation.ID)
 	sourceID := fmt.Sprintf("node-%d", node.ID)
 	artifactURL := fmt.Sprintf("%s/api/zero/maintenance/operations/%s/artifact", panelURL, opIDStr)
@@ -622,7 +678,6 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 			{"CONNECTOR_KEY", connectorCred.Raw},
 			{"ENABLE_BBR", bbrVal},
 			{"RUNTIME_CONFIG_B64", base64.StdEncoding.EncodeToString(runtimeConfig)},
-			{"RUNTIME_CONFIG_COMPAT_B64", base64.StdEncoding.EncodeToString(compatConfig)},
 			{"CLEANUP_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodecleanup.Script)},
 			{"MANAGE_SCRIPT_B64", base64.StdEncoding.EncodeToString(nodeinstall.Script)},
 		})

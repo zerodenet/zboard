@@ -207,6 +207,8 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/detect", h.NodeKernelDetectHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/reconcile", h.NodeKernelReconcileAsyncHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/rollback", h.NodeKernelRollbackAsyncHandler),
+		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/maintenance/reconcile", h.NodeMaintenanceReconcileHandler),
+		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/maintenance/acknowledge-repair", h.NodeMaintenanceAcknowledgeRepairHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),
 		newRoute(http.MethodDelete, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),

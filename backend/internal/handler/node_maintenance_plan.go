@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maintenancePlanDefaultTTL = 30 * time.Minute
+	maintenancePlanDefaultTTL = 2 * time.Hour
 )
 
 // nodeMaintenancePlan holds the durable, server-authored execution plan for an
@@ -25,19 +25,20 @@ const (
 // Connector credentials are intentionally excluded (nodes already hold
 // ZERO_PANEL_API_KEY locally or receive it once during bootstrap redemption).
 type nodeMaintenancePlan struct {
-	OperationID        uint      `json:"operation_id"`
-	NodeID             uint      `json:"node_id"`
-	Kind               string    `json:"kind"`
-	Action             string    `json:"action"` // install | upgrade | downgrade | repair | rollback
-	DesiredVersion     string    `json:"desired_version,omitempty"`
-	DesiredSHA256      string    `json:"desired_sha256,omitempty"`
-	ConfigSHA256        string    `json:"config_sha256,omitempty"`
-	RuntimeConfig       []byte    `json:"runtime_config,omitempty"`
-	CompatRuntimeConfig []byte    `json:"compat_runtime_config,omitempty"`
-	RollbackTargetOpID  uint      `json:"rollback_target_operation_id,omitempty"`
-	EnableBBR          bool      `json:"enable_bbr,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	ExpiresAt          time.Time `json:"expires_at"`
+	OperationID            uint      `json:"operation_id"`
+	NodeID                 uint      `json:"node_id"`
+	Kind                   string    `json:"kind"`
+	Action                 string    `json:"action"` // install | upgrade | downgrade | repair | rollback
+	DesiredVersion         string    `json:"desired_version,omitempty"`
+	DesiredSHA256          string    `json:"desired_sha256,omitempty"`
+	ConfigSHA256           string    `json:"config_sha256,omitempty"`
+	RuntimeConfig          []byte    `json:"runtime_config,omitempty"`
+	RollbackTargetOpID     uint      `json:"rollback_target_operation_id,omitempty"`
+	PreviousCoreInstanceID string    `json:"previous_core_instance_id,omitempty"`
+	ActivationStartedAt    time.Time `json:"activation_started_at,omitempty"`
+	EnableBBR              bool      `json:"enable_bbr,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
+	ExpiresAt              time.Time `json:"expires_at"`
 }
 
 // nodeMaintenanceReport captures the latest node-reported status callback for
@@ -201,6 +202,68 @@ func (h *handlers) deleteMaintenancePlan(opID uint) {
 		return
 	}
 	_ = os.Remove(h.maintenancePlanPath(opID))
+	_ = os.Remove(h.maintenanceReceiptPath(opID))
+}
+
+func (h *handlers) maintenanceReceiptPath(opID uint) string {
+	return filepath.Join(h.maintenancePlanDir(), fmt.Sprintf("receipt-%d.json", opID))
+}
+
+func (h *handlers) saveMaintenanceReceipt(report nodeMaintenanceReport) error {
+	if report.OperationID == 0 {
+		return errors.New("invalid maintenance receipt operation id")
+	}
+	dir := h.maintenancePlanDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".receipt-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_ = os.Chmod(tmpName, 0o600)
+	if err := os.Rename(tmpName, h.maintenanceReceiptPath(report.OperationID)); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func (h *handlers) loadMaintenanceReceipt(opID uint) (nodeMaintenanceReport, bool) {
+	if opID == 0 {
+		return nodeMaintenanceReport{}, false
+	}
+	if mem, ok := h.maintenanceReports().Latest(opID); ok {
+		return mem, true
+	}
+	raw, err := os.ReadFile(h.maintenanceReceiptPath(opID))
+	if err != nil {
+		return nodeMaintenanceReport{}, false
+	}
+	var report nodeMaintenanceReport
+	if err := json.Unmarshal(raw, &report); err != nil || report.OperationID != opID {
+		return nodeMaintenanceReport{}, false
+	}
+	return report, true
 }
 
 // decodeKeyValueOrJSON reads either a JSON object or simple `key=value` lines

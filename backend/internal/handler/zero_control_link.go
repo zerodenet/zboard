@@ -256,6 +256,16 @@ func (s *zeroControlLinkSession) KernelVersion() string {
 	return s.kernelVersion
 }
 
+func (s *zeroControlLinkSession) ConnectedAt() time.Time {
+	return s.connectedAt
+}
+
+func (s *zeroControlLinkSession) CoreInstanceID() string {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.coreInstanceID
+}
+
 func (s *zeroControlLinkSession) RecordCapabilities(caps zeroadapter.ControlCapabilities) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
@@ -649,6 +659,11 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 		if caps, err := session.Client().CapabilitiesContext(capCtx); err == nil {
 			session.RecordCapabilities(caps)
 		}
+		// Immediately reconcile any awaiting_verification / unknown maintenance
+		// operation on this node using fresh post-activation session evidence.
+		recCtx, recCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer recCancel()
+		_ = h.reconcilePendingMaintenanceForNode(recCtx, eventNode.ID)
 	}()
 
 	onHealth := func(health zeroadapter.ControlHealth) {
