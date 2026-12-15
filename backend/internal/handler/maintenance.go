@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/platform"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -12,6 +13,9 @@ type maintenanceState = platform.MaintenanceState
 type maintenanceUpdateRequest = platform.MaintenanceUpdate
 
 func maintenanceRouteAllowedWithoutAdmin(path string) bool {
+	if strings.HasPrefix(path, "/api/zero/") {
+		return true
+	}
 	switch path {
 	case "/healthz", "/readyz", "/api/v1/version", "/api/v1/setup/status", "/api/v1/system/status", "/api/v1/system/configs",
 		"/api/v1/announcements", "/api/v1/auth/login", "/api/v1/auth/me":

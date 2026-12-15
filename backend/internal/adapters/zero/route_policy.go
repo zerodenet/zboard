@@ -49,11 +49,28 @@ type NodeRoutePolicy struct {
 	DNSDispatch      []NodeDNSDispatchRule    `json:"dns_dispatch,omitempty"`
 }
 
+// NodeBootstrapTokenRecord stores the hashed temporary install token and its
+// installation preferences inside `Node.Config["bootstrap_token"]`. The raw
+// token is never persisted in the database.
+type NodeBootstrapTokenRecord struct {
+	TokenHash   string `json:"token_hash"`
+	TokenPrefix string `json:"token_prefix"`
+	ExpiresAt   string `json:"expires_at"`
+	MaxUses     int    `json:"max_uses"`
+	UsedCount   int    `json:"used_count"`
+	Version     string `json:"version,omitempty"`
+	EnableBBR   bool   `json:"enable_bbr,omitempty"`
+	ControlLink bool   `json:"control_link,omitempty"`
+	CreatedBy   uint   `json:"created_by,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
+}
+
 // NodeZeroConfig is the structured subset of `Node.Config` interpreted by
 // ZBoard's Zero runtime compiler.
 type NodeZeroConfig struct {
-	ControlLink *ControlLinkConnectOptions `json:"control_link,omitempty"`
-	RoutePolicy *NodeRoutePolicy           `json:"route_policy,omitempty"`
+	ControlLink    *ControlLinkConnectOptions `json:"control_link,omitempty"`
+	RoutePolicy    *NodeRoutePolicy           `json:"route_policy,omitempty"`
+	BootstrapToken *NodeBootstrapTokenRecord  `json:"bootstrap_token,omitempty"`
 }
 
 // RouteConditionValidationOptions controls context-sensitive route condition
@@ -304,6 +321,13 @@ func ReadNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 			return NodeZeroConfig{}, fmt.Errorf("route_policy 配置格式无效: %w", err)
 		}
 		cfg.RoutePolicy = &rp
+	}
+	if rawBT, ok := envelope["bootstrap_token"]; ok && len(bytes.TrimSpace(rawBT)) > 0 && string(bytes.TrimSpace(rawBT)) != "null" {
+		var bt NodeBootstrapTokenRecord
+		if err := json.Unmarshal(rawBT, &bt); err != nil {
+			return NodeZeroConfig{}, fmt.Errorf("bootstrap_token 配置格式无效: %w", err)
+		}
+		cfg.BootstrapToken = &bt
 	}
 	return cfg, nil
 }
