@@ -98,6 +98,7 @@ type kernelProbe struct {
 	ControlLinkKnown         bool
 	ControlLinkExtended      bool
 	ControlLinkExtendedKnown bool
+	SSHVerified              bool
 }
 
 type preparedHandlerKernelReconciliation struct {
@@ -151,6 +152,7 @@ func kernelProbeCapability(probe kernelProbe) network.KernelProbe {
 		ConfigSHA256:    probe.ConfigSHA256,
 		ServiceStatus:   probe.ServiceStatus,
 		ControlStatus:   probe.ControlStatus,
+		SSHVerified:     probe.SSHVerified,
 	}
 }
 
@@ -166,6 +168,7 @@ func kernelProbeFromCapability(probe network.KernelProbe) kernelProbe {
 		ConfigSHA256:    probe.ConfigSHA256,
 		ServiceStatus:   probe.ServiceStatus,
 		ControlStatus:   probe.ControlStatus,
+		SSHVerified:     probe.SSHVerified,
 	}
 }
 
@@ -1112,6 +1115,7 @@ fi` + zeroadapter.DeviceLoadProbe + zeroadapter.ControlLinkProbe
 	if err != nil {
 		return kernelProbe{}, err
 	}
+	probe.SSHVerified = true
 	return probe, nil
 }
 

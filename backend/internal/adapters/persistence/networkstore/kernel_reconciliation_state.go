@@ -218,7 +218,11 @@ func (s KernelReconciliationState) CompleteKernelReconciliation(ctx context.Cont
 			return err
 		}
 		if probe.Installed && probe.Version != "" {
-			if err := tx.Model(&model.Node{}).Where("id = ?", operation.NodeID).Updates(map[string]interface{}{"version": probe.Version, "ssh_verified_at": now}).Error; err != nil {
+			nodeUpdates := map[string]interface{}{"version": probe.Version}
+			if probe.SSHVerified {
+				nodeUpdates["ssh_verified_at"] = now
+			}
+			if err := tx.Model(&model.Node{}).Where("id = ?", operation.NodeID).Updates(nodeUpdates).Error; err != nil {
 				return err
 			}
 		}

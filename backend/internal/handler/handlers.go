@@ -362,6 +362,8 @@ type handlers struct {
 	sshTerminal             *sshTerminalRuntime
 	controlLinkOnce         sync.Once
 	controlLink             *zeroControlLinkHub
+	maintenanceOnce         sync.Once
+	maintenanceHub          *maintenanceReportHub
 	nodeFlowsOnce           sync.Once
 	nodeFlows               *zeroNodeFlowCache
 	nodePublishLocks        sync.Map
@@ -736,28 +738,29 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type nodeListItem struct {
-	ID                     uint                         `json:"id"`
-	Name                   string                       `json:"name"`
-	Region                 string                       `json:"region"`
-	Address                string                       `json:"address"`
-	Status                 int16                        `json:"status"`
-	LifecycleStatus        string                       `json:"lifecycle_status"`
-	ArchivedAt             *time.Time                   `json:"archived_at,omitempty"`
-	IsEnabled              bool                         `json:"is_enabled"`
-	ConnectorLastSeenAt    *time.Time                   `json:"connector_last_seen_at,omitempty"`
-	ConnectorOnline        bool                         `json:"connector_online"`
-	ControlLinkOnline      bool                         `json:"control_link_online"`
-	ControlLinkConnectedAt *time.Time                   `json:"control_link_connected_at,omitempty"`
-	ControlLinkPhase       string                       `json:"control_link_phase,omitempty"`
-	SSHConfigured          bool                         `json:"ssh_configured"`
-	SSHJumpNodeID          *uint                        `json:"ssh_jump_node_id,omitempty"`
-	SSHVerifiedAt          *time.Time                   `json:"ssh_verified_at,omitempty"`
-	KernelState            *model.NodeKernelState       `json:"kernel_state,omitempty"`
-	Observation            networkcap.CounterEvidence   `json:"observation"`
-	EnabledProtocolCount   int64                        `json:"enabled_protocol_count"`
-	TrafficUsage           *networkcap.NodeTrafficUsage `json:"traffic_usage"`
-	CreatedAt              time.Time                    `json:"created_at"`
-	UpdatedAt              time.Time                    `json:"updated_at"`
+	ID                         uint                         `json:"id"`
+	Name                       string                       `json:"name"`
+	Region                     string                       `json:"region"`
+	Address                    string                       `json:"address"`
+	Status                     int16                        `json:"status"`
+	LifecycleStatus            string                       `json:"lifecycle_status"`
+	ArchivedAt                 *time.Time                   `json:"archived_at,omitempty"`
+	IsEnabled                  bool                         `json:"is_enabled"`
+	ConnectorLastSeenAt        *time.Time                   `json:"connector_last_seen_at,omitempty"`
+	ConnectorOnline            bool                         `json:"connector_online"`
+	ControlLinkOnline          bool                         `json:"control_link_online"`
+	ControlLinkConnectedAt     *time.Time                   `json:"control_link_connected_at,omitempty"`
+	ControlLinkPhase           string                       `json:"control_link_phase,omitempty"`
+	MaintenanceNotifySupported bool                         `json:"maintenance_notify_supported"`
+	SSHConfigured              bool                         `json:"ssh_configured"`
+	SSHJumpNodeID              *uint                        `json:"ssh_jump_node_id,omitempty"`
+	SSHVerifiedAt              *time.Time                   `json:"ssh_verified_at,omitempty"`
+	KernelState                *model.NodeKernelState       `json:"kernel_state,omitempty"`
+	Observation                networkcap.CounterEvidence   `json:"observation"`
+	EnabledProtocolCount       int64                        `json:"enabled_protocol_count"`
+	TrafficUsage               *networkcap.NodeTrafficUsage `json:"traffic_usage"`
+	CreatedAt                  time.Time                    `json:"created_at"`
+	UpdatedAt                  time.Time                    `json:"updated_at"`
 }
 
 type nodeDetailItem struct {
@@ -768,6 +771,7 @@ type nodeDetailItem struct {
 	ControlLinkVersion             string                           `json:"control_link_version,omitempty"`
 	ControlLinkHealthAnnounced     bool                             `json:"control_link_health_announced,omitempty"`
 	ControlLinkHealthUpdatedAt     *time.Time                       `json:"control_link_health_updated_at,omitempty"`
+	ControlLinkFeatures            []string                         `json:"control_link_features,omitempty"`
 	Remark                         string                           `json:"remark"`
 	LastSeenAt                     *time.Time                       `json:"last_seen_at,omitempty"`
 	LastSyncAt                     *time.Time                       `json:"last_sync_at,omitempty"`
@@ -900,6 +904,7 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		link := hub.Status(row.ID)
 		row.ControlLinkOnline = link.Online
 		row.ControlLinkConnectedAt = link.ConnectedAt
+		row.MaintenanceNotifySupported = link.MaintenanceNotifySupported
 		if link.ControlLink != nil {
 			row.ControlLinkPhase = link.ControlLink.Phase
 		}
@@ -932,11 +937,13 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	link := h.controlLinkHub().Status(detail.ID)
 	detail.ControlLinkOnline = link.Online
 	detail.ControlLinkConnectedAt = link.ConnectedAt
+	detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
 	detail.ControlLink = link.ControlLink
 	detail.ControlLinkCoreInstanceID = link.CoreInstanceID
 	detail.ControlLinkVersion = link.Version
 	detail.ControlLinkHealthAnnounced = link.HealthAnnounced
 	detail.ControlLinkHealthUpdatedAt = link.HealthUpdatedAt
+	detail.ControlLinkFeatures = link.Features
 	if link.ControlLink != nil {
 		detail.ControlLinkPhase = link.ControlLink.Phase
 	}

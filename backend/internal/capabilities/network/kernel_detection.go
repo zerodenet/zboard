@@ -30,6 +30,7 @@ type KernelProbe struct {
 	Systemd, Installed                  bool
 	Version, BinarySHA256, ConfigSHA256 string
 	ServiceStatus, ControlStatus        string
+	SSHVerified                         bool
 }
 
 type KernelAssessment struct {

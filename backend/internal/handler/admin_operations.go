@@ -331,6 +331,8 @@ func (h *handlers) executeTaskItemContext(ctx context.Context, task model.Task, 
 		return h.executeEmailTaskItemContext(ctx, task, item)
 	case taskTypeNodeSystemAction:
 		return h.executeNodeSystemActionItem(ctx, task, item)
+	case taskTypeNodeRollback:
+		return h.executeNodeRollbackItem(ctx, task, item)
 	case taskTypeNodeDetect, taskTypeNodeReconcile, taskTypeNodeLifecycle, taskTypeProtocolDeploy, taskTypeProtocolActive, taskTypeNodeGroupSync:
 		return h.executeOperationTaskItem(ctx, task, item)
 	default:

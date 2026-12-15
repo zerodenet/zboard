@@ -37,15 +37,17 @@ type zeroControlLinkCapability struct {
 }
 
 type zeroControlLinkStatus struct {
-	Online          bool
-	ConnectedAt     *time.Time
-	CoreInstanceID  string
-	Version         string
-	Healthy         *bool
-	ConfigRevision  uint64
-	HealthAnnounced bool
-	HealthUpdatedAt *time.Time
-	ControlLink     *zeroadapter.ControlLinkSnapshot
+	Online                     bool
+	ConnectedAt                *time.Time
+	CoreInstanceID             string
+	Version                    string
+	Healthy                    *bool
+	ConfigRevision             uint64
+	HealthAnnounced            bool
+	HealthUpdatedAt            *time.Time
+	ControlLink                *zeroadapter.ControlLinkSnapshot
+	Features                   []string
+	MaintenanceNotifySupported bool
 }
 
 type zeroControlLinkHub struct {
@@ -97,6 +99,14 @@ func (hub *zeroControlLinkHub) Status(nodeID uint) zeroControlLinkStatus {
 		return zeroControlLinkStatus{}
 	}
 	return session.Status()
+}
+
+func (hub *zeroControlLinkHub) SupportsMaintenanceNotify(nodeID uint) bool {
+	session := hub.Get(nodeID)
+	if session == nil {
+		return false
+	}
+	return session.SupportsMaintenanceNotify()
 }
 
 func (hub *zeroControlLinkHub) OnlineNodeIDs() []uint {
@@ -195,20 +205,22 @@ func (hub *zeroControlLinkHub) ExtendedCapability(nodeID uint, binarySHA string)
 }
 
 type zeroControlLinkSession struct {
-	nodeID          uint
-	assetTag        string
-	sourceID        string
-	metaMu          sync.RWMutex
-	apiID           string
-	kernelVersion   string
-	coreInstanceID  string
-	healthy         *bool
-	configRevision  uint64
-	healthAnnounced bool
-	healthUpdatedAt *time.Time
-	controlLink     *zeroadapter.ControlLinkSnapshot
-	connectedAt     time.Time
-	lastSeenUnixMS  atomic.Int64
+	nodeID                     uint
+	assetTag                   string
+	sourceID                   string
+	metaMu                     sync.RWMutex
+	apiID                      string
+	kernelVersion              string
+	coreInstanceID             string
+	healthy                    *bool
+	configRevision             uint64
+	healthAnnounced            bool
+	healthUpdatedAt            *time.Time
+	controlLink                *zeroadapter.ControlLinkSnapshot
+	features                   []string
+	maintenanceNotifySupported bool
+	connectedAt                time.Time
+	lastSeenUnixMS             atomic.Int64
 
 	conn      *websocket.Conn
 	writeMu   sync.Mutex
@@ -242,6 +254,21 @@ func (s *zeroControlLinkSession) KernelVersion() string {
 	s.metaMu.RLock()
 	defer s.metaMu.RUnlock()
 	return s.kernelVersion
+}
+
+func (s *zeroControlLinkSession) RecordCapabilities(caps zeroadapter.ControlCapabilities) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	if len(caps.Features) > 0 {
+		s.features = append([]string(nil), caps.Features...)
+	}
+	s.maintenanceNotifySupported = caps.SupportsMaintenanceNotify()
+}
+
+func (s *zeroControlLinkSession) SupportsMaintenanceNotify() bool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.maintenanceNotifySupported
 }
 
 func (s *zeroControlLinkSession) RecordHealth(health zeroadapter.ControlHealth, announced bool) {
@@ -294,12 +321,16 @@ func (s *zeroControlLinkSession) Status() zeroControlLinkStatus {
 	defer s.metaMu.RUnlock()
 	connectedAt := s.connectedAt
 	status := zeroControlLinkStatus{
-		Online:          true,
-		ConnectedAt:     &connectedAt,
-		CoreInstanceID:  s.coreInstanceID,
-		Version:         s.kernelVersion,
-		ConfigRevision:  s.configRevision,
-		HealthAnnounced: s.healthAnnounced,
+		Online:                     true,
+		ConnectedAt:                &connectedAt,
+		CoreInstanceID:             s.coreInstanceID,
+		Version:                    s.kernelVersion,
+		ConfigRevision:             s.configRevision,
+		HealthAnnounced:            s.healthAnnounced,
+		MaintenanceNotifySupported: s.maintenanceNotifySupported,
+	}
+	if len(s.features) > 0 {
+		status.Features = append([]string(nil), s.features...)
 	}
 	if s.healthy != nil {
 		v := *s.healthy
@@ -604,6 +635,22 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 	}
 	touchDB(session.connectedAt, kernelVersion)
 
+	// Asynchronously inspect zero.api.v2 capabilities (including maintenance.notify.v1)
+	// once the session read loop is running so UI and upgrade orchestration know
+	// immediately whether SSH-free maintenance is supported.
+	go func() {
+		capCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		select {
+		case <-session.closed:
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+		if caps, err := session.Client().CapabilitiesContext(capCtx); err == nil {
+			session.RecordCapabilities(caps)
+		}
+	}()
+
 	onHealth := func(health zeroadapter.ControlHealth) {
 		ver := strings.TrimSpace(health.EngineBuildID)
 		if ver == "" {
@@ -676,6 +723,9 @@ func publishViaControlLink(ctx context.Context, hub *zeroControlLinkHub, session
 	session.RecordHealth(healthBefore, false)
 	caps, err := client.CapabilitiesContext(handshakeCtx)
 	cancel()
+	if err == nil {
+		session.RecordCapabilities(caps)
+	}
 	if err != nil {
 		if errors.Is(err, zeroadapter.ErrControlContractIncompatible) {
 			return zeroadapter.ConfigurationPublishResult{}, fmt.Errorf("%w：当前内核控制面契约版本过高，暂不兼容", zeroadapter.ErrConfigurationCapabilityUnavailable)

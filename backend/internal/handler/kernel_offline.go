@@ -73,13 +73,15 @@ func (h *handlers) NodeKernelUploadHandler(w http.ResponseWriter, r *http.Reques
 		ServerError(w, err)
 		return
 	}
-	if err := h.validateNodeSSH(node); err != nil {
-		BadRequest(w, err.Error())
-		return
-	}
-	if node.SSHVerifiedAt == nil || node.SSHHostKeyFingerprint == "" {
-		BadRequest(w, "verify node SSH identity before offline installation")
-		return
+	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+		if err := h.validateNodeSSH(node); err != nil {
+			BadRequest(w, err.Error())
+			return
+		}
+		if node.SSHVerifiedAt == nil || node.SSHHostKeyFingerprint == "" {
+			BadRequest(w, "verify node SSH identity before offline installation")
+			return
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, zeroadapter.OfflineArtifactMaxBytes+(64<<10))
 	if err := r.ParseMultipartForm(2 << 20); err != nil {

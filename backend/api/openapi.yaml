@@ -3610,6 +3610,114 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/kernel/rollback:
+    post:
+      tags: [nodes, admin]
+      summary: Roll back a node's Zero kernel to a previous backup generation
+      description: Admin only. Uses reverse control link (maintenance.notify.v1) when supported by the connected Zero kernel, or falls back to verified SSH.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_operation_id: { type: integer, format: int64 }
+                idempotency_key: { type: string, maxLength: 128 }
+      responses:
+        "202": { description: Durable rollback task accepted }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/bootstrap-token:
+    get:
+      tags: [nodes, admin]
+      summary: Inspect active temporary bootstrap token metadata for a node
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Active bootstrap token status metadata }
+    post:
+      tags: [nodes, admin]
+      summary: Issue a short-lived temporary bootstrap token and one-line install command
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttl_minutes: { type: integer, minimum: 5, maximum: 1440, default: 30 }
+                max_uses: { type: integer, minimum: 1, maximum: 10, default: 1 }
+                version: { type: string }
+                enable_bbr: { type: boolean }
+                control_link: { type: boolean, default: true }
+                announce_health_on_connect: { type: boolean }
+                connect_timeout_ms: { type: integer, minimum: 1 }
+                auto_subscribe_events: { type: array, items: { type: string } }
+      responses:
+        "200": { description: Temporary bootstrap token and copyable install command issued }
+    delete:
+      tags: [nodes, admin]
+      summary: Revoke active temporary bootstrap token for a node
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: Bootstrap token revoked }
+  /api/v1/admin/node-install-script:
+    get:
+      tags: [nodes, admin]
+      summary: Download the standalone readable Zero node install and maintenance script
+      responses:
+        "200": { description: POSIX shell script (zboard-zero-manage.sh) }
+  /api/zero/bootstrap/script:
+    get:
+      tags: [nodes]
+      summary: Download pre-configured node bootstrap install script (validated by temporary token)
+      responses:
+        "200": { description: Readable POSIX shell installer }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/zero/bootstrap/redeem:
+    post:
+      tags: [nodes]
+      summary: Atomically redeem temporary bootstrap token and receive node runtime bundle
+      responses:
+        "200": { description: Bootstrap bundle (JSON or ?format=env) }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/zero/maintenance/operations/{id}/plan:
+    get:
+      tags: [nodes]
+      summary: Fetch maintenance execution plan for an operation (Connector Bearer auth, per-node isolated)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Maintenance execution plan (JSON or ?format=env) }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/zero/maintenance/operations/{id}/artifact:
+    get:
+      tags: [nodes]
+      summary: Download SHA-256 verified Zero binary artifact for a maintenance or bootstrap operation
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Binary stream }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/zero/maintenance/operations/{id}/report:
+    post:
+      tags: [nodes]
+      summary: Report idempotent maintenance status (accepted, running, succeeded, rolled_back, failed, rollback_failed)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Status report accepted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/admin/kernel/releases/latest:
     get:
       tags: [nodes, admin]

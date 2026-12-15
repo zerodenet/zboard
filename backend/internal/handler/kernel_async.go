@@ -31,9 +31,11 @@ func (h *handlers) NodeKernelReconcileAsyncHandler(w http.ResponseWriter, r *htt
 		ServerError(w, err)
 		return
 	}
-	if err := h.validateNodeSSH(node); err != nil {
-		BadRequest(w, err.Error())
-		return
+	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+		if err := h.validateNodeSSH(node); err != nil {
+			BadRequest(w, err.Error())
+			return
+		}
 	}
 	request, err := decodeKernelReconcileRequest(r)
 	if err != nil {

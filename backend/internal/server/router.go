@@ -61,6 +61,11 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 	srv.AddRoute(newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/upload", h.NodeKernelUploadHandler), rest.WithMaxBytes((128<<20)+(64<<10)), rest.WithTimeout(3*time.Minute))
 	srv.AddRoute(newRoute(http.MethodPost, "/api/v1/admin/protocol-endpoints/reality-probe", h.ProtocolRealityProbeHandler), rest.WithTimeout(25*time.Second))
 	srv.AddRoute(newRoute(http.MethodGet, "/api/zero/control/ws", h.ZeroControlLinkWSHandler), rest.WithTimeout(0))
+	srv.AddRoute(newRoute(http.MethodGet, "/api/zero/bootstrap/script", h.ZeroBootstrapScriptHandler), rest.WithTimeout(30*time.Second))
+	srv.AddRoute(newRoute(http.MethodPost, "/api/zero/bootstrap/redeem", h.ZeroBootstrapRedeemHandler), rest.WithTimeout(2*time.Minute))
+	srv.AddRoute(newRoute(http.MethodGet, "/api/zero/maintenance/operations/:id/plan", h.ZeroMaintenancePlanHandler), rest.WithTimeout(30*time.Second))
+	srv.AddRoute(newRoute(http.MethodGet, "/api/zero/maintenance/operations/:id/artifact", h.ZeroMaintenanceArtifactHandler), rest.WithTimeout(3*time.Minute))
+	srv.AddRoute(newRoute(http.MethodPost, "/api/zero/maintenance/operations/:id/report", h.ZeroMaintenanceReportHandler), rest.WithTimeout(30*time.Second))
 
 	srv.AddRoutes([]rest.Route{
 		newRoute(http.MethodDelete, "/api/v1/files/:id", h.FileDeleteHandler),
@@ -168,6 +173,7 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodPut, "/api/v1/admin/network-entries/:id", h.NetworkEntriesHandler),
 		newRoute(http.MethodDelete, "/api/v1/admin/network-entries/:id", h.NetworkEntriesHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/node-cleanup-script", h.NodeCleanupScriptHandler),
+		newRoute(http.MethodGet, "/api/v1/admin/node-install-script", h.NodeInstallScriptHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/node-observation-intents", h.NodeObservationIntentsHandler),
 		newRoute(http.MethodPost, "/api/v1/admin/node-observation-intents/:id/retry", h.NodeObservationIntentRetryHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/nodes/:id/deletion-check", h.NodeDeletionCheckHandler),
@@ -200,6 +206,10 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodPut, "/api/v1/nodes/:id/route-policy", h.NodeRoutePolicyHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/detect", h.NodeKernelDetectHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/reconcile", h.NodeKernelReconcileAsyncHandler),
+		newRoute(http.MethodPost, "/api/v1/nodes/:id/kernel/rollback", h.NodeKernelRollbackAsyncHandler),
+		newRoute(http.MethodGet, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),
+		newRoute(http.MethodPost, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),
+		newRoute(http.MethodDelete, "/api/v1/nodes/:id/bootstrap-token", h.NodeBootstrapTokenHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/kernel/releases/latest", h.LatestKernelReleaseHandler),
 		newRoute(http.MethodGet, "/api/v1/admin/kernel/releases", h.KernelReleasesHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/connector-credential", h.NodeConnectorCredentialRotateHandler),
