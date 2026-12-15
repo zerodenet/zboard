@@ -555,7 +555,7 @@ export async function resetNodeSSHHostKey(nodeId: number) {
 
 export interface NodeKernelState {
   node_id: number
-  status: 'unknown' | 'not_installed' | 'healthy' | 'degraded' | 'failed' | 'unsupported' | 'publishing' | 'apply_failed' | 'reconciling'
+  status: 'unknown' | 'not_installed' | 'healthy' | 'degraded' | 'failed' | 'rollback_failed' | 'unsupported' | 'publishing' | 'apply_failed' | 'reconciling'
   phase: string
   recommended_action: string
   platform_os: string
@@ -579,7 +579,7 @@ export interface NodeKernelOperation {
   id: number
   node_id: number
   operation_type: string
-  status: 'running' | 'succeeded' | 'failed' | 'deferred' | 'reconciling' | 'superseded'
+  status: 'running' | 'succeeded' | 'failed' | 'unknown' | 'deferred' | 'reconciling' | 'superseded'
   phase: string
   desired_version: string
   result_summary: string
@@ -622,6 +622,16 @@ export async function reconcileNodeKernel(nodeId: number, options: { version: st
 
 export async function rollbackNodeKernel(nodeId: number, options: { target_operation_id?: number; idempotency_key?: string } = {}): Promise<AdminTask> {
   const response = await api.post(`/nodes/${nodeId}/kernel/rollback`, options)
+  return unwrap(response)
+}
+
+export async function reconcileNodeMaintenance(nodeId: number, options: { renotify?: boolean } = {}): Promise<{ operation_id?: number; outcome?: string; message?: string }> {
+  const response = await api.post(`/nodes/${nodeId}/kernel/maintenance/reconcile`, options)
+  return unwrap(response)
+}
+
+export async function acknowledgeNodeMaintenanceRepair(nodeId: number): Promise<{ cleared: boolean; verified_version: string }> {
+  const response = await api.post(`/nodes/${nodeId}/kernel/maintenance/acknowledge-repair`, {})
   return unwrap(response)
 }
 
@@ -1000,7 +1010,7 @@ export type ProtocolDeployment = {
   protocol_endpoint_id: number
   node_id: number
   config_revision: number
-  status: 'running' | 'succeeded' | 'failed' | 'deferred' | 'reconciling' | 'superseded'
+  status: 'running' | 'succeeded' | 'failed' | 'unknown' | 'deferred' | 'reconciling' | 'superseded'
   output?: string
   error?: string
   started_at?: string

@@ -29,18 +29,16 @@
         <FormField label="令牌有效期">
           <UiSelect v-model="form.ttl_minutes" :options="ttlOptions" :disabled="busy" />
         </FormField>
-        <FormField label="最大使用次数">
-          <UiSelect v-model="form.max_uses" :options="maxUsesOptions" :disabled="busy" />
-        </FormField>
         <div class="bootstrap-checks">
           <label class="check-field">
             <UiCheckbox v-model="form.enable_bbr" :disabled="busy" />
-            <span>安装后自动启用 BBR 网络优化</span>
+            <span>安装后自动启用 BBR 网络优化（保留原配置，失败自动回滚）</span>
           </label>
           <label class="check-field">
             <UiCheckbox v-model="form.control_link" :disabled="busy" />
             <span>启用反向主动控制链路（支持首帧健康上报与免 SSH 管控）</span>
           </label>
+          <small class="muted">安全策略：令牌绑定本节点、短期有效、仅支持单次兑换；预览或下载脚本不消耗兑换资格，如需重试请点击「重新生成安装命令」。</small>
         </div>
       </div>
 
@@ -139,7 +137,6 @@ const emit = defineEmits<{
 const form = reactive({
   version: '',
   ttl_minutes: '30',
-  max_uses: '1',
   enable_bbr: false,
   control_link: true,
 })
@@ -148,11 +145,6 @@ const ttlOptions = [
   { label: '30 分钟（推荐）', value: '30' },
   { label: '2 小时', value: '120' },
   { label: '24 小时', value: '1440' },
-]
-const maxUsesOptions = [
-  { label: '1 次（单次安装，推荐）', value: '1' },
-  { label: '3 次（允许重试）', value: '3' },
-  { label: '5 次', value: '5' },
 ]
 
 const versionOptions = computed(() => [
@@ -217,7 +209,7 @@ async function issue() {
     tokenView.value = await issueNodeBootstrapToken(props.node.id, {
       version: form.version || undefined,
       ttl_minutes: Number(form.ttl_minutes) || 30,
-      max_uses: Number(form.max_uses) || 1,
+      max_uses: 1,
       enable_bbr: form.enable_bbr,
       control_link: form.control_link,
       announce_health_on_connect: form.control_link,
@@ -303,13 +295,13 @@ onBeforeUnmount(stopPolling)
 
 <style scoped>
 .bootstrap-modal { display: grid; gap: 16px; }
-.bootstrap-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.bootstrap-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .bootstrap-checks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 16px; }
 .bootstrap-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .bootstrap-commands { display: grid; gap: 12px; }
 .command-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--surface-neutral); display: grid; gap: 8px; }
 .command-card header { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
-.command-code { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-elevated, var(--background)); border: 1px solid var(--line); font-family: var(--font-mono, monospace); font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+.command-code { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-raised); border: 1px solid var(--line); font-family: var(--font-mono, monospace); font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
 .bootstrap-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
 .muted { color: var(--muted); }
 .mono { font-family: var(--font-mono, monospace); }

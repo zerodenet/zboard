@@ -49,8 +49,8 @@ describe('NodeBootstrapModal', () => {
       used_count: 0,
       enable_bbr: true,
       control_link: true,
-      install_command: 'curl -fsSL "https://panel.example.test/api/zero/bootstrap/script?node_id=7&token=zbt_test123456" | sudo sh',
-      download_command: 'curl -fsSL "https://panel.example.test/api/zero/bootstrap/script?node_id=7&token=zbt_test123456" -o zero-install.sh && sudo sh zero-install.sh',
+      install_command: `curl -fsSL -H 'Authorization: Bearer zbt_test123456' "https://panel.example.test/api/zero/bootstrap/script?node_id=7" | sudo sh`,
+      download_command: `curl -fsSL -H 'Authorization: Bearer zbt_test123456' "https://panel.example.test/api/zero/bootstrap/script?node_id=7" -o zero-install.sh && chmod 0700 zero-install.sh && sudo sh ./zero-install.sh`,
     })
     mocks.revokeToken.mockResolvedValue({ node_id: 7, active: false })
   })

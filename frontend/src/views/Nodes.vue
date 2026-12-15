@@ -220,6 +220,12 @@
                 <p>后台会自动复查；核对完成后按最新设置同步配置。期间保留当前运行配置和连接凭据。</p>
                 <UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看配置发布任务</RouterLink></UiButton>
               </PageAlert>
+              <PageAlert v-else-if="effectiveKernelState?.phase === 'outcome_unknown'" tone="warning" title="维护结果待核对（unknown）">
+                <p>{{ effectiveKernelState.last_error || '升级通知 ACK 丢失、连接中断或验收尚未完成；系统已保留原操作号与计划，禁止自动换号重做。' }}</p>
+              </PageAlert>
+              <PageAlert v-else-if="effectiveKernelState?.status === 'rollback_failed'" tone="danger" title="自动回滚未确认，需人工介入修复">
+                <p>{{ effectiveKernelState.last_error || '升级失败且自动回滚未能确认恢复健康，已暂停新的维护任务。请通过 SSH 或本机修复后点击「确认已修复并复检」。' }}</p>
+              </PageAlert>
               <RemoteReadStatus label="内核状态" :phase="kernelResource.phase.value" :error="kernelResource.error.value" :last-success-at="kernelResource.lastSuccessAt.value" @retry="loadKernel(selectedNodeID)" />
               <RemoteReadStatus label="任务进度" :phase="operationResource.phase.value" :error="operationResource.error.value" :last-success-at="operationResource.lastSuccessAt.value" @retry="startKernelPolling(kernelPollScope.nodeID, kernelPollScope.taskID)" />
               <dl class="node-properties kernel-facts">
@@ -245,6 +251,8 @@
               <div class="kernel-actions">
                 <UiButton variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy) || !canDetectKernel" @click="detectKernel"><UiIcon name="search" />{{ kernelBusy === 'detect' ? '检测中…' : '检测内核' }}</UiButton>
                 <UiButton v-if="kernelSource === 'online'" size="sm" type="button" :disabled="Boolean(kernelBusy) || !canMaintainKernel || releaseLoading || !selectedReleaseVersion || !selectedReleaseCompatible || effectiveKernelState?.status === 'unsupported'" @click="reconcileKernel"><UiIcon name="play" />{{ kernelBusy === 'reconcile' ? kernelPhaseLabel(effectiveKernelState?.phase) : reconcileButtonLabel }}</UiButton>
+                <UiButton v-if="effectiveKernelState?.phase === 'outcome_unknown'" variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy)" @click="reconcileUnknownMaintenance"><UiIcon name="refresh" />核对维护结果</UiButton>
+                <UiButton v-if="effectiveKernelState?.status === 'rollback_failed'" variant="danger" size="sm" type="button" :disabled="Boolean(kernelBusy)" @click="acknowledgeManualRepair"><UiIcon name="check" />确认已修复并复检</UiButton>
                 <UiButton v-if="canRollbackKernel" variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy)" @click="rollbackKernel"><UiIcon name="refresh" />回滚上一版本</UiButton>
                 <UiButton variant="ghost" size="sm" type="button" @click="openBootstrap(selectedNode, false)"><UiIcon name="download" />一键安装命令</UiButton>
                 <UiButton as-child variant="ghost" size="sm" v-if="effectiveKernelState?.last_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'node_kernel', node_id: String(selectedNode.id) })"><UiIcon name="terminal" />查看操作与核对记录</RouterLink></UiButton>
@@ -482,7 +490,7 @@ import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, rollbackNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
+import { acknowledgeNodeMaintenanceRepair, createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, reconcileNodeMaintenance, rollbackNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
 import { enableNodeBBR, fetchNodeSystemActions, type NodeBBRState } from '../api/nodeSystemActions'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EndpointAddress from '../components/EndpointAddress.vue'
@@ -826,17 +834,22 @@ const kernelTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => 
   if (status === 'not_installed' || status === 'unsupported' || status === 'publishing' || status === 'reconciling') return 'warning'
   return 'danger'
 })
-const kernelStatusLabel = computed(() => ({
-  unknown: '未检测',
-  not_installed: '未安装',
-  healthy: '健康',
-  degraded: '运行异常',
-  failed: '操作失败',
-  unsupported: '制品不兼容',
-  publishing: '配置发布中',
-  apply_failed: '配置应用失败',
-  reconciling: '配置结果待核对',
-} as Record<string, string>)[effectiveKernelState.value?.status || 'unknown'] || formatUnknownValue('状态', effectiveKernelState.value?.status))
+const kernelStatusLabel = computed(() => {
+  const state = effectiveKernelState.value
+  if (state?.status === 'unknown' && state?.phase === 'outcome_unknown') return '维护结果待核对'
+  return ({
+    unknown: '未检测',
+    not_installed: '未安装',
+    healthy: '健康',
+    degraded: '运行异常',
+    failed: '操作失败',
+    rollback_failed: '回滚未确认',
+    unsupported: '制品不兼容',
+    publishing: '配置发布中',
+    apply_failed: '配置应用失败',
+    reconciling: '配置结果待核对',
+  } as Record<string, string>)[state?.status || 'unknown'] || formatUnknownValue('状态', state?.status)
+})
 const kernelDescription = computed(() => {
   const state = effectiveKernelState.value
   const version = state?.installed_version || selectedNode.value?.control_link_version || selectedNode.value?.version
@@ -847,7 +860,7 @@ const kernelDescription = computed(() => {
 const reconcileButtonLabel = computed(() => effectiveKernelState.value?.status === 'unsupported' ? '当前制品不兼容' : effectiveKernelState.value?.status === 'not_installed' ? '自动安装' : effectiveKernelState.value?.recommended_action === 'configure' ? '应用配置' : '应用所选版本')
 function lifecycleLabel(value?: string) { return ({ active: '正常', maintenance: '维护', retired: '已禁用', deleting: '删除中', archived: '已删除' } as Record<string, string>)[value || ''] || formatUnknownValue('状态', value) }
 function lifecycleTone(node: any): 'success' | 'warning' | 'neutral' { return node.lifecycle_status === 'maintenance' ? 'warning' : node.lifecycle_status === 'retired' ? 'neutral' : node.is_enabled ? 'success' : 'neutral' }
-function kernelListLabel(value?: string) { return ({ unknown: '未检测', not_installed: '未安装', healthy: '健康', degraded: '异常', failed: '失败', unsupported: '不兼容', publishing: '发布中', apply_failed: '应用失败', reconciling: '待核对' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
+function kernelListLabel(value?: string) { return ({ unknown: '未检测', not_installed: '未安装', healthy: '健康', degraded: '异常', failed: '失败', rollback_failed: '回滚未确认', unsupported: '不兼容', publishing: '发布中', apply_failed: '应用失败', reconciling: '待核对' } as Record<string, string>)[value || 'unknown'] || formatUnknownValue('状态', value) }
 function kernelListTone(value?: string): 'success' | 'warning' | 'danger' | 'neutral' { if (value === 'healthy') return 'success'; if (!value || value === 'unknown') return 'neutral'; if (value === 'not_installed' || value === 'unsupported' || value === 'publishing' || value === 'reconciling') return 'warning'; return 'danger' }
 function controlLinkSummary(node: AdminNodeDetail) {
   const parts: string[] = ['Zero 已主动建立长连接，日常发布与诊断免 SSH']
@@ -865,9 +878,9 @@ function serviceLabel(value?: string) { return ({ active: '运行中', inactive:
 function controlLabel(value?: string) { return value === 'healthy' ? '健康' : value === 'unavailable' ? '不可用' : !value || value === 'unknown' ? '未检测' : formatUnknownValue('状态', value) }
 function serviceTone(value?: string): 'success' | 'warning' | 'danger' | 'neutral' { return value === 'active' ? 'success' : value === 'inactive' || value === 'not_found' ? 'warning' : value === 'failed' ? 'danger' : 'neutral' }
 function controlTone(value?: string): 'success' | 'danger' | 'neutral' { return value === 'healthy' ? 'success' : value === 'unavailable' ? 'danger' : 'neutral' }
-function operationStatusLabel(value: string) { return ({ running: '执行中', succeeded: '已完成', failed: '执行失败', deferred: '保持现状（待适配）', reconciling: '结果待核对', superseded: '已由后续配置接替' } as Record<string, string>)[value] || formatUnknownValue('状态', value) }
-function operationStatusTone(value: string): 'info' | 'success' | 'danger' | 'warning' { return value === 'running' ? 'info' : value === 'succeeded' ? 'success' : value === 'deferred' || value === 'reconciling' || value === 'superseded' ? 'warning' : 'danger' }
-function kernelActionLabel(value?: string) { return ({ detect: '先检测', install: '安装', upgrade: '升级', repair: '修复', configure: '同步配置', reconcile_configuration: '核对配置结果', check_release: '检查新版本', manual_review: '人工确认', none: '无需操作' } as Record<string, string>)[value || 'detect'] || formatUnknownValue('动作', value) }
+function operationStatusLabel(value: string) { return ({ running: '执行中', succeeded: '已完成', failed: '执行失败', unknown: '结果待核对', deferred: '保持现状（待适配）', reconciling: '结果待核对', superseded: '已由后续配置接替' } as Record<string, string>)[value] || formatUnknownValue('状态', value) }
+function operationStatusTone(value: string): 'info' | 'success' | 'danger' | 'warning' { return value === 'running' ? 'info' : value === 'succeeded' ? 'success' : value === 'unknown' || value === 'deferred' || value === 'reconciling' || value === 'superseded' ? 'warning' : 'danger' }
+function kernelActionLabel(value?: string) { return ({ detect: '先检测', install: '安装', upgrade: '升级', repair: '修复', reconcile: '核对维护结果', configure: '同步配置', reconcile_configuration: '核对配置结果', check_release: '检查新版本', manual_review: '人工确认', none: '无需操作' } as Record<string, string>)[value || 'detect'] || formatUnknownValue('动作', value) }
 function operationLabel(value?: string) { return ({ detect: '环境检测', reconcile: '状态对齐', install: '安装', upgrade: '升级', downgrade: '降级', repair: '修复', configure: '配置同步', rollback: '版本回滚', none: '状态确认' } as Record<string, string>)[value || 'reconcile'] || formatUnknownValue('操作', value) }
 function operationSummary(operation: NodeKernelOperation) { return truncateOutput(normalizeOutput(operation.result_summary || operation.error || kernelPhaseLabel(operation.phase)), 220) }
 async function runBatch(action: 'detect' | 'activate' | 'maintenance' | 'disable') {
@@ -908,7 +921,7 @@ async function submitBatchKernelRollout() {
   } catch (e: any) { error.value = e?.response?.data?.message || 'Zero 批量升级任务创建失败。' }
   finally { bulkBusy.value = '' }
 }
-function kernelPhaseLabel(value?: string) { return ({ queued: '排队中…', detecting: '检测中…', resolving_release: '匹配制品…', preparing_connector_credential: '准备连接凭证…', downloading: '校验制品…', staging: '暂存并切换…', notifying_maintenance: '通知节点维护…', maintenance_accepted: '节点已接收任务…', maintenance_running: '节点执行升级中…', verifying: '健康验收中…', waiting_connector_event: '等待 Connector 事件…', waiting_heartbeat: '等待兼容心跳…', completed: '已完成', rolled_back: '已自动回滚', rollback_failed: '回滚失败', awaiting_configuration: '配置结果待核对，暂停重复下发', configuration_deferred: '新设置待适配，保持当前配置' } as Record<string, string>)[value || 'queued'] || '处理中…' }
+function kernelPhaseLabel(value?: string) { return ({ queued: '排队中…', detecting: '检测中…', resolving_release: '匹配制品…', preparing_connector_credential: '准备连接凭证…', downloading: '校验制品…', staging: '暂存并切换…', notifying_maintenance: '通知节点维护…', maintenance_accepted: '节点已接收任务…', maintenance_running: '节点执行升级中…', awaiting_verification: '等待新连接健康验收…', outcome_unknown: '结果待核对（沿用原操作号）', verifying: '健康验收中…', waiting_connector_event: '等待 Connector 事件…', waiting_heartbeat: '等待兼容心跳…', completed: '已完成', rolled_back: '已自动回滚', rollback_failed: '回滚未确认（需人工修复）', awaiting_configuration: '配置结果待核对，暂停重复下发', configuration_deferred: '新设置待适配，保持当前配置' } as Record<string, string>)[value || 'queued'] || '处理中…' }
 
 async function loadKernel(nodeID?: number) {
   if (!nodeID || selectedNodeID.value !== nodeID || detailSection.value !== 'kernel') return
@@ -1024,6 +1037,42 @@ async function rollbackKernel() {
   } catch (e: any) {
     kernelBusy.value = ''
     detailError.value = e?.response?.data?.message || 'Zero 内核回滚任务提交失败。'
+  }
+}
+async function reconcileUnknownMaintenance() {
+  if (!selectedNode.value || kernelBusy.value) return
+  const nodeID = selectedNode.value.id
+  kernelBusy.value = 'detect'; detailError.value = ''; detailMessage.value = ''
+  try {
+    const res = await reconcileNodeMaintenance(nodeID, { renotify: false })
+    detailMessage.value = res.message || `已使用原操作号 #${res.operation_id || '-'} 完成一次状态核对（当前结果：${res.outcome || 'unknown'}）。`
+    await loadKernel(nodeID)
+  } catch (e: any) {
+    detailError.value = e?.response?.data?.message || '核对维护结果失败。'
+  } finally {
+    kernelBusy.value = ''
+  }
+}
+async function acknowledgeManualRepair() {
+  if (!selectedNode.value || kernelBusy.value) return
+  const nodeID = selectedNode.value.id
+  const accepted = await confirmAction({
+    title: '确认已人工修复并重新校验',
+    message: '面板将立即通过实时反向控制连接或已验证 SSH 核验节点 Zero 是否已恢复健康；仅在验证通过后才会解除 rollback_failed 锁定。',
+    confirmText: '校验并解除锁定',
+    tone: 'danger',
+  })
+  if (!accepted) return
+  kernelBusy.value = 'detect'; detailError.value = ''; detailMessage.value = ''
+  try {
+    const res = await acknowledgeNodeMaintenanceRepair(nodeID)
+    detailMessage.value = `已验证 Zero ${res.verified_version} 恢复健康，rollback_failed 锁定已解除。`
+    await loadKernel(nodeID)
+    await detailResource.load()
+  } catch (e: any) {
+    detailError.value = e?.response?.data?.message || '尚未验证节点恢复健康，未解除锁定。'
+  } finally {
+    kernelBusy.value = ''
   }
 }
 async function reconcileKernel() {
