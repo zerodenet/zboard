@@ -2,6 +2,7 @@ package zero
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/zerodenet/zboard/backend/internal/nodecleanup"
+	"github.com/zerodenet/zboard/backend/internal/nodeinstall"
 )
 
 const kernelSystemdUnit = `[Unit]
@@ -101,6 +103,15 @@ func (i KernelInstaller) Install(parent context.Context, request KernelInstallRe
 		{stage + "/zero.env", "0600", []byte("ZERO_PANEL_API_KEY=" + request.ConnectorKey + "\n")},
 		{stage + "/zero.service", "0644", []byte(kernelSystemdUnit)},
 		{stage + "/cleanup-zero-node.sh", "0700", nodecleanup.Script},
+		{stage + "/zboard-zero-manage.sh", "0700", nodeinstall.Script},
+		{stage + "/zboard-zero-maintenance@.service", "0644", []byte(nodeinstall.MaintenanceSystemdUnit)},
+	}
+	if panelEnv := renderKernelPanelEnv(request.RuntimeConfig); len(panelEnv) > 0 {
+		files = append(files, struct {
+			path string
+			mode string
+			data []byte
+		}{stage + "/panel.env", "0600", panelEnv})
 	}
 	for _, file := range files {
 		upload := session.Upload
@@ -253,17 +264,46 @@ mv -f /usr/local/bin/zero.next /usr/local/bin/zero
 install -m 0600 "$stage/runtime.json" "$generation"
 install -m 0600 "$stage/zero.env" /etc/zerodenet/zero.env
 install -m 0644 "$stage/zero.service" /etc/systemd/system/zero.service
+if [ -f "$stage/zboard-zero-maintenance@.service" ]; then install -m 0644 "$stage/zboard-zero-maintenance@.service" /etc/systemd/system/zboard-zero-maintenance@.service; fi
+if [ -f "$stage/panel.env" ]; then install -m 0600 "$stage/panel.env" /etc/zerodenet/panel.env; fi
 ln -sfn "$generation" /etc/zerodenet/current.json.next
 mv -Tf /etc/zerodenet/current.json.next /etc/zerodenet/current.json
 systemctl daemon-reload
 systemctl enable zero >/dev/null
 systemctl restart zero
-install -d -m 0755 /usr/local/sbin
+install -d -m 0755 /usr/local/sbin /var/lib/zerodenet/maintenance
 install -m 0755 "$stage/cleanup-zero-node.sh" /usr/local/sbin/zboard-zero-cleanup
+if [ -f "$stage/zboard-zero-manage.sh" ]; then install -m 0755 "$stage/zboard-zero-manage.sh" /usr/local/sbin/zboard-zero-manage; fi
+printf '%%s\n' %s > /var/lib/zerodenet/backups/latest
 trap - EXIT
 rm -rf "$stage"
 printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
-`, shellQuote(stage), shellQuote(generation), shellQuote(backup), shellQuote(binarySHA), kernelEventStateShell+kernelConfigurationShell)
+`, shellQuote(stage), shellQuote(generation), shellQuote(backup), shellQuote(binarySHA), kernelEventStateShell+kernelConfigurationShell, shellQuote(fmt.Sprintf("%d", operationID)))
+}
+
+func renderKernelPanelEnv(rawConfig []byte) []byte {
+	var doc struct {
+		API struct {
+			EventSinks []struct {
+				Tag      string `json:"tag"`
+				URL      string `json:"url"`
+				SourceID string `json:"source_id"`
+			} `json:"event_sinks"`
+		} `json:"api"`
+	}
+	if json.Unmarshal(rawConfig, &doc) != nil {
+		return nil
+	}
+	for _, sink := range doc.API.EventSinks {
+		if sink.Tag == "zboard" && strings.TrimSpace(sink.URL) != "" && strings.TrimSpace(sink.SourceID) != "" {
+			panelURL := strings.TrimSuffix(strings.TrimSpace(sink.URL), "/api/zero/events")
+			panelURL = strings.TrimRight(panelURL, "/")
+			if panelURL != "" {
+				return []byte(fmt.Sprintf("ZBOARD_PANEL_URL=%s\nZBOARD_SOURCE_ID=%s\n", panelURL, strings.TrimSpace(sink.SourceID)))
+			}
+		}
+	}
+	return nil
 }
 
 func BuildKernelRollbackScript(operationID uint) string {

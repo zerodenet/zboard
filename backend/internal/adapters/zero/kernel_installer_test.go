@@ -116,7 +116,7 @@ func TestKernelInstallerStagesAndActivatesThroughRemotePort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dialer.dials != 1 || len(session.runs) != 4 || len(session.uploads) != 5 || session.closed != 1 {
+	if dialer.dials != 1 || len(session.runs) != 4 || len(session.uploads) != 7 || session.closed != 1 {
 		t.Fatalf("dials=%d runs=%d uploads=%d closed=%d", dialer.dials, len(session.runs), len(session.uploads), session.closed)
 	}
 	if session.runs[0].privileged || !strings.Contains(session.runs[0].command, "/tmp/zboard-zero-stage-id") {
@@ -128,7 +128,15 @@ func TestKernelInstallerStagesAndActivatesThroughRemotePort(t *testing.T) {
 	if !session.runs[3].privileged || !strings.Contains(session.runs[3].command, "ZBOARD_KERNEL_ACTIVATED") {
 		t.Fatalf("activation command=%+v", session.runs[1])
 	}
-	want := []struct{ suffix, mode string }{{"/zero", "0700"}, {"/runtime.json", "0600"}, {"/zero.env", "0600"}, {"/zero.service", "0644"}, {"/cleanup-zero-node.sh", "0700"}}
+	want := []struct{ suffix, mode string }{
+		{"/zero", "0700"},
+		{"/runtime.json", "0600"},
+		{"/zero.env", "0600"},
+		{"/zero.service", "0644"},
+		{"/cleanup-zero-node.sh", "0700"},
+		{"/zboard-zero-manage.sh", "0700"},
+		{"/zboard-zero-maintenance@.service", "0644"},
+	}
 	for index, expected := range want {
 		if !strings.HasSuffix(session.uploads[index].path, expected.suffix) || session.uploads[index].mode != expected.mode {
 			t.Fatalf("upload[%d]=%+v", index, session.uploads[index])
