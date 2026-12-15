@@ -1,28 +1,35 @@
 #!/bin/sh
-# Unified Zero node installer, reverse-control maintenance executor, and rollback utility.
+# Unified Zero node installer, frozen maintenance.notify.v1 handoff executor,
+# rollback utility, and safe BBR manager.
 # Managed by ZBoard. Designed to be readable, auditable, modifiable, and standalone-usable.
 #
 # Subcommands:
-#   install         [--panel-url URL --node-id ID --bootstrap-token TOKEN]
+#   install         [--panel-url URL --node-id ID [--bootstrap-token TOKEN]]
 #                   [--stage-dir DIR --operation-id ID --expected-sha SHA [--panel-url URL] [--source-id ID] [--enable-bbr]]
-#   process-handoff Process pending Zero maintenance handoff requests under /var/lib/zerodenet/maintenance/requests
+#   process-handoff Process /var/lib/zerodenet/maintenance/v1/request.json and flush pending HTTPS reports
 #   maintain        <operation_id> [kind]
+#   flush-reports   Retry delivering any persisted pending HTTPS maintenance report
 #   rollback        <operation_id|latest>
 #   apply-bbr
 #   status          [operation_id]
 #
-# Environment overrides (mainly for isolated testing):
-#   ZERO_MANAGE_ROOT         Root filesystem prefix (default: empty / real root)
-#   ZERO_SYSTEMCTL_BIN       systemctl executable (default: systemctl)
-#   ZERO_CONTROL_SOCKET      Zero control socket path (default: /run/zerodenet/control.sock)
-#   ZERO_VERIFY_TIMEOUT      Seconds to wait for zero health check (default: 30)
-#   ZERO_CURL_INSECURE       Set to 1 to pass -k to curl (self-signed dev/intranet TLS)
-#   ZERO_SKIP_ROOT_CHECK     Set to 1 in unprivileged container test harness only
-#   ZERO_SKIP_PLATFORM_CHECK Set to 1 in non-Linux isolated test harness only
+# Environment overrides (testing / explicit dev use):
+#   ZBOARD_BOOTSTRAP_TOKEN     Preferred way to pass temporary bootstrap token (avoids ps CLI exposure)
+#   ZERO_MANAGE_ROOT           Root filesystem prefix (default: empty / real root)
+#   ZERO_SYSTEMCTL_BIN         systemctl executable (default: systemctl)
+#   ZERO_SYSCTL_BIN            sysctl executable (default: sysctl)
+#   ZERO_CONTROL_SOCKET        Zero control socket path (default: /run/zerodenet/control.sock)
+#   ZERO_VERIFY_TIMEOUT        Seconds to wait for zero health check (default: 30)
+#   ZERO_CURL_INSECURE         Set to 1 to pass -k to curl (explicit self-signed dev TLS only)
+#   ZERO_ENABLE_MAINTENANCE_DIR Set to 1 to force --maintenance-dir in zero.service (test harness)
+#   ZERO_SKIP_ROOT_CHECK       Set to 1 in unprivileged isolated test harness only
+#   ZERO_SKIP_PLATFORM_CHECK   Set to 1 in non-Linux isolated test harness only
 set -eu
+umask 077
 
 ROOT="${ZERO_MANAGE_ROOT:-}"
 SYSTEMCTL="${ZERO_SYSTEMCTL_BIN:-systemctl}"
+SYSCTL_BIN="${ZERO_SYSCTL_BIN:-sysctl}"
 CONTROL_SOCKET="${ZERO_CONTROL_SOCKET:-$ROOT/run/zerodenet/control.sock}"
 VERIFY_TIMEOUT="${ZERO_VERIFY_TIMEOUT:-30}"
 CURL_INSECURE="${ZERO_CURL_INSECURE:-0}"
@@ -37,11 +44,17 @@ ZERO_ENV="$ETC_DIR/zero.env"
 PANEL_ENV="$ETC_DIR/panel.env"
 VAR_DIR="$ROOT/var/lib/zerodenet"
 BACKUP_ROOT="$VAR_DIR/backups"
-MAINT_DIR="$VAR_DIR/maintenance"
-MAINT_REQ_DIR="$MAINT_DIR/requests"
-MAINT_STATUS_DIR="$MAINT_DIR/status"
+MAINT_ROOT="$VAR_DIR/maintenance"
+MAINT_V1_DIR="$MAINT_ROOT/v1"
+HANDOFF_LOCK="$MAINT_V1_DIR/handoff.lock"
+REQUEST_FILE="$MAINT_V1_DIR/request.json"
+RECEIPT_FILE="$MAINT_V1_DIR/receipt.json"
+BINDING_FILE="$MAINT_V1_DIR/binding.json"
+EXEC_DIR="$VAR_DIR/executor"
+EXEC_LOCK="$EXEC_DIR/executor.lock"
+PENDING_REPORT_FILE="$EXEC_DIR/pending-report.env"
+BBR_BACKUP_FILE="$VAR_DIR/bbr-backup.env"
 PUB_LOCK="$VAR_DIR/config-publication.lock"
-MAINT_LOCK="$VAR_DIR/maintenance.lock"
 EVENT_OUTBOX="$VAR_DIR/event-outbox.jsonl"
 EVENT_OWNER_FILE="$VAR_DIR/zboard-event-state.owner"
 UNIT_DIR="$ROOT/etc/systemd/system"
@@ -70,51 +83,88 @@ require_linux_x86_64() {
     [ "$arch" = "x86_64" ] || fail "unsupported architecture: $arch (x86_64 required)"
 }
 
+reject_symlink_path() {
+    rsp_path="$1"
+    [ ! -L "$rsp_path" ] || fail "refusing symlink at security-sensitive path: $rsp_path"
+}
+
+ensure_handoff_v1_dir() {
+    reject_symlink_path "$VAR_DIR"
+    reject_symlink_path "$MAINT_ROOT"
+    reject_symlink_path "$MAINT_V1_DIR"
+    mkdir -p "$VAR_DIR" "$MAINT_ROOT" "$MAINT_V1_DIR" "$EXEC_DIR"
+    chmod 0755 "$VAR_DIR" "$MAINT_ROOT" 2>/dev/null || true
+    chmod 0700 "$MAINT_V1_DIR" "$EXEC_DIR"
+}
+
 acquire_lock_file() {
-    lock_file="$1"
-    fd="$2"
-    wait_secs="$3"
+    alf_file="$1"
+    alf_fd="$2"
+    alf_wait="$3"
+    reject_symlink_path "$alf_file"
     if command -v flock >/dev/null 2>&1; then
-        eval "exec $fd>\"\$lock_file\""
-        flock -w "$wait_secs" "$fd"
+        eval "exec $alf_fd>\"\$alf_file\""
+        chmod 0600 "$alf_file" 2>/dev/null || true
+        flock -w "$alf_wait" "$alf_fd"
         return $?
     fi
-    lock_dir="${lock_file}.d"
-    waited=0
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        if [ "$waited" -ge "$wait_secs" ]; then
+    alf_dir="${alf_file}.d"
+    alf_waited=0
+    while ! mkdir "$alf_dir" 2>/dev/null; do
+        if [ "$alf_waited" -ge "$alf_wait" ]; then
             return 1
         fi
         sleep 1
-        waited=$((waited + 1))
+        alf_waited=$((alf_waited + 1))
     done
     return 0
 }
 
 release_lock_file() {
-    lock_file="$1"
+    rlf_file="$1"
     if ! command -v flock >/dev/null 2>&1; then
-        rmdir "${lock_file}.d" 2>/dev/null || true
+        rmdir "${rlf_file}.d" 2>/dev/null || true
+    fi
+}
+
+atomic_write_file() {
+    awf_dest="$1"
+    awf_mode="$2"
+    awf_content="$3"
+    awf_dir="${awf_dest%/*}"
+    awf_name="${awf_dest##*/}"
+    reject_symlink_path "$awf_dest"
+    mkdir -p "$awf_dir"
+    awf_tmp="$awf_dir/.${awf_name}.tmp.$$"
+    rm -f "$awf_tmp"
+    printf '%s' "$awf_content" > "$awf_tmp"
+    chmod "$awf_mode" "$awf_tmp"
+    if command -v sync >/dev/null 2>&1; then
+        sync "$awf_tmp" 2>/dev/null || true
+    fi
+    mv -f "$awf_tmp" "$awf_dest"
+    if command -v sync >/dev/null 2>&1; then
+        sync "$awf_dir" 2>/dev/null || true
     fi
 }
 
 atomic_symlink_replace() {
-    target="$1"
-    link_path="$2"
-    tmp_link="${link_path}.next.$$"
-    rm -f "$tmp_link"
-    if ln -sfn "$target" "$tmp_link" 2>/dev/null && mv -Tf "$tmp_link" "$link_path" 2>/dev/null; then
+    asr_target="$1"
+    asr_link="$2"
+    asr_tmp="${asr_link}.next.$$"
+    rm -f "$asr_tmp"
+    if ln -sfn "$asr_target" "$asr_tmp" 2>/dev/null && mv -Tf "$asr_tmp" "$asr_link" 2>/dev/null; then
         return 0
     fi
-    rm -f "$tmp_link"
-    ln -sfn "$target" "$link_path"
+    rm -f "$asr_tmp"
+    ln -sfn "$asr_target" "$asr_link"
 }
 
 detect_os() {
     if [ -r /etc/os-release ]; then
-        os_id=$(awk -F= '$1=="ID"{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
-        os_ver=$(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
-        printf '%s %s' "${os_id:-linux}" "${os_ver:-unknown}"
+        dos_id=$(awk -F= '$1=="ID"{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
+        dos_ver=$(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
+        printf '%s %s' "${dos_id:-linux}" "${dos_ver:-unknown}"
     else
         printf 'linux unknown'
     fi
@@ -136,127 +186,226 @@ detect_systemd() {
     fi
 }
 
-http_get_to_file() {
-    url="$1"
-    out="$2"
-    auth_header="${3:-}"
-    source_id="${4:-}"
-    if command -v curl >/dev/null 2>&1; then
-        set -- -fsSL --connect-timeout 15 --max-time 180
-        [ "$CURL_INSECURE" = "1" ] && set -- "$@" -k
-        [ -n "$auth_header" ] && set -- "$@" -H "Authorization: $auth_header"
-        [ -n "$source_id" ] && set -- "$@" -H "X-Zero-Source-Id: $source_id"
-        curl "$@" -o "$out" "$url"
-    elif command -v wget >/dev/null 2>&1; then
-        set -- -q -T 180
-        [ "$CURL_INSECURE" = "1" ] && set -- "$@" --no-check-certificate
-        [ -n "$auth_header" ] && set -- "$@" --header="Authorization: $auth_header"
-        [ -n "$source_id" ] && set -- "$@" --header="X-Zero-Source-Id: $source_id"
-        wget "$@" -O "$out" "$url"
-    else
-        fail "neither curl nor wget is available"
-    fi
-}
-
-http_post_kv() {
-    url="$1"
-    body="$2"
-    out="$3"
-    auth_header="${4:-}"
-    source_id="${5:-}"
-    if command -v curl >/dev/null 2>&1; then
-        set -- -fsSL --connect-timeout 15 --max-time 60 -X POST -H "Content-Type: text/plain; charset=utf-8"
-        [ "$CURL_INSECURE" = "1" ] && set -- "$@" -k
-        [ -n "$auth_header" ] && set -- "$@" -H "Authorization: $auth_header"
-        [ -n "$source_id" ] && set -- "$@" -H "X-Zero-Source-Id: $source_id"
-        curl "$@" --data-binary "$body" -o "$out" "$url"
-    elif command -v wget >/dev/null 2>&1; then
-        set -- -q -T 60 --header="Content-Type: text/plain; charset=utf-8" --post-data="$body"
-        [ "$CURL_INSECURE" = "1" ] && set -- "$@" --no-check-certificate
-        [ -n "$auth_header" ] && set -- "$@" --header="Authorization: $auth_header"
-        [ -n "$source_id" ] && set -- "$@" --header="X-Zero-Source-Id: $source_id"
-        wget "$@" -O "$out" "$url"
-    else
-        fail "neither curl nor wget is available"
-    fi
-}
-
-kv_get() {
-    file="$1"
-    key="$2"
-    awk -F= -v k="$key" '$1==k { sub(/^[^=]*=/, ""); print; exit }' "$file" 2>/dev/null || true
-}
-
-decode_b64_to_file() {
-    b64="$1"
-    dest="$2"
-    mode="$3"
-    if [ -z "$b64" ]; then
-        return 1
-    fi
-    printf '%s' "$b64" | base64 -d > "$dest"
-    chmod "$mode" "$dest"
-}
-
-json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
-}
-
-unix_now_ms() {
-    unm_sec="$(date +%s 2>/dev/null || printf '0')"
-    case "$unm_sec" in
-        ''|*[!0-9]*) printf '0' ;;
-        *) printf '%s000' "$unm_sec" ;;
-    esac
-}
-
 detect_installed_version() {
     if [ -x "$BIN_PATH" ]; then
         "$BIN_PATH" build_info 2>/dev/null | awk -F': ' '$1=="build_id"{print $2; exit}' | sed 's/^v//' || true
     fi
 }
 
-# Write executor status in the exact schema read by Zero's `maintenance.status`:
-#   <handoff_dir>/status/<operation_id>.json
-#   {operation_id, kind, state, updated_at_unix_ms, message, target_version, current_version}
-write_maintenance_status() {
-    wms_op_id="$1"
-    wms_kind="$2"
-    wms_state="$3"
-    wms_msg="${4:-}"
-    wms_err="${5:-}"
-    wms_target_ver="${6:-}"
-    install -d -m 0755 "$MAINT_DIR" "$MAINT_REQ_DIR" "$MAINT_STATUS_DIR"
-    wms_ts_ms="$(unix_now_ms)"
-    wms_cur_ver="$(detect_installed_version)"
-    wms_combined_msg="$wms_msg"
-    if [ -n "$wms_err" ]; then
-        if [ -n "$wms_combined_msg" ]; then
-            wms_combined_msg="$wms_combined_msg ($wms_err)"
-        else
-            wms_combined_msg="$wms_err"
+panel_url_to_control_ws_url() {
+    pu_raw="${1%/}"
+    case "$pu_raw" in
+        https://*) printf 'wss://%s/api/zero/control/ws' "${pu_raw#https://}" ;;
+        http://*)  printf 'ws://%s/api/zero/control/ws' "${pu_raw#http://}" ;;
+        *)         printf '' ;;
+    esac
+}
+
+http_get_to_file() {
+    hg_url="$1"
+    hg_out="$2"
+    hg_auth="${3:-}"
+    hg_src="${4:-}"
+    if command -v curl >/dev/null 2>&1; then
+        set -- -fsSL --connect-timeout 15 --max-time 180
+        [ "$CURL_INSECURE" = "1" ] && set -- "$@" -k
+        [ -n "$hg_auth" ] && set -- "$@" -H "Authorization: $hg_auth"
+        [ -n "$hg_src" ] && set -- "$@" -H "X-Zero-Source-Id: $hg_src"
+        curl "$@" -o "$hg_out" "$hg_url"
+    elif command -v wget >/dev/null 2>&1; then
+        set -- -q -T 180
+        [ "$CURL_INSECURE" = "1" ] && set -- "$@" --no-check-certificate
+        [ -n "$hg_auth" ] && set -- "$@" --header="Authorization: $hg_auth"
+        [ -n "$hg_src" ] && set -- "$@" --header="X-Zero-Source-Id: $hg_src"
+        wget "$@" -O "$hg_out" "$hg_url"
+    else
+        fail "neither curl nor wget is available"
+    fi
+}
+
+# Posts body to URL, prints HTTP status code to stdout on curl, returns 0 on 2xx or 409.
+http_post_kv_status() {
+    hp_url="$1"
+    hp_body="$2"
+    hp_out="$3"
+    hp_auth="${4:-}"
+    hp_src="${5:-}"
+    if command -v curl >/dev/null 2>&1; then
+        set -- -sS --connect-timeout 15 --max-time 60 -X POST -H "Content-Type: text/plain; charset=utf-8" -w '%{http_code}'
+        [ "$CURL_INSECURE" = "1" ] && set -- "$@" -k
+        [ -n "$hp_auth" ] && set -- "$@" -H "Authorization: $hp_auth"
+        [ -n "$hp_src" ] && set -- "$@" -H "X-Zero-Source-Id: $hp_src"
+        hp_code="$(curl "$@" --data-binary "$hp_body" -o "$hp_out" "$hp_url" 2>/dev/null || printf '000')"
+        printf '%s' "$hp_code"
+        case "$hp_code" in
+            2??) return 0 ;;
+            *)   return 1 ;;
+        esac
+    elif command -v wget >/dev/null 2>&1; then
+        set -- -q -T 60 --header="Content-Type: text/plain; charset=utf-8" --post-data="$hp_body"
+        [ "$CURL_INSECURE" = "1" ] && set -- "$@" --no-check-certificate
+        [ -n "$hp_auth" ] && set -- "$@" --header="Authorization: $hp_auth"
+        [ -n "$hp_src" ] && set -- "$@" --header="X-Zero-Source-Id: $hp_src"
+        if wget "$@" -O "$hp_out" "$hp_url"; then
+            printf '200'
+            return 0
+        fi
+        printf '000'
+        return 1
+    else
+        fail "neither curl nor wget is available"
+    fi
+}
+
+kv_get() {
+    kg_file="$1"
+    kg_key="$2"
+    awk -F= -v k="$kg_key" '$1==k { sub(/^[^=]*=/, ""); print; exit }' "$kg_file" 2>/dev/null || true
+}
+
+json_field() {
+    jf_file="$1"
+    jf_key="$2"
+    if [ ! -r "$jf_file" ]; then
+        return 0
+    fi
+    sed -n "s/.*\"$jf_key\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$jf_file" | head -n 1
+}
+
+decode_b64_to_file() {
+    db_b64="$1"
+    db_dest="$2"
+    db_mode="$3"
+    if [ -z "$db_b64" ]; then
+        return 1
+    fi
+    printf '%s' "$db_b64" | base64 -d > "$db_dest"
+    chmod "$db_mode" "$db_dest"
+}
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
+}
+
+is_canonical_op_id() {
+    case "${1:-}" in
+        ''|0|0*|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# Frozen contract: executor writes ONLY receipt.json inside /var/lib/zerodenet/maintenance/v1
+# under handoff.lock, NEVER writes `accepted`, and NEVER overwrites a newer request or
+# an already-terminal receipt for the same operation_id.
+write_handoff_receipt() {
+    whr_op_id="$1"
+    whr_kind="$2"
+    whr_state="$3"
+    case "$whr_state" in
+        running|succeeded|rolled_back|failed|rollback_failed) ;;
+        *) warn "refusing invalid executor receipt state: $whr_state"; return 1 ;;
+    esac
+    ensure_handoff_v1_dir
+    acquire_lock_file "$HANDOFF_LOCK" 7 20 || return 1
+
+    # Guard against overwriting newer requests or reverting committed terminal receipts.
+    if [ -r "$REQUEST_FILE" ]; then
+        whr_req_id="$(json_field "$REQUEST_FILE" operation_id)"
+        whr_req_kind="$(json_field "$REQUEST_FILE" kind)"
+        if [ -n "$whr_req_id" ] && [ "$whr_req_id" != "$whr_op_id" ]; then
+            release_lock_file "$HANDOFF_LOCK"
+            warn "request.json already moved to operation $whr_req_id; refusing late receipt for $whr_op_id"
+            return 1
+        fi
+        if [ -n "$whr_req_kind" ] && [ "$whr_req_kind" != "$whr_kind" ]; then
+            release_lock_file "$HANDOFF_LOCK"
+            warn "request.json kind mismatch ($whr_req_kind != $whr_kind)"
+            return 1
+        fi
+    else
+        # During bootstrap install (no Zero request.json yet), keep receipt inside executor dir only
+        # so Zero's v1/ directory never sees an orphan receipt without request.json!
+        release_lock_file "$HANDOFF_LOCK"
+        whr_payload=$(printf '{"operation_id":"%s","kind":"%s","state":"%s"}\n' \
+            "$(json_escape "$whr_op_id")" \
+            "$(json_escape "$whr_kind")" \
+            "$(json_escape "$whr_state")")
+        atomic_write_file "$EXEC_DIR/bootstrap-receipt.json" 0600 "$whr_payload"
+        return 0
+    fi
+
+    if [ -r "$RECEIPT_FILE" ]; then
+        whr_prev_id="$(json_field "$RECEIPT_FILE" operation_id)"
+        whr_prev_state="$(json_field "$RECEIPT_FILE" state)"
+        if [ "$whr_prev_id" = "$whr_op_id" ]; then
+            case "$whr_prev_state" in
+                succeeded|rolled_back|failed|rollback_failed)
+                    release_lock_file "$HANDOFF_LOCK"
+                    if [ "$whr_prev_state" = "$whr_state" ]; then
+                        return 0
+                    fi
+                    warn "refusing to overwrite terminal receipt ($whr_prev_state -> $whr_state) for operation $whr_op_id"
+                    return 1
+                    ;;
+            esac
         fi
     fi
-    wms_extra=""
-    if [ -n "$wms_target_ver" ]; then
-        wms_extra=$(printf '%s,"target_version":"%s"' "$wms_extra" "$(json_escape "$wms_target_ver")")
+
+    whr_payload=$(printf '{"operation_id":"%s","kind":"%s","state":"%s"}\n' \
+        "$(json_escape "$whr_op_id")" \
+        "$(json_escape "$whr_kind")" \
+        "$(json_escape "$whr_state")")
+    atomic_write_file "$RECEIPT_FILE" 0600 "$whr_payload"
+    release_lock_file "$HANDOFF_LOCK"
+    return 0
+}
+
+# Frozen contract: binding.json is written LAST after successful deployment,
+# only when no pending non-terminal operation exists; rebinding isolates old records.
+write_handoff_binding() {
+    whb_panel_url="$1"
+    whb_source_id="$2"
+    whb_ws_url="$(panel_url_to_control_ws_url "$whb_panel_url")"
+    if [ -z "$whb_ws_url" ] || [ -z "$whb_source_id" ]; then
+        return 0
     fi
-    if [ -n "$wms_cur_ver" ]; then
-        wms_extra=$(printf '%s,"current_version":"%s"' "$wms_extra" "$(json_escape "$wms_cur_ver")")
+    ensure_handoff_v1_dir
+    acquire_lock_file "$HANDOFF_LOCK" 7 20 || return 1
+
+    whb_new_payload=$(printf '{"url":"%s","source_id":"%s"}\n' \
+        "$(json_escape "$whb_ws_url")" \
+        "$(json_escape "$whb_source_id")")
+    if [ -r "$BINDING_FILE" ]; then
+        whb_old_url="$(json_field "$BINDING_FILE" url)"
+        whb_old_src="$(json_field "$BINDING_FILE" source_id)"
+        if [ "$whb_old_url" != "$whb_ws_url" ] || [ "$whb_old_src" != "$whb_source_id" ]; then
+            # Explicit rebind: refuse if a non-terminal maintenance operation is pending.
+            if [ -r "$REQUEST_FILE" ]; then
+                whb_req_id="$(json_field "$REQUEST_FILE" operation_id)"
+                whb_rec_id="$(json_field "$RECEIPT_FILE" operation_id)"
+                whb_rec_st="$(json_field "$RECEIPT_FILE" state)"
+                if [ "$whb_req_id" != "$whb_rec_id" ]; then
+                    release_lock_file "$HANDOFF_LOCK"
+                    warn "cannot rebind maintenance handoff while operation $whb_req_id is pending"
+                    return 1
+                fi
+                case "$whb_rec_st" in
+                    succeeded|rolled_back|failed) ;;
+                    *)
+                        release_lock_file "$HANDOFF_LOCK"
+                        warn "cannot rebind maintenance handoff while operation $whb_req_id is in state $whb_rec_st"
+                        return 1
+                        ;;
+                esac
+            fi
+            # Isolate previous binding's handoff records before writing new binding.
+            rm -f "$REQUEST_FILE" "$RECEIPT_FILE"
+        fi
     fi
-    wms_payload=$(printf '{"operation_id":"%s","kind":"%s","state":"%s","updated_at_unix_ms":%s,"message":"%s"%s}\n' \
-        "$(json_escape "$wms_op_id")" \
-        "$(json_escape "$wms_kind")" \
-        "$(json_escape "$wms_state")" \
-        "$wms_ts_ms" \
-        "$(json_escape "$wms_combined_msg")" \
-        "$wms_extra")
-    wms_tmp="$MAINT_STATUS_DIR/.$wms_op_id.json.tmp.$$"
-    printf '%s' "$wms_payload" > "$wms_tmp"
-    chmod 0644 "$wms_tmp"
-    mv -f "$wms_tmp" "$MAINT_STATUS_DIR/$wms_op_id.json"
-    cp -f "$MAINT_STATUS_DIR/$wms_op_id.json" "$wms_tmp"
-    mv -f "$wms_tmp" "$MAINT_STATUS_DIR/latest.json"
+
+    atomic_write_file "$BINDING_FILE" 0600 "$whb_new_payload"
+    release_lock_file "$HANDOFF_LOCK"
+    return 0
 }
 
 read_panel_env() {
@@ -277,77 +426,86 @@ write_panel_env() {
     wpe_url="$1"
     wpe_source="$2"
     install -d -m 0755 "$ETC_DIR"
-    wpe_tmp="$ETC_DIR/.panel.env.tmp.$$"
-    printf 'ZBOARD_PANEL_URL=%s\nZBOARD_SOURCE_ID=%s\n' "$wpe_url" "$wpe_source" > "$wpe_tmp"
-    chmod 0600 "$wpe_tmp"
-    mv -f "$wpe_tmp" "$PANEL_ENV"
+    atomic_write_file "$PANEL_ENV" 0600 "$(printf 'ZBOARD_PANEL_URL=%s\nZBOARD_SOURCE_ID=%s\n' "$wpe_url" "$wpe_source")"
+}
+
+zero_supports_maintenance_dir() {
+    zsmd_bin="${1:-$BIN_PATH}"
+    if [ "${ZERO_ENABLE_MAINTENANCE_DIR:-0}" = "1" ]; then
+        return 0
+    fi
+    if [ -x "$zsmd_bin" ] && "$zsmd_bin" run --help 2>&1 | grep -q -- '--maintenance-dir'; then
+        return 0
+    fi
+    return 1
 }
 
 write_maintenance_systemd_units() {
-    install -d -m 0755 "$UNIT_DIR" "$MAINT_DIR" "$MAINT_REQ_DIR" "$MAINT_STATUS_DIR"
-    cat > "$MAINT_PATH_UNIT.tmp.$$" <<'EOF'
-[Unit]
-Description=Watch Zero maintenance handoff requests
+    install -d -m 0755 "$UNIT_DIR"
+    ensure_handoff_v1_dir
+    atomic_write_file "$MAINT_PATH_UNIT" 0644 '[Unit]
+Description=Watch Zero maintenance.notify.v1 handoff request
 
 [Path]
-DirectoryNotEmpty=/var/lib/zerodenet/maintenance/requests
+PathChanged=/var/lib/zerodenet/maintenance/v1/request.json
+PathExists=/var/lib/zerodenet/executor/pending-report.env
 Unit=zboard-zero-maintenance.service
 
 [Install]
 WantedBy=multi-user.target
-EOF
-    chmod 0644 "$MAINT_PATH_UNIT.tmp.$$"
-    mv -f "$MAINT_PATH_UNIT.tmp.$$" "$MAINT_PATH_UNIT"
-
-    cat > "$MAINT_SVC_UNIT.tmp.$$" <<'EOF'
-[Unit]
-Description=ZBoard Zero maintenance handoff executor
+'
+    atomic_write_file "$MAINT_SVC_UNIT" 0644 '[Unit]
+Description=ZBoard Zero maintenance.notify.v1 handoff executor
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=|/var/lib/zerodenet/maintenance/v1/request.json
+ConditionPathExists=|/var/lib/zerodenet/executor/pending-report.env
 
 [Service]
 Type=oneshot
 User=root
 ExecStart=/usr/local/sbin/zboard-zero-manage process-handoff
-EOF
-    chmod 0644 "$MAINT_SVC_UNIT.tmp.$$"
-    mv -f "$MAINT_SVC_UNIT.tmp.$$" "$MAINT_SVC_UNIT"
+
+[Install]
+WantedBy=multi-user.target
+'
     rm -f "$LEGACY_MAINT_UNIT"
 }
 
 write_systemd_units() {
+    wsu_bin="${1:-$BIN_PATH}"
     install -d -m 0755 "$UNIT_DIR"
-    cat > "$ZERO_UNIT.tmp.$$" <<'EOF'
-[Unit]
-Description=Zero network kernel
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=root
-EnvironmentFile=/etc/zerodenet/zero.env
-RuntimeDirectory=zerodenet
-RuntimeDirectoryMode=0750
-ExecStart=/usr/local/bin/zero run --control-socket /run/zerodenet/control.sock /etc/zerodenet/current.json
-Restart=on-failure
-RestartSec=3s
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    chmod 0644 "$ZERO_UNIT.tmp.$$"
-    mv -f "$ZERO_UNIT.tmp.$$" "$ZERO_UNIT"
-
+    wsu_exec="/usr/local/bin/zero run --control-socket /run/zerodenet/control.sock /etc/zerodenet/current.json"
+    if zero_supports_maintenance_dir "$wsu_bin"; then
+        wsu_exec="/usr/local/bin/zero run --control-socket /run/zerodenet/control.sock --maintenance-dir /var/lib/zerodenet/maintenance/v1 /etc/zerodenet/current.json"
+    fi
+    atomic_write_file "$ZERO_UNIT" 0644 "$(printf '%s\n' \
+        '[Unit]' \
+        'Description=Zero network kernel' \
+        'After=network-online.target' \
+        'Wants=network-online.target' \
+        '' \
+        '[Service]' \
+        'Type=simple' \
+        'User=root' \
+        'EnvironmentFile=/etc/zerodenet/zero.env' \
+        'RuntimeDirectory=zerodenet' \
+        'RuntimeDirectoryMode=0750' \
+        "ExecStart=$wsu_exec" \
+        'Restart=on-failure' \
+        'RestartSec=3s' \
+        'LimitNOFILE=1048576' \
+        '' \
+        '[Install]' \
+        'WantedBy=multi-user.target')"
     write_maintenance_systemd_units
 }
 
 install_self_script() {
-    src="$1"
+    iss_src="$1"
     install -d -m 0755 "$ROOT/usr/local/sbin"
-    if [ -n "$src" ] && [ -r "$src" ] && [ "$src" != "$MANAGE_PATH" ]; then
-        install -m 0755 "$src" "$MANAGE_PATH.tmp.$$"
+    if [ -n "$iss_src" ] && [ -r "$iss_src" ] && [ "$iss_src" != "$MANAGE_PATH" ]; then
+        install -m 0755 "$iss_src" "$MANAGE_PATH.tmp.$$"
         mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH"
     fi
 }
@@ -397,7 +555,7 @@ restore_current_configuration() {
 
 verify_zero_healthy() {
     vzh_sha="${1:-}"
-    vzh_timeout="${2:-30}"
+    vzh_timeout="${2:-$VERIFY_TIMEOUT}"
     if [ -n "$vzh_sha" ]; then
         vzh_cur_sha="$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}')"
         [ "$vzh_cur_sha" = "$vzh_sha" ] || return 1
@@ -415,37 +573,98 @@ verify_zero_healthy() {
     return 1
 }
 
+# Safe, idempotent, rollback-capable BBR manager.
+# Preserves pre-existing user sysctl configurations, snapshots original runtime
+# values once into /var/lib/zerodenet/bbr-backup.env, verifies real effective
+# kernel values, and rolls back automatically on partial failure.
 apply_bbr_sysctl() {
     require_root
-    [ "$(uname -s)" = "Linux" ] || fail "BBR is only supported on Linux"
-    command -v sysctl >/dev/null 2>&1 || fail "sysctl not found"
-    available="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
-    if ! printf '%s\n' "$available" | tr ' ' '\n' | grep -qx bbr; then
+    if [ "${ZERO_SKIP_PLATFORM_CHECK:-0}" != "1" ]; then
+        [ "$(uname -s)" = "Linux" ] || fail "BBR is only supported on Linux"
+    fi
+    command -v "$SYSCTL_BIN" >/dev/null 2>&1 || {
+        warn "sysctl not found; skipping BBR activation"
+        return 1
+    }
+
+    bbr_cur_cc="$("$SYSCTL_BIN" -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
+    bbr_cur_qdisc="$("$SYSCTL_BIN" -n net.core.default_qdisc 2>/dev/null || true)"
+    bbr_target="$ROOT/etc/sysctl.d/99-zboard-bbr.conf"
+
+    # Idempotent check: if user already configured bbr+fq elsewhere, respect it without clobbering.
+    if [ "$bbr_cur_cc" = "bbr" ] && [ "$bbr_cur_qdisc" = "fq" ]; then
+        log "BBR already active (qdisc=fq, congestion_control=bbr); preserving existing configuration"
+        return 0
+    fi
+
+    bbr_avail="$("$SYSCTL_BIN" -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
+    if ! printf '%s\n' "$bbr_avail" | tr ' ' '\n' | grep -qx bbr; then
         if command -v modprobe >/dev/null 2>&1; then
             modprobe tcp_bbr >/dev/null 2>&1 || true
         fi
-        available="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
+        bbr_avail="$("$SYSCTL_BIN" -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
     fi
-    if ! printf '%s\n' "$available" | tr ' ' '\n' | grep -qx bbr; then
+    if ! printf '%s\n' "$bbr_avail" | tr ' ' '\n' | grep -qx bbr; then
         warn "kernel does not provide tcp_bbr; skipping BBR activation"
         return 1
     fi
-    target="$ROOT/etc/sysctl.d/99-zboard-bbr.conf"
-    install -d -m 0755 "$ROOT/etc/sysctl.d"
-    tmp="$(mktemp "$ROOT/etc/sysctl.d/.99-zboard-bbr.conf.XXXXXX")"
-    printf '%s\n' \
-        '# Managed by zboard. Manual changes may be replaced by the BBR system action.' \
+
+    # Snapshot original values once before first mutation.
+    install -d -m 0755 "$VAR_DIR" "$ROOT/etc/sysctl.d"
+    if [ ! -f "$BBR_BACKUP_FILE" ]; then
+        bbr_had_file=0
+        if [ -f "$bbr_target" ]; then
+            bbr_had_file=1
+            cp -a "$bbr_target" "$VAR_DIR/99-zboard-bbr.conf.orig"
+        fi
+        atomic_write_file "$BBR_BACKUP_FILE" 0600 "$(printf 'ORIG_CC=%s\nORIG_QDISC=%s\nHAD_MANAGED_FILE=%s\n' "$bbr_cur_cc" "$bbr_cur_qdisc" "$bbr_had_file")"
+    fi
+
+    bbr_prev_tmp=""
+    if [ -f "$bbr_target" ]; then
+        bbr_prev_tmp="$ROOT/etc/sysctl.d/.99-zboard-bbr.conf.prev.$$"
+        cp -a "$bbr_target" "$bbr_prev_tmp"
+    fi
+
+    atomic_write_file "$bbr_target" 0644 "$(printf '%s\n' \
+        '# Managed by zboard. Original values recorded in /var/lib/zerodenet/bbr-backup.env.' \
         'net.core.default_qdisc = fq' \
-        'net.ipv4.tcp_congestion_control = bbr' > "$tmp"
-    chmod 0644 "$tmp"
-    mv -f "$tmp" "$target"
-    sysctl -w net.core.default_qdisc=fq >/dev/null
-    sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null
-    log "BBR enabled (qdisc=fq, congestion_control=bbr)"
+        'net.ipv4.tcp_congestion_control = bbr')"
+
+    bbr_ok=1
+    if ! "$SYSCTL_BIN" -w net.core.default_qdisc=fq >/dev/null 2>&1; then
+        bbr_ok=0
+    fi
+    if [ "$bbr_ok" = "1" ] && ! "$SYSCTL_BIN" -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1; then
+        bbr_ok=0
+    fi
+    if [ "$bbr_ok" = "1" ]; then
+        bbr_new_cc="$("$SYSCTL_BIN" -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
+        bbr_new_qdisc="$("$SYSCTL_BIN" -n net.core.default_qdisc 2>/dev/null || true)"
+        if [ "$bbr_new_cc" != "bbr" ] || [ "$bbr_new_qdisc" != "fq" ]; then
+            bbr_ok=0
+        fi
+    fi
+
+    if [ "$bbr_ok" != "1" ]; then
+        warn "BBR sysctl activation failed or did not take effect; restoring previous sysctl state"
+        if [ -n "$bbr_prev_tmp" ] && [ -f "$bbr_prev_tmp" ]; then
+            mv -f "$bbr_prev_tmp" "$bbr_target"
+        else
+            rm -f "$bbr_target"
+        fi
+        [ -n "$bbr_cur_qdisc" ] && "$SYSCTL_BIN" -w "net.core.default_qdisc=$bbr_cur_qdisc" >/dev/null 2>&1 || true
+        [ -n "$bbr_cur_cc" ] && "$SYSCTL_BIN" -w "net.ipv4.tcp_congestion_control=$bbr_cur_cc" >/dev/null 2>&1 || true
+        return 1
+    fi
+
+    rm -f "$bbr_prev_tmp" 2>/dev/null || true
+    log "BBR verified active (qdisc=fq, congestion_control=bbr)"
+    return 0
 }
 
 # Core atomic staged installer/upgrader shared by bootstrap install, SSH install,
-# and reverse-control-link maintenance.
+# and frozen maintenance.notify.v1 reverse upgrades.
 activate_staged_generation() {
     act_stage="$1"
     act_op_id="$2"
@@ -456,6 +675,7 @@ activate_staged_generation() {
 
     act_generation="$GEN_DIR/$act_op_id.json"
     act_backup="$BACKUP_ROOT/$act_op_id"
+    act_stage_rec="$EXEC_DIR/stage-$act_op_id.env"
 
     act_actual_sha="$(sha256sum "$act_stage/zero" 2>/dev/null | awk '{print $1}')"
     if [ "$act_actual_sha" != "$act_expected_sha" ]; then
@@ -480,27 +700,43 @@ activate_staged_generation() {
         warn "staged zero binary failed build_info preflight"
         return 1
     fi
-    act_runtime_src="$act_stage/runtime.json"
-    if ! act_val_out=$("$act_stage/zero" validate "$act_runtime_src" 2>&1); then
-        if [ -r "$act_stage/runtime.compat.json" ] && printf '%s\n' "$act_val_out" | grep -qi 'maintenance'; then
-            warn "target Zero binary does not support api.maintenance; falling back to compatibility runtime config"
-            act_runtime_src="$act_stage/runtime.compat.json"
-            if ! "$act_stage/zero" validate "$act_runtime_src" >/dev/null; then
-                printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
-                return 1
-            fi
-        else
-            printf '%s\n' "$act_val_out" >&2
-            printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
-            return 1
-        fi
+    if ! "$act_stage/zero" validate "$act_stage/runtime.json" >/dev/null; then
+        printf 'ZBOARD_CONFIG_VALIDATION_REJECTED_CURRENT_UNCHANGED\n' >&2
+        return 1
     fi
 
-    install -d -m 0755 "$ROOT/usr/local/bin" "$GEN_DIR" "$BACKUP_ROOT" "$MAINT_DIR" "$MAINT_REQ_DIR" "$MAINT_STATUS_DIR" "$ROOT/usr/local/sbin" || return 1
+    install -d -m 0755 "$ROOT/usr/local/bin" "$GEN_DIR" "$BACKUP_ROOT" "$ROOT/usr/local/sbin" || return 1
+    ensure_handoff_v1_dir
     acquire_lock_file "$PUB_LOCK" 9 20 || {
         warn "failed to acquire publication lock $PUB_LOCK"
         return 1
     }
+
+    # Crash-recovery guard: if this exact operation_id ALREADY switched the binary
+    # and config before an executor restart, verify live health rather than switching twice!
+    if [ -r "$act_stage_rec" ] && [ "$(kv_get "$act_stage_rec" STAGE)" = "switched" ] && [ "$(kv_get "$act_stage_rec" TARGET_SHA)" = "$act_expected_sha" ]; then
+        log "resuming post-switch verification for operation $act_op_id without repeating binary swap"
+        if verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
+            if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
+                write_handoff_binding "$act_panel_url" "$act_source_id" || true
+            fi
+            rm -f "$act_stage_rec"
+            printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
+            release_lock_file "$PUB_LOCK"
+            printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
+            return 0
+        fi
+        warn "resumed operation $act_op_id is unhealthy; attempting automatic rollback"
+        rm -f "$act_stage_rec"
+        if rollback_generation_unlocked "$act_op_id"; then
+            release_lock_file "$PUB_LOCK"
+            printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
+            return 2
+        fi
+        release_lock_file "$PUB_LOCK"
+        printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
+        return 3
+    fi
 
     install -d -m 0700 "$act_backup"
     act_had_bin=0; act_had_env=0; act_had_service=0; act_old_active=0; act_old_enabled=0
@@ -516,34 +752,30 @@ activate_staged_generation() {
     printf '%s\n' "$act_old_active" > "$act_backup/old_active"
     printf '%s\n' "$act_old_enabled" > "$act_backup/old_enabled"
 
-    # Optional event-state owner marker (preserve on same panel+source, isolate on foreign owner)
+    # Event-state ownership isolation (preserve on same panel+source, isolate on foreign owner).
     if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
         act_owner_hash="$(printf '["%s/api/zero/events","%s"]' "${act_panel_url%/}" "$act_source_id" | sha256sum | awk '{print $1}')"
         if [ -f "$EVENT_OWNER_FILE" ] && [ "$(cat "$EVENT_OWNER_FILE")" != "$act_owner_hash" ]; then
             cp -p "$EVENT_OWNER_FILE" "$act_backup/event-state.owner"
             if [ -f "$EVENT_OUTBOX" ]; then
-                "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
+                if [ -x "$act_stage/cleanup-zero-node.sh" ]; then
+                    sh "$act_stage/cleanup-zero-node.sh" stop --yes >/dev/null 2>&1 || "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
+                else
+                    "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
+                fi
                 mv "$EVENT_OUTBOX" "$act_backup/event-state.outbox"
             fi
         fi
-        printf '%s\n' "$act_owner_hash" > "$EVENT_OWNER_FILE.next"
-        chmod 0600 "$EVENT_OWNER_FILE.next"
-        mv -f "$EVENT_OWNER_FILE.next" "$EVENT_OWNER_FILE"
+        atomic_write_file "$EVENT_OWNER_FILE" 0600 "$(printf '%s\n' "$act_owner_hash")"
     fi
 
     install -m 0755 "$act_stage/zero" "$BIN_PATH.next"
     mv -f "$BIN_PATH.next" "$BIN_PATH"
-    install -m 0600 "$act_runtime_src" "$act_generation"
+    install -m 0600 "$act_stage/runtime.json" "$act_generation"
     if [ -f "$act_stage/zero.env" ]; then
         install -m 0600 "$act_stage/zero.env" "$ZERO_ENV"
     fi
-    if [ -f "$act_stage/zero.service" ]; then
-        install -d -m 0755 "$UNIT_DIR"
-        install -m 0644 "$act_stage/zero.service" "$ZERO_UNIT"
-        write_maintenance_systemd_units
-    else
-        write_systemd_units
-    fi
+    write_systemd_units "$BIN_PATH"
     if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
         write_panel_env "$act_panel_url" "$act_source_id"
     fi
@@ -556,12 +788,16 @@ activate_staged_generation() {
     fi
 
     atomic_symlink_replace "$act_generation" "$CURRENT_LINK"
+    atomic_write_file "$act_stage_rec" 0600 "$(printf 'STAGE=switched\nTARGET_SHA=%s\n' "$act_expected_sha")"
 
     "$SYSTEMCTL" daemon-reload
     "$SYSTEMCTL" enable zero >/dev/null 2>&1 || true
     "$SYSTEMCTL" enable --now zboard-zero-maintenance.path >/dev/null 2>&1 || "$SYSTEMCTL" enable zboard-zero-maintenance.path >/dev/null 2>&1 || true
+    "$SYSTEMCTL" enable zboard-zero-maintenance.service >/dev/null 2>&1 || true
+
     if ! "$SYSTEMCTL" restart zero || ! verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
         warn "new Zero generation failed health verification; attempting automatic rollback"
+        rm -f "$act_stage_rec"
         if rollback_generation_unlocked "$act_op_id"; then
             release_lock_file "$PUB_LOCK"
             printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
@@ -572,6 +808,11 @@ activate_staged_generation() {
         return 3
     fi
 
+    # Frozen contract: write binding.json LAST after deployment succeeds!
+    if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
+        write_handoff_binding "$act_panel_url" "$act_source_id" || warn "failed to update maintenance binding.json"
+    fi
+    rm -f "$act_stage_rec"
     printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
     release_lock_file "$PUB_LOCK"
     printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
@@ -652,6 +893,50 @@ cmd_rollback() {
     printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
 }
 
+persist_pending_report() {
+    ppr_op_id="$1"
+    ppr_status="$2"
+    ppr_msg="$3"
+    ppr_err="$4"
+    ppr_os="$5"
+    ppr_arch="$6"
+    ppr_libc="$7"
+    ppr_ver="$8"
+    ppr_sha="$9"
+    shift 9
+    ppr_cfg_sha="$1"
+    ensure_handoff_v1_dir
+    ppr_content=$(printf 'OP_ID=%s\nSTATUS=%s\nMESSAGE=%s\nERROR=%s\nPLATFORM_OS=%s\nARCHITECTURE=%s\nLIBC=%s\nINSTALLED_VERSION=%s\nINSTALLED_SHA256=%s\nAPPLIED_CONFIG_SHA256=%s\n' \
+        "$ppr_op_id" \
+        "$ppr_status" \
+        "$(printf '%s' "$ppr_msg" | tr '\n\r' '  ')" \
+        "$(printf '%s' "$ppr_err" | tr '\n\r' '  ')" \
+        "$(printf '%s' "$ppr_os" | tr '\n\r' '  ')" \
+        "$(printf '%s' "$ppr_arch" | tr '\n\r' '  ')" \
+        "$(printf '%s' "$ppr_libc" | tr '\n\r' '  ')" \
+        "$ppr_ver" \
+        "$ppr_sha" \
+        "$ppr_cfg_sha")
+    atomic_write_file "$PENDING_REPORT_FILE" 0600 "$ppr_content"
+}
+
+deliver_report_payload() {
+    drp_panel_url="$1"
+    drp_source_id="$2"
+    drp_api_key="$3"
+    drp_op_id="$4"
+    drp_body="$5"
+    drp_tmp="$(mktemp)"
+    drp_code="$(http_post_kv_status "${drp_panel_url%/}/api/zero/maintenance/operations/$drp_op_id/report" "$drp_body" "$drp_tmp" "Bearer $drp_api_key" "$drp_source_id" || true)"
+    rm -f "$drp_tmp"
+    case "$drp_code" in
+        2??|409) return 0 ;;
+        *)       return 1 ;;
+    esac
+}
+
+# Durable HTTPS report sender: for terminal states, persists pending-report.env
+# FIRST so network outages or panel restarts never drop the final report.
 report_operation_status() {
     ros_panel_url="$1"
     ros_source_id="$2"
@@ -661,29 +946,80 @@ report_operation_status() {
     ros_message="${6:-}"
     ros_err="${7:-}"
 
-    ros_ver=""
+    ros_ver="$(detect_installed_version)"
     ros_sha=""
     ros_cfg_sha=""
-    if [ -x "$BIN_PATH" ]; then
-        ros_ver=$("$BIN_PATH" build_info 2>/dev/null | awk -F': ' '$1=="build_id"{print $2; exit}' || true)
+    if [ -r "$BIN_PATH" ]; then
         ros_sha=$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}' || true)
     fi
-    if [ -f "$CURRENT_LINK" ]; then
+    if [ -r "$CURRENT_LINK" ]; then
         ros_cfg_sha=$(sha256sum "$CURRENT_LINK" 2>/dev/null | awk '{print $1}' || true)
     fi
+    ros_os="$(detect_os)"
+    ros_arch="$(detect_arch)"
+    ros_libc="$(detect_libc)"
+
+    case "$ros_status" in
+        succeeded|rolled_back|failed|rollback_failed)
+            persist_pending_report "$ros_op_id" "$ros_status" "$ros_message" "$ros_err" "$ros_os" "$ros_arch" "$ros_libc" "$ros_ver" "$ros_sha" "$ros_cfg_sha"
+            ;;
+    esac
+
     ros_body=$(printf 'status=%s\nmessage=%s\nerror=%s\nplatform_os=%s\narchitecture=%s\nlibc=%s\ninstalled_version=%s\ninstalled_sha256=%s\napplied_config_sha256=%s\n' \
         "$ros_status" \
         "$(printf '%s' "$ros_message" | tr '\n\r' '  ')" \
         "$(printf '%s' "$ros_err" | tr '\n\r' '  ')" \
-        "$(detect_os)" \
-        "$(detect_arch)" \
-        "$(detect_libc)" \
+        "$ros_os" \
+        "$ros_arch" \
+        "$ros_libc" \
         "$ros_ver" \
         "$ros_sha" \
         "$ros_cfg_sha")
-    ros_tmp="$(mktemp)"
-    http_post_kv "${ros_panel_url%/}/api/zero/maintenance/operations/$ros_op_id/report" "$ros_body" "$ros_tmp" "Bearer $ros_api_key" "$ros_source_id" >/dev/null 2>&1 || true
-    rm -f "$ros_tmp"
+
+    if deliver_report_payload "$ros_panel_url" "$ros_source_id" "$ros_api_key" "$ros_op_id" "$ros_body"; then
+        case "$ros_status" in
+            succeeded|rolled_back|failed|rollback_failed)
+                rm -f "$PENDING_REPORT_FILE"
+                ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
+flush_pending_reports_unlocked() {
+    [ -r "$PENDING_REPORT_FILE" ] || return 0
+    [ -r "$PANEL_ENV" ] && [ -r "$ZERO_ENV" ] || return 1
+    read_panel_env
+    read_connector_key
+    fpr_op_id="$(kv_get "$PENDING_REPORT_FILE" OP_ID)"
+    fpr_status="$(kv_get "$PENDING_REPORT_FILE" STATUS)"
+    [ -n "$fpr_op_id" ] && [ -n "$fpr_status" ] || { rm -f "$PENDING_REPORT_FILE"; return 0; }
+    fpr_body=$(printf 'status=%s\nmessage=%s\nerror=%s\nplatform_os=%s\narchitecture=%s\nlibc=%s\ninstalled_version=%s\ninstalled_sha256=%s\napplied_config_sha256=%s\n' \
+        "$fpr_status" \
+        "$(kv_get "$PENDING_REPORT_FILE" MESSAGE)" \
+        "$(kv_get "$PENDING_REPORT_FILE" ERROR)" \
+        "$(kv_get "$PENDING_REPORT_FILE" PLATFORM_OS)" \
+        "$(kv_get "$PENDING_REPORT_FILE" ARCHITECTURE)" \
+        "$(kv_get "$PENDING_REPORT_FILE" LIBC)" \
+        "$(kv_get "$PENDING_REPORT_FILE" INSTALLED_VERSION)" \
+        "$(kv_get "$PENDING_REPORT_FILE" INSTALLED_SHA256)" \
+        "$(kv_get "$PENDING_REPORT_FILE" APPLIED_CONFIG_SHA256)")
+    if deliver_report_payload "$ZBOARD_PANEL_URL" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$fpr_op_id" "$fpr_body"; then
+        rm -f "$PENDING_REPORT_FILE"
+        log "flushed pending maintenance report for operation $fpr_op_id ($fpr_status)"
+        return 0
+    fi
+    warn "pending maintenance report for operation $fpr_op_id still awaiting panel connectivity"
+    return 1
+}
+
+cmd_flush_reports() {
+    require_root
+    ensure_handoff_v1_dir
+    acquire_lock_file "$EXEC_LOCK" 8 30 || fail "failed to acquire executor lock $EXEC_LOCK"
+    trap 'release_lock_file "$EXEC_LOCK"' EXIT
+    flush_pending_reports_unlocked
 }
 
 cmd_install() {
@@ -692,7 +1028,7 @@ cmd_install() {
 
     panel_url=""
     node_id=""
-    bootstrap_token=""
+    bootstrap_token="${ZBOARD_BOOTSTRAP_TOKEN:-}"
     stage_dir=""
     operation_id=""
     expected_sha=""
@@ -715,11 +1051,15 @@ cmd_install() {
         esac
     done
 
-    # Mode A: Pre-staged local/SSH installation (reused by SSH KernelInstaller).
+    # Mode A: Pre-staged local/SSH installation (unified with KernelInstaller).
     if [ -n "$stage_dir" ]; then
         [ -n "$operation_id" ] || fail "--operation-id is required with --stage-dir"
         [ -n "$expected_sha" ] || fail "--expected-sha is required with --stage-dir"
         install_self_script "$self_script"
+        if [ -r "$stage_dir/panel.env" ]; then
+            [ -n "$panel_url" ] || panel_url="$(kv_get "$stage_dir/panel.env" ZBOARD_PANEL_URL)"
+            [ -n "$source_id" ] || source_id="$(kv_get "$stage_dir/panel.env" ZBOARD_SOURCE_ID)"
+        fi
         activate_staged_generation "$stage_dir" "$operation_id" "$expected_sha" "$panel_url" "$source_id" "$VERIFY_TIMEOUT"
         if [ "$enable_bbr" = "1" ]; then
             apply_bbr_sysctl || true
@@ -727,12 +1067,13 @@ cmd_install() {
         return 0
     fi
 
-    # Mode B: One-line panel bootstrap installation (免 SSH).
+    # Mode B: One-line panel bootstrap installation (SSH-free).
     [ -n "$panel_url" ] || fail "--panel-url is required"
-    [ -n "$bootstrap_token" ] || fail "--bootstrap-token is required"
+    [ -n "$bootstrap_token" ] || fail "--bootstrap-token or ZBOARD_BOOTSTRAP_TOKEN is required"
     panel_url="${panel_url%/}"
 
     stage="$(mktemp -d "${TMPDIR:-/tmp}/zboard-zero-bootstrap.XXXXXX")"
+    chmod 0700 "$stage"
     trap 'rm -rf "$stage"' EXIT
 
     log "detecting host environment..."
@@ -745,8 +1086,10 @@ cmd_install() {
     log "redeeming temporary bootstrap token with $panel_url..."
     redeem_req=$(printf 'node_id=%s\nplatform_os=%s\narchitecture=%s\nlibc=%s\nsystemd=%s\n' \
         "$node_id" "$host_os" "$host_arch" "$host_libc" "$host_systemd")
-    http_post_kv "$panel_url/api/zero/bootstrap/redeem?format=env" "$redeem_req" "$stage/bundle.env" "Bearer $bootstrap_token" "" \
-        || fail "failed to redeem bootstrap token (expired, already used, or panel unreachable)"
+    if ! http_post_kv_status "$panel_url/api/zero/bootstrap/redeem?format=env" "$redeem_req" "$stage/bundle.env" "Bearer $bootstrap_token" "" >/dev/null; then
+        fail "failed to redeem bootstrap token (expired, already used, or panel unreachable)"
+    fi
+    unset bootstrap_token ZBOARD_BOOTSTRAP_TOKEN || true
 
     op_id="$(kv_get "$stage/bundle.env" OPERATION_ID)"
     source_id="$(kv_get "$stage/bundle.env" SOURCE_ID)"
@@ -756,18 +1099,15 @@ cmd_install() {
     connector_key="$(kv_get "$stage/bundle.env" CONNECTOR_KEY)"
     bundle_bbr="$(kv_get "$stage/bundle.env" ENABLE_BBR)"
     runtime_b64="$(kv_get "$stage/bundle.env" RUNTIME_CONFIG_B64)"
-    runtime_compat_b64="$(kv_get "$stage/bundle.env" RUNTIME_CONFIG_COMPAT_B64)"
     cleanup_b64="$(kv_get "$stage/bundle.env" CLEANUP_SCRIPT_B64)"
     manage_b64="$(kv_get "$stage/bundle.env" MANAGE_SCRIPT_B64)"
+    rm -f "$stage/bundle.env"
 
     [ -n "$op_id" ] && [ -n "$source_id" ] && [ -n "$artifact_url" ] && [ -n "$artifact_sha" ] && [ -n "$connector_key" ] \
         || fail "bootstrap bundle from panel was incomplete"
     [ "$bundle_bbr" = "1" ] && enable_bbr="1"
 
     decode_b64_to_file "$runtime_b64" "$stage/runtime.json" 0600 || fail "invalid runtime configuration in bootstrap bundle"
-    if [ -n "$runtime_compat_b64" ]; then
-        decode_b64_to_file "$runtime_compat_b64" "$stage/runtime.compat.json" 0600 || true
-    fi
     if [ -n "$cleanup_b64" ]; then
         decode_b64_to_file "$cleanup_b64" "$stage/cleanup-zero-node.sh" 0700 || true
     fi
@@ -780,16 +1120,15 @@ cmd_install() {
     printf 'ZERO_PANEL_API_KEY=%s\n' "$connector_key" > "$stage/zero.env"
     chmod 0600 "$stage/zero.env"
 
-    write_maintenance_status "$op_id" "kernel_update" "running" "downloading Zero $version" "" "$version"
-    report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "running" "downloading Zero $version"
+    write_handoff_receipt "$op_id" "kernel_update" "running" || true
+    report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "running" "downloading Zero $version" || true
 
     log "downloading Zero $version ($artifact_sha)..."
-    http_get_to_file "$artifact_url" "$stage/zero" "Bearer $connector_key" "$source_id" \
-        || {
-            write_maintenance_status "$op_id" "kernel_update" "failed" "" "failed to download Zero artifact" "$version"
-            report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "failed" "" "failed to download Zero artifact"
-            fail "failed to download Zero artifact"
-        }
+    if ! http_get_to_file "$artifact_url" "$stage/zero" "Bearer $connector_key" "$source_id"; then
+        write_handoff_receipt "$op_id" "kernel_update" "failed" || true
+        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "failed" "" "failed to download Zero artifact" || true
+        fail "failed to download Zero artifact"
+    fi
 
     log "installing and activating Zero $version..."
     rc=0
@@ -798,90 +1137,83 @@ cmd_install() {
         if [ "$enable_bbr" = "1" ]; then
             apply_bbr_sysctl || true
         fi
-        write_maintenance_status "$op_id" "kernel_update" "succeeded" "Zero $version installed and healthy" "" "$version"
-        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "succeeded" "Zero $version installed and healthy"
+        write_handoff_receipt "$op_id" "kernel_update" "succeeded" || true
+        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "succeeded" "Zero $version installed and healthy" || true
         log "Zero $version is running and connected to $panel_url (source_id=$source_id)"
         return 0
     elif [ "$rc" = "2" ]; then
-        write_maintenance_status "$op_id" "kernel_update" "rolled_back" "health check failed; previous generation restored" "new Zero failed health check" "$version"
-        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "rolled_back" "health check failed; previous generation restored" "new Zero failed health check"
+        write_handoff_receipt "$op_id" "kernel_update" "rolled_back" || true
+        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "rolled_back" "health check failed; previous generation restored" "new Zero failed health check" || true
         fail "Zero $version failed health check; previous generation was restored"
     elif [ "$rc" = "3" ]; then
-        write_maintenance_status "$op_id" "kernel_update" "rollback_failed" "" "activation failed and rollback did not restore healthy Zero" "$version"
-        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "rollback_failed" "" "activation failed and rollback did not restore healthy Zero"
+        write_handoff_receipt "$op_id" "kernel_update" "rollback_failed" || true
+        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "rollback_failed" "" "activation failed and rollback did not restore healthy Zero" || true
         fail "Zero $version activation failed and automatic rollback failed"
     else
-        write_maintenance_status "$op_id" "kernel_update" "failed" "" "validation or preflight failed before switching runtime" "$version"
-        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "failed" "" "validation or preflight failed before switching runtime"
+        write_handoff_receipt "$op_id" "kernel_update" "failed" || true
+        report_operation_status "$panel_url" "$source_id" "$connector_key" "$op_id" "failed" "" "validation or preflight failed before switching runtime" || true
         fail "Zero $version preflight/validation failed; current runtime untouched"
     fi
-}
-
-cleanup_handoff_request() {
-    chr_op_id="$1"
-    rm -f "$MAINT_REQ_DIR/$chr_op_id.json"
-}
-
-read_recorded_maintenance_state() {
-    rrms_file="$1"
-    if [ ! -r "$rrms_file" ]; then
-        return 0
-    fi
-    rrms_val=$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rrms_file" | head -n 1)
-    if [ -z "$rrms_val" ]; then
-        rrms_val=$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rrms_file" | head -n 1)
-    fi
-    printf '%s' "$rrms_val"
 }
 
 cmd_maintain_unlocked() {
     op_id="${1:-}"
     kind="${2:-kernel_update}"
-    case "$op_id" in
-        ''|*[!0-9]*) fail "operation_id must be a canonical positive decimal integer" ;;
-    esac
+    is_canonical_op_id "$op_id" || fail "operation_id must be a canonical positive decimal integer"
+    [ "$kind" = "kernel_update" ] || fail "unsupported maintenance kind: $kind"
 
-    # Idempotency guard: if this exact operation_id already finished, re-report and exit 0.
-    prev_state="$(read_recorded_maintenance_state "$MAINT_STATUS_DIR/$op_id.json")"
-    case "$prev_state" in
-        succeeded|rolled_back|failed|rollback_failed)
-            log "operation $op_id already reached terminal state ($prev_state); skipping duplicate execution"
-            cleanup_handoff_request "$op_id"
-            if [ -r "$PANEL_ENV" ] && [ -r "$ZERO_ENV" ]; then
-                read_panel_env
-                read_connector_key
-                report_operation_status "$ZBOARD_PANEL_URL" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "$prev_state" "idempotent replay of terminal state"
-            fi
-            return 0
-            ;;
-    esac
+    # Idempotency guard against existing receipt.json for the exact same operation_id.
+    if [ -r "$RECEIPT_FILE" ] && [ "$(json_field "$RECEIPT_FILE" operation_id)" = "$op_id" ]; then
+        prev_state="$(json_field "$RECEIPT_FILE" state)"
+        case "$prev_state" in
+            succeeded|rolled_back|failed|rollback_failed)
+                log "operation $op_id already reached terminal state ($prev_state); skipping duplicate execution"
+                flush_pending_reports_unlocked || true
+                return 0
+                ;;
+        esac
+    fi
 
     read_panel_env
     read_connector_key
     panel_url="${ZBOARD_PANEL_URL%/}"
 
-    write_maintenance_status "$op_id" "$kind" "running" "fetching maintenance plan"
-    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "fetching maintenance plan"
+    # Verify binding.json matches panel.env before producing any side effect.
+    if [ -r "$BINDING_FILE" ]; then
+        bind_url="$(json_field "$BINDING_FILE" url)"
+        bind_src="$(json_field "$BINDING_FILE" source_id)"
+        want_ws="$(panel_url_to_control_ws_url "$panel_url")"
+        if [ -n "$bind_url" ] && [ "$bind_url" != "$want_ws" ]; then
+            fail "binding.json URL ($bind_url) does not match panel.env ($want_ws)"
+        fi
+        if [ -n "$bind_src" ] && [ "$bind_src" != "$ZBOARD_SOURCE_ID" ]; then
+            fail "binding.json source_id ($bind_src) does not match panel.env ($ZBOARD_SOURCE_ID)"
+        fi
+    fi
+
+    # Frozen contract: persist `running` to receipt.json BEFORE any side effect!
+    if ! write_handoff_receipt "$op_id" "$kind" "running"; then
+        warn "unable to transition receipt.json to running for operation $op_id"
+        return 1
+    fi
+    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "fetching maintenance plan" || true
 
     stage="$(mktemp -d "${TMPDIR:-/tmp}/zboard-zero-maint.XXXXXX")"
+    chmod 0700 "$stage"
 
     if ! http_get_to_file "$panel_url/api/zero/maintenance/operations/$op_id/plan?format=env" "$stage/plan.env" "Bearer $ZERO_PANEL_API_KEY" "$ZBOARD_SOURCE_ID"; then
         rm -rf "$stage"
-        write_maintenance_status "$op_id" "$kind" "failed" "" "failed to fetch maintenance plan from ZBoard"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "failed to fetch maintenance plan from ZBoard"
-        cleanup_handoff_request "$op_id"
+        write_handoff_receipt "$op_id" "$kind" "failed" || true
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "failed to fetch maintenance plan from ZBoard" || true
         return 1
     fi
 
-    plan_kind="$(kv_get "$stage/plan.env" KIND)"
-    [ -n "$plan_kind" ] && kind="$plan_kind"
     action="$(kv_get "$stage/plan.env" ACTION)"
     version="$(kv_get "$stage/plan.env" DESIRED_VERSION)"
     desired_sha="$(kv_get "$stage/plan.env" DESIRED_SHA256)"
     artifact_url="$(kv_get "$stage/plan.env" ARTIFACT_URL)"
     rollback_target="$(kv_get "$stage/plan.env" ROLLBACK_TARGET_OPERATION_ID)"
     runtime_b64="$(kv_get "$stage/plan.env" RUNTIME_CONFIG_B64)"
-    runtime_compat_b64="$(kv_get "$stage/plan.env" RUNTIME_CONFIG_COMPAT_B64)"
     manage_b64="$(kv_get "$stage/plan.env" MANAGE_SCRIPT_B64)"
 
     if [ -n "$manage_b64" ]; then
@@ -890,94 +1222,78 @@ cmd_maintain_unlocked() {
 
     if [ "$action" = "rollback" ]; then
         target_id="${rollback_target:-latest}"
-        write_maintenance_status "$op_id" "$kind" "running" "rolling back to backup $target_id"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "rolling back to backup $target_id"
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "rolling back to backup $target_id" || true
         acquire_lock_file "$PUB_LOCK" 9 20 || {
             rm -rf "$stage"
-            write_maintenance_status "$op_id" "$kind" "rollback_failed" "" "failed to acquire publication lock"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to acquire publication lock"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "rollback_failed" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to acquire publication lock" || true
             return 1
         }
         if rollback_generation_unlocked "$target_id"; then
             release_lock_file "$PUB_LOCK"
             rm -rf "$stage"
-            write_maintenance_status "$op_id" "$kind" "succeeded" "rolled back to backup $target_id"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "rolled back to backup $target_id"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "succeeded" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "rolled back to backup $target_id" || true
             log "rollback to $target_id succeeded"
             return 0
         fi
         release_lock_file "$PUB_LOCK"
         rm -rf "$stage"
-        write_maintenance_status "$op_id" "$kind" "rollback_failed" "" "failed to restore backup $target_id"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to restore backup $target_id"
-        cleanup_handoff_request "$op_id"
+        write_handoff_receipt "$op_id" "$kind" "rollback_failed" || true
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to restore backup $target_id" || true
         return 1
     fi
 
     if [ -z "$artifact_url" ] || [ -z "$desired_sha" ] || [ -z "$runtime_b64" ]; then
         rm -rf "$stage"
-        write_maintenance_status "$op_id" "$kind" "failed" "" "maintenance plan missing artifact or runtime config" "$version"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "maintenance plan missing artifact or runtime config"
-        cleanup_handoff_request "$op_id"
+        write_handoff_receipt "$op_id" "$kind" "failed" || true
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "maintenance plan missing artifact or runtime config" || true
         return 1
     fi
 
     if ! decode_b64_to_file "$runtime_b64" "$stage/runtime.json" 0600; then
         rm -rf "$stage"
-        write_maintenance_status "$op_id" "$kind" "failed" "" "invalid runtime config encoding" "$version"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "invalid runtime config encoding"
-        cleanup_handoff_request "$op_id"
+        write_handoff_receipt "$op_id" "$kind" "failed" || true
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "invalid runtime config encoding" || true
         return 1
     fi
-    if [ -n "$runtime_compat_b64" ]; then
-        decode_b64_to_file "$runtime_compat_b64" "$stage/runtime.compat.json" 0600 || true
-    fi
 
-    write_maintenance_status "$op_id" "$kind" "running" "downloading Zero $version" "" "$version"
-    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "downloading Zero $version"
+    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "downloading Zero $version" || true
 
     if ! http_get_to_file "$artifact_url" "$stage/zero" "Bearer $ZERO_PANEL_API_KEY" "$ZBOARD_SOURCE_ID"; then
         rm -rf "$stage"
-        write_maintenance_status "$op_id" "$kind" "failed" "" "failed to download Zero $version binary" "$version"
-        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "failed to download Zero $version binary"
-        cleanup_handoff_request "$op_id"
+        write_handoff_receipt "$op_id" "$kind" "failed" || true
+        report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "failed to download Zero $version binary" || true
         return 1
     fi
 
-    write_maintenance_status "$op_id" "$kind" "running" "activating and verifying Zero $version" "" "$version"
-    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "activating and verifying Zero $version"
+    report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "running" "activating and verifying Zero $version" || true
 
     rc=0
     activate_staged_generation "$stage" "$op_id" "$desired_sha" "$panel_url" "$ZBOARD_SOURCE_ID" "$VERIFY_TIMEOUT" || rc=$?
     rm -rf "$stage"
     case "$rc" in
         0)
-            write_maintenance_status "$op_id" "$kind" "succeeded" "Zero $version activated and healthy" "" "$version"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "Zero $version activated and healthy"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "succeeded" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "Zero $version activated and healthy" || true
             log "operation $op_id succeeded (Zero $version)"
             return 0
             ;;
         2)
-            write_maintenance_status "$op_id" "$kind" "rolled_back" "Zero $version failed health check; previous generation restored" "new binary failed health check" "$version"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rolled_back" "Zero $version failed health check; previous generation restored" "new binary failed health check"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "rolled_back" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rolled_back" "Zero $version failed health check; previous generation restored" "new binary failed health check" || true
             warn "operation $op_id rolled back cleanly"
             return 1
             ;;
         3)
-            write_maintenance_status "$op_id" "$kind" "rollback_failed" "" "Zero $version activation failed and automatic rollback failed" "$version"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "Zero $version activation failed and automatic rollback failed"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "rollback_failed" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "Zero $version activation failed and automatic rollback failed" || true
             warn "operation $op_id rollback failed"
             return 1
             ;;
         *)
-            write_maintenance_status "$op_id" "$kind" "failed" "" "preflight or config validation failed; current Zero unchanged" "$version"
-            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "preflight or config validation failed; current Zero unchanged"
-            cleanup_handoff_request "$op_id"
+            write_handoff_receipt "$op_id" "$kind" "failed" || true
+            report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "preflight or config validation failed; current Zero unchanged" || true
             warn "operation $op_id failed before switching runtime"
             return 1
             ;;
@@ -986,46 +1302,53 @@ cmd_maintain_unlocked() {
 
 cmd_maintain() {
     require_root
-    install -d -m 0755 "$VAR_DIR" "$MAINT_DIR" "$MAINT_REQ_DIR" "$MAINT_STATUS_DIR"
-    acquire_lock_file "$MAINT_LOCK" 8 60 || fail "failed to acquire maintenance lock $MAINT_LOCK"
-    trap 'release_lock_file "$MAINT_LOCK"' EXIT
+    ensure_handoff_v1_dir
+    acquire_lock_file "$EXEC_LOCK" 8 60 || fail "failed to acquire executor lock $EXEC_LOCK"
+    trap 'release_lock_file "$EXEC_LOCK"' EXIT
     cmd_maintain_unlocked "$@"
 }
 
+# Processes the frozen single-slot handoff file `/var/lib/zerodenet/maintenance/v1/request.json`
+# and flushes any pending HTTPS reports. Never deletes request.json or receipt.json so Zero
+# retains full cross-restart state visibility.
 cmd_process_handoff() {
     require_root
-    install -d -m 0755 "$VAR_DIR" "$MAINT_DIR" "$MAINT_REQ_DIR" "$MAINT_STATUS_DIR"
-    acquire_lock_file "$MAINT_LOCK" 8 60 || fail "failed to acquire maintenance lock $MAINT_LOCK"
-    trap 'release_lock_file "$MAINT_LOCK"' EXIT
+    ensure_handoff_v1_dir
+    acquire_lock_file "$EXEC_LOCK" 8 60 || fail "failed to acquire executor lock $EXEC_LOCK"
+    trap 'release_lock_file "$EXEC_LOCK"' EXIT
 
-    cph_failed=0
-    for cph_req in "$MAINT_REQ_DIR"/*.json; do
-        [ -f "$cph_req" ] || continue
-        cph_base="${cph_req##*/}"
-        cph_id="${cph_base%.json}"
-        case "$cph_id" in
-            ''|0|0*|*[!0-9]*)
-                warn "ignoring non-canonical maintenance request file $cph_base"
-                continue
-                ;;
-        esac
-        cph_kind=$(sed -n 's/.*"kind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cph_req" | head -n 1)
-        [ -n "$cph_kind" ] || cph_kind="kernel_update"
-        if ! cmd_maintain_unlocked "$cph_id" "$cph_kind"; then
-            cph_failed=1
-        fi
-    done
-    return "$cph_failed"
+    # First retry any previously undelivered terminal report.
+    flush_pending_reports_unlocked || true
+
+    if [ ! -r "$REQUEST_FILE" ]; then
+        return 0
+    fi
+    reject_symlink_path "$REQUEST_FILE"
+
+    cph_id=""
+    cph_kind=""
+    acquire_lock_file "$HANDOFF_LOCK" 7 20 || fail "failed to acquire handoff lock"
+    cph_id="$(json_field "$REQUEST_FILE" operation_id)"
+    cph_kind="$(json_field "$REQUEST_FILE" kind)"
+    release_lock_file "$HANDOFF_LOCK"
+
+    if ! is_canonical_op_id "$cph_id"; then
+        warn "ignoring invalid operation_id in $REQUEST_FILE"
+        return 1
+    fi
+    [ -n "$cph_kind" ] || cph_kind="kernel_update"
+    cmd_maintain_unlocked "$cph_id" "$cph_kind"
 }
 
 cmd_status() {
-    op_id="${1:-}"
-    if [ -n "$op_id" ] && [ -r "$MAINT_STATUS_DIR/$op_id.json" ]; then
-        cat "$MAINT_STATUS_DIR/$op_id.json"
-    elif [ -r "$MAINT_STATUS_DIR/latest.json" ]; then
-        cat "$MAINT_STATUS_DIR/latest.json"
+    if [ -r "$RECEIPT_FILE" ]; then
+        cat "$RECEIPT_FILE"
+    elif [ -r "$REQUEST_FILE" ]; then
+        cat "$REQUEST_FILE"
+    elif [ -r "$EXEC_DIR/bootstrap-receipt.json" ]; then
+        cat "$EXEC_DIR/bootstrap-receipt.json"
     else
-        printf '{"state":"unknown"}\n'
+        printf '{"state":"none"}\n'
     fi
 }
 
@@ -1034,13 +1357,14 @@ usage() {
 Usage: zboard-zero-manage <command> [options]
 
 Commands:
-  install         [--panel-url URL --node-id ID --bootstrap-token TOKEN]
+  install         [--panel-url URL --node-id ID [--bootstrap-token TOKEN]]
                   [--stage-dir DIR --operation-id ID --expected-sha SHA [--panel-url URL] [--source-id ID] [--enable-bbr]]
-  process-handoff Process pending Zero maintenance handoff requests
+  process-handoff Process /var/lib/zerodenet/maintenance/v1/request.json and flush pending reports
   maintain        <operation_id> [kind]
+  flush-reports   Retry delivering persisted pending HTTPS reports
   rollback        <operation_id|latest>
-  apply-bbr
-  status          [operation_id]
+  apply-bbr       Safely enable BBR+fq with backup, verification, and rollback on failure
+  status
 EOF
 }
 
@@ -1052,6 +1376,7 @@ case "$cmd" in
     install)         cmd_install "$@" ;;
     process-handoff) cmd_process_handoff "$@" ;;
     maintain)        cmd_maintain "$@" ;;
+    flush-reports)   cmd_flush_reports "$@" ;;
     rollback)        cmd_rollback "$@" ;;
     apply-bbr)       apply_bbr_sysctl ;;
     status)          cmd_status "$@" ;;

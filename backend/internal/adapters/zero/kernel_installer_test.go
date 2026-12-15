@@ -116,7 +116,7 @@ func TestKernelInstallerStagesAndActivatesThroughRemotePort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dialer.dials != 1 || len(session.runs) != 4 || len(session.uploads) != 8 || session.closed != 1 {
+	if dialer.dials != 1 || len(session.runs) != 4 || len(session.uploads) != 5 || session.closed != 1 {
 		t.Fatalf("dials=%d runs=%d uploads=%d closed=%d", dialer.dials, len(session.runs), len(session.uploads), session.closed)
 	}
 	if session.runs[0].privileged || !strings.Contains(session.runs[0].command, "/tmp/zboard-zero-stage-id") {
@@ -125,18 +125,15 @@ func TestKernelInstallerStagesAndActivatesThroughRemotePort(t *testing.T) {
 	if !session.runs[2].privileged || session.runs[2].command != "'/tmp/zboard-zero-stage-id/zero' connector state --json '/tmp/zboard-zero-stage-id/runtime.json'" {
 		t.Fatalf("persistent-state preflight command=%+v", session.runs[2])
 	}
-	if !session.runs[3].privileged || !strings.Contains(session.runs[3].command, "ZBOARD_KERNEL_ACTIVATED") {
-		t.Fatalf("activation command=%+v", session.runs[1])
+	if !session.runs[3].privileged || !strings.Contains(session.runs[3].command, "zboard-zero-manage.sh\" install --stage-dir") {
+		t.Fatalf("activation command=%+v", session.runs[3])
 	}
 	want := []struct{ suffix, mode string }{
 		{"/zero", "0700"},
 		{"/runtime.json", "0600"},
 		{"/zero.env", "0600"},
-		{"/zero.service", "0644"},
 		{"/cleanup-zero-node.sh", "0700"},
 		{"/zboard-zero-manage.sh", "0700"},
-		{"/zboard-zero-maintenance.path", "0644"},
-		{"/zboard-zero-maintenance.service", "0644"},
 	}
 	for index, expected := range want {
 		if !strings.HasSuffix(session.uploads[index].path, expected.suffix) || session.uploads[index].mode != expected.mode {
@@ -156,7 +153,7 @@ func TestKernelInstallerDoesNotRequireUnusedConnectorOrVersionFloor(t *testing.T
 		if strings.Contains(run.command, " connector ") || strings.Contains(run.command, "connector-state") {
 			t.Fatal("unused connector capability required")
 		}
-		activated = activated || strings.Contains(run.command, "systemctl restart zero")
+		activated = activated || strings.Contains(run.command, "zboard-zero-manage.sh\" install --stage-dir")
 	}
 	if !activated {
 		t.Fatal("compatible operator-selected binary was not installed")
@@ -210,7 +207,7 @@ func TestKernelInstallerRollbackUsesPrivilegedRemoteSession(t *testing.T) {
 	if err := installer.Rollback(context.Background(), 41); err != nil {
 		t.Fatal(err)
 	}
-	if len(session.runs) != 1 || !session.runs[0].privileged || !strings.Contains(session.runs[0].command, "ZBOARD_KERNEL_ROLLED_BACK") || session.closed != 1 {
+	if len(session.runs) != 1 || !session.runs[0].privileged || !strings.Contains(session.runs[0].command, "/usr/local/sbin/zboard-zero-manage rollback") || session.closed != 1 {
 		t.Fatalf("runs=%+v closed=%d", session.runs, session.closed)
 	}
 }
@@ -265,7 +262,7 @@ func TestOfflineKernelInstallerUsesSCPAndChecksVersionBeforeActivation(t *testin
 			err := (KernelInstaller{Dialer: offlineKernelDialer{session: session}}).Install(context.Background(), KernelInstallRequest{OperationID: 12, Binary: []byte("binary"), BinarySHA256: strings.Repeat("a", 64), RuntimeConfig: []byte("{}"), ConnectorKey: "secret", UseSCP: true, ExpectedVersion: NativeBaselineVersion})
 			activated := false
 			for _, run := range session.runs {
-				if strings.Contains(run.command, "ZBOARD_KERNEL_ACTIVATED") {
+				if strings.Contains(run.command, "zboard-zero-manage.sh\" install --stage-dir") {
 					activated = true
 				}
 			}

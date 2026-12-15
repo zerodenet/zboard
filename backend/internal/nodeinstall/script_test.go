@@ -19,13 +19,18 @@ func TestEmbeddedManageScriptIntegrity(t *testing.T) {
 		"cmd_install()",
 		"cmd_process_handoff()",
 		"cmd_maintain()",
+		"cmd_flush_reports()",
 		"cmd_rollback()",
 		"apply_bbr_sysctl()",
+		"/var/lib/zerodenet/maintenance/v1",
+		"handoff.lock",
+		"request.json",
+		"receipt.json",
+		"binding.json",
+		"pending-report.env",
+		"--maintenance-dir",
 		"zboard-zero-maintenance.path",
 		"zboard-zero-maintenance.service",
-		"MAINT_REQ_DIR",
-		"MAINT_STATUS_DIR",
-		"updated_at_unix_ms",
 		"ZBOARD_KERNEL_ACTIVATED=1",
 		"ZBOARD_KERNEL_ROLLED_BACK=1",
 		"rollback_failed",
@@ -34,7 +39,7 @@ func TestEmbeddedManageScriptIntegrity(t *testing.T) {
 			t.Fatalf("zero-node-manage.sh missing required marker %q", required)
 		}
 	}
-	if !strings.Contains(MaintenanceSystemdPathUnit, "DirectoryNotEmpty=/var/lib/zerodenet/maintenance/requests") {
+	if !strings.Contains(MaintenanceSystemdPathUnit, "PathChanged=/var/lib/zerodenet/maintenance/v1/request.json") {
 		t.Fatalf("unexpected MaintenanceSystemdPathUnit: %s", MaintenanceSystemdPathUnit)
 	}
 	if !strings.Contains(MaintenanceSystemdServiceUnit, "zboard-zero-manage process-handoff") {

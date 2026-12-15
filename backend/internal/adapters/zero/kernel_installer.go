@@ -48,14 +48,13 @@ type KernelRemoteDialer interface {
 }
 
 type KernelInstallRequest struct {
-	OperationID         uint
-	Binary              []byte
-	BinarySHA256        string
-	RuntimeConfig       []byte
-	CompatRuntimeConfig []byte
-	ConnectorKey        string
-	UseSCP              bool
-	ExpectedVersion     string
+	OperationID     uint
+	Binary          []byte
+	BinarySHA256    string
+	RuntimeConfig   []byte
+	ConnectorKey    string
+	UseSCP          bool
+	ExpectedVersion string
 	// Only an already observed node may adopt queues from an older installation
 	// that predates the event-state ownership marker.
 	PreserveLegacyEventState bool
@@ -102,18 +101,8 @@ func (i KernelInstaller) Install(parent context.Context, request KernelInstallRe
 		{stage + "/zero", "0700", request.Binary},
 		{stage + "/runtime.json", "0600", request.RuntimeConfig},
 		{stage + "/zero.env", "0600", []byte("ZERO_PANEL_API_KEY=" + request.ConnectorKey + "\n")},
-		{stage + "/zero.service", "0644", []byte(kernelSystemdUnit)},
 		{stage + "/cleanup-zero-node.sh", "0700", nodecleanup.Script},
 		{stage + "/zboard-zero-manage.sh", "0700", nodeinstall.Script},
-		{stage + "/zboard-zero-maintenance.path", "0644", []byte(nodeinstall.MaintenanceSystemdPathUnit)},
-		{stage + "/zboard-zero-maintenance.service", "0644", []byte(nodeinstall.MaintenanceSystemdServiceUnit)},
-	}
-	if len(request.CompatRuntimeConfig) > 0 {
-		files = append(files, struct {
-			path string
-			mode string
-			data []byte
-		}{stage + "/runtime.compat.json", "0600", request.CompatRuntimeConfig})
 	}
 	if panelEnv := renderKernelPanelEnv(request.RuntimeConfig); len(panelEnv) > 0 {
 		files = append(files, struct {
@@ -164,7 +153,7 @@ func (i KernelInstaller) Install(parent context.Context, request KernelInstallRe
 			return operationError(ctx, fmt.Errorf("Zero persistent-state preflight failed; kernel left unchanged: %w: %s", err, truncateOutput(output)))
 		}
 	}
-	output, err := session.Run(BuildKernelInstallScript(stage, request.BinarySHA256, request.OperationID), true)
+	output, err := session.Run(BuildUnifiedKernelInstallCommand(stage, request.BinarySHA256, request.OperationID), true)
 	if err != nil {
 		if configurationConfirmedUnapplied(output) && unsupportedConfigurationCapability(output) {
 			return fmt.Errorf("%w：%s", ErrConfigurationCapabilityUnavailable, truncateOutput(output))
@@ -187,7 +176,7 @@ func (i KernelInstaller) Rollback(parent context.Context, operationID uint) erro
 	defer session.Close()
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
-	output, err := session.Run(BuildKernelRollbackScript(operationID), true)
+	output, err := session.Run(BuildUnifiedKernelRollbackCommand(operationID), true)
 	if err != nil {
 		return operationError(ctx, fmt.Errorf("rollback Zero generation: %w: %s", err, truncateOutput(output)))
 	}
@@ -208,6 +197,29 @@ func truncateOutput(value string) string {
 		return string(runes[:2000]) + "…"
 	}
 	return value
+}
+
+// BuildUnifiedKernelInstallCommand invokes the single unified
+// `zboard-zero-manage.sh install --stage-dir ...` entrypoint so SSH installs
+// and one-line bootstrap installs share the exact same atomic install/rollback
+// implementation without drifting.
+func BuildUnifiedKernelInstallCommand(stage, binarySHA string, operationID uint) string {
+	return fmt.Sprintf(`set -eu
+stage=%s
+trap 'rm -rf "$stage"' EXIT
+sh "$stage/zboard-zero-manage.sh" install --stage-dir "$stage" --operation-id %s --expected-sha %s --self-script "$stage/zboard-zero-manage.sh"
+`, shellQuote(stage), shellQuote(fmt.Sprintf("%d", operationID)), shellQuote(binarySHA))
+}
+
+// BuildUnifiedKernelRollbackCommand delegates rollback to the installed
+// unified `/usr/local/sbin/zboard-zero-manage rollback <op_id>` binary,
+// falling back to the legacy inline script only on pre-unified nodes.
+func BuildUnifiedKernelRollbackCommand(operationID uint) string {
+	return fmt.Sprintf(`set -eu
+if [ -x /usr/local/sbin/zboard-zero-manage ]; then
+  exec /usr/local/sbin/zboard-zero-manage rollback %s
+fi
+%s`, shellQuote(fmt.Sprintf("%d", operationID)), BuildKernelRollbackScript(operationID))
 }
 
 func BuildKernelInstallScript(stage, binarySHA string, operationID uint) string {
