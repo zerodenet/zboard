@@ -56,6 +56,10 @@ type ConfigurationPublicationCompletion struct {
 	ManagedPrincipalAccess bool
 	MieruFallbackCount     int64
 	SuppressMieruFallback  bool
+	// SSHVerified must be true ONLY when this configuration publication actually
+	// authenticated over SSH; reverse control-link publications must leave it false
+	// so existing ssh_verified_at records are preserved without falsely verifying SSH.
+	SSHVerified bool
 }
 
 // Both manifests belong to the frozen deployment. Keep the credential wire

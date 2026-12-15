@@ -211,8 +211,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return err
 	}
-	preserveMaintenance := controlSession != nil && controlSession.SupportsMaintenanceNotify()
-	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended, preserveMaintenance)
+	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended)
 	if err != nil {
 		return fail(err, "")
 	}
@@ -260,6 +259,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		ConfigSHA: configSHA, Output: output, LastHealthyAt: lastHealthyAt,
 		MieruAccess: mieruAccess, ManagedPrincipalAccess: managedAccess,
 		MieruFallbackCount: mieruFallbackCount, SuppressMieruFallback: suppressMieruFallback,
+		SSHVerified: !usedControlLink,
 	})
 	if err != nil {
 		return fail(err, output)

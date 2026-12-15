@@ -205,9 +205,13 @@ func (s ConfigurationPublicationState) CompleteConfigurationPublication(ctx cont
 		}).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.Node{}).Where("id = ?", deployment.NodeID).Updates(map[string]interface{}{
-			"last_sync_at": now, "ssh_verified_at": now,
-		}).Error; err != nil {
+		nodeUpdates := map[string]interface{}{
+			"last_sync_at": now,
+		}
+		if completion.SSHVerified {
+			nodeUpdates["ssh_verified_at"] = now
+		}
+		if err := tx.Model(&model.Node{}).Where("id = ?", deployment.NodeID).Updates(nodeUpdates).Error; err != nil {
 			return err
 		}
 		if network.ConfigurationMieruReadinessCanCommit(completion.MieruAccess, completion.MieruFallbackCount, completion.SuppressMieruFallback) {
