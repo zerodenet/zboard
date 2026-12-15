@@ -133,6 +133,7 @@
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
             <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" @click="openBootstrap(selectedNode, false)"><UiIcon name="download" />一键安装命令</UiButton>
             <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
             <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
@@ -225,12 +226,13 @@
                 <div><dt>已安装版本</dt><dd>{{ effectiveKernelState?.installed_version || selectedNode.control_link_version || selectedNode.version || '未检测' }}</dd></div>
                 <div><dt>运行状态</dt><dd :class="{ 'node-exception': effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' }">{{ serviceLabel(effectiveKernelState?.service_status) }}</dd></div>
                 <div><dt>控制通道</dt><dd :class="{ 'node-exception': effectiveKernelState?.control_status && effectiveKernelState.control_status !== 'healthy' }">{{ controlLabel(effectiveKernelState?.control_status) }}</dd></div>
+                <div><dt>维护通道</dt><dd>{{ selectedNode.maintenance_notify_supported ? '反向控制（免 SSH）' : selectedNode.ssh_verified_at ? 'SSH 已验证' : selectedNode.control_link_online ? '反向控制（旧版内核）' : '未就绪' }}</dd></div>
                 <div><dt>最后检测</dt><dd><TimeBadge :value="effectiveKernelState?.last_detected_at || selectedNode.control_link_health_updated_at || selectedNode.control_link_connected_at" /></dd></div>
               </dl>
               <OutputBlock v-if="effectiveKernelState?.last_error && effectiveKernelState.status !== 'reconciling'" :value="effectiveKernelState.last_error" label="内核错误" tone="danger" :max-length="1200" />
               <UiTabs :model-value="kernelSource" :items="[{ value: 'online', label: '在线版本' }, { value: 'offline', label: '本地上传' }]" label="内核来源" @update:model-value="changeKernelSource" />
               <RemoteReadStatus v-if="kernelSource === 'online'" label="可用版本" :phase="releasesResource.phase.value" :error="releaseError" :last-success-at="releasesResource.lastSuccessAt.value" @retry="loadLatestRelease(true)" />
-              <NodeKernelUpload v-if="kernelSource === 'offline'" :key="selectedNode.id" :node-id="selectedNode.id" :installed-version="effectiveKernelState?.installed_version" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at" @busy="offlineUploadBusy" @accepted="offlineUploadAccepted" />
+              <NodeKernelUpload v-if="kernelSource === 'offline'" :key="selectedNode.id" :node-id="selectedNode.id" :installed-version="effectiveKernelState?.installed_version" :via-control-link="Boolean(selectedNode.maintenance_notify_supported)" :disabled="Boolean(kernelBusy) || !canMaintainKernel" @busy="offlineUploadBusy" @accepted="offlineUploadAccepted" />
               <div v-else class="kernel-release-picker">
                 <label for="node-kernel-release">安装版本</label>
                 <UiSelect id="node-kernel-release" v-model="selectedReleaseVersion" :options="releaseOptions" :disabled="releaseLoading || Boolean(kernelBusy)" />
@@ -242,10 +244,13 @@
               </div>
               <div class="kernel-actions">
                 <UiButton variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy) || !canDetectKernel" @click="detectKernel"><UiIcon name="search" />{{ kernelBusy === 'detect' ? '检测中…' : '检测内核' }}</UiButton>
-                <UiButton v-if="kernelSource === 'online'" size="sm" type="button" :disabled="Boolean(kernelBusy) || !selectedNode.ssh_verified_at || releaseLoading || !selectedReleaseVersion || !selectedReleaseCompatible || effectiveKernelState?.status === 'unsupported'" @click="reconcileKernel"><UiIcon name="play" />{{ kernelBusy === 'reconcile' ? kernelPhaseLabel(effectiveKernelState?.phase) : reconcileButtonLabel }}</UiButton>
+                <UiButton v-if="kernelSource === 'online'" size="sm" type="button" :disabled="Boolean(kernelBusy) || !canMaintainKernel || releaseLoading || !selectedReleaseVersion || !selectedReleaseCompatible || effectiveKernelState?.status === 'unsupported'" @click="reconcileKernel"><UiIcon name="play" />{{ kernelBusy === 'reconcile' ? kernelPhaseLabel(effectiveKernelState?.phase) : reconcileButtonLabel }}</UiButton>
+                <UiButton v-if="canRollbackKernel" variant="secondary" size="sm" type="button" :disabled="Boolean(kernelBusy)" @click="rollbackKernel"><UiIcon name="refresh" />回滚上一版本</UiButton>
+                <UiButton variant="ghost" size="sm" type="button" @click="openBootstrap(selectedNode, false)"><UiIcon name="download" />一键安装命令</UiButton>
                 <UiButton as-child variant="ghost" size="sm" v-if="effectiveKernelState?.last_error"><RouterLink :to="adminContextLink('/admin/operation-logs', { source: 'node_kernel', node_id: String(selectedNode.id) })"><UiIcon name="terminal" />查看操作与核对记录</RouterLink></UiButton>
-                <small v-if="!selectedNode.ssh_verified_at && selectedNode.control_link_online">当前经反向控制通道在线，检测内核与日常配置下发免 SSH；仅安装/升级二进制时需要 SSH。</small>
-                <small v-else-if="!selectedNode.ssh_verified_at">请先验证 SSH，或等待节点建立反向控制通道。</small>
+                <small v-if="selectedNode.maintenance_notify_supported">已支持反向维护通道（<code>maintenance.notify.v1</code>），检测、升级、本地上传与回滚均免 SSH。</small>
+                <small v-else-if="!selectedNode.ssh_verified_at && selectedNode.control_link_online">当前反向控制在线，但内核暂未声明 <code>maintenance.notify.v1</code>；检测与配置下发免 SSH，升级/回滚需使用一键安装命令重装或验证 SSH。</small>
+                <small v-else-if="!selectedNode.ssh_verified_at">可使用「一键安装命令」在 VPS 执行免 SSH 接入，或先验证 SSH 自动安装。</small>
                 <small v-else-if="!selectedNode.node_credential_prefix">首次安装会自动生成连接凭证。</small>
               </div>
             </div>
@@ -351,6 +356,16 @@
         <FormField v-slot="{ controlAttrs }" label="备注" full><UiTextarea v-model.trim="createForm.remark" v-bind="controlAttrs" rows="3" placeholder="供应商、机房、用途、到期时间等"></UiTextarea></FormField>
         <details class="field-full"><summary>共享代理池（可选）</summary><ProxyPoolSelection v-model="createForm.proxy_pool_ids" /></details>
         <label class="check-field field-full"><UiCheckbox v-model="createForm.enable_bbr" /><span>节点接入后尝试启用 BBR（可选）</span></label>
+        <FormField v-slot="{ controlAttrs }" label="接入方式" name="create-node-install-mode" hint="推荐使用一键安装命令（免 SSH，自动安装并建立反向控制通道）。" full>
+          <UiSelect
+            v-model="createForm.install_mode"
+            v-bind="controlAttrs"
+            :options="[
+              { label: '生成一键安装命令（推荐 · 免 SSH）', value: 'bootstrap' },
+              { label: '通过 SSH 自动连接并安装', value: 'ssh' },
+            ]"
+          />
+        </FormField>
         <details class="field-full" open>
           <summary>Zero 反向控制链路初始化模板</summary>
           <div class="form-grid" style="margin-top:8px">
@@ -371,7 +386,7 @@
             </FormField>
           </div>
         </details>
-        <p class="field-hint field-full">保存后验证 SSH 并安装 Zero；BBR 可稍后启用。</p>
+        <p class="field-hint field-full">{{ createForm.install_mode === 'bootstrap' ? '保存后立即生成临时一键安装命令，在 VPS 上执行即可自动安装、注册并上线。' : '保存后验证 SSH 并安装 Zero；BBR 可稍后启用。' }}</p>
       </form>
       <template #footer="{ requestClose }"><UiButton variant="secondary" type="button" :disabled="saving" @click="requestClose">取消</UiButton><UiButton form="node-create-form" type="submit" :loading="saving">保存 VPS</UiButton></template>
     </ModalDialog>
@@ -439,6 +454,15 @@
       @close="closeDiagnostics"
     />
     <NodeRetirementDialog :open="retirementOpen" :node-id="retirementTarget?.id || 0" :node-name="retirementTarget?.name || ''" @close="closeRetirement" @completed="retirementCompleted" />
+    <NodeBootstrapModal
+      :open="bootstrapOpen"
+      :node="bootstrapTarget"
+      :releases="zeroReleases"
+      :default-enable-bbr="bootstrapDefaultBbr"
+      :auto-issue="bootstrapAutoIssue"
+      @close="bootstrapOpen = false"
+      @online="onBootstrapNodeOnline"
+    />
     <SshTerminalDialog :open="terminalOpen" :node="terminalNode" @close="terminalOpen = false" />
   </section>
 </template>
@@ -448,6 +472,7 @@ import SystemLoadPanel from '../components/SystemLoadPanel.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import { compareKernelVersions } from '../utils/kernelVersion'
 import NodeKernelUpload from '../components/NodeKernelUpload.vue'
+import NodeBootstrapModal from '../components/NodeBootstrapModal.vue'
 import NodeRetirementDialog from '../components/NodeRetirementDialog.vue'
 import type { AdminTask } from '../api/client'
 import NodeLookup from '../components/NodeLookup.vue'
@@ -457,7 +482,7 @@ import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
+import { createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, rollbackNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
 import { enableNodeBBR, fetchNodeSystemActions, type NodeBBRState } from '../api/nodeSystemActions'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EndpointAddress from '../components/EndpointAddress.vue'
@@ -578,6 +603,19 @@ const message = ref('')
 const detailMessage = ref('')
 const detailError = ref('')
 const createOpen = ref(false), editOpen = ref(false), sshOpen = ref(false)
+const bootstrapOpen = ref(false), bootstrapTarget = ref<AdminNodeListItem | null>(null), bootstrapDefaultBbr = ref(false), bootstrapAutoIssue = ref(false)
+function openBootstrap(node: AdminNodeListItem | null, autoIssue = false, defaultBbr = false) {
+  if (!node) return
+  bootstrapTarget.value = node
+  bootstrapAutoIssue.value = autoIssue
+  bootstrapDefaultBbr.value = defaultBbr
+  bootstrapOpen.value = true
+  void loadLatestRelease()
+}
+async function onBootstrapNodeOnline(nodeId: number) {
+  await refresh()
+  if (selectedNode.value?.id === nodeId) await detailResource.load()
+}
 const batchKernelOpen = ref(false), batchReleaseVersion = ref(''), batchAllowDowngrade = ref(false)
 const terminalOpen = ref(false), terminalNode = ref<any>(null)
 const kernelState = ref<NodeKernelState | null>(null), kernelOperations = ref<NodeKernelOperation[]>([])
@@ -650,7 +688,7 @@ const operationResource = useRemoteResource<{ task: AdminTask; result: Awaited<R
     return { task, result }
   },
 })
-const createForm = reactive({ name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as 'none' | 'all' | 'default_events' })
+const createForm = reactive({ name: '', region: '', address: '', remark: '', enable_bbr: false, install_mode: 'bootstrap' as 'bootstrap' | 'ssh', proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as 'none' | 'all' | 'default_events' })
 const editForm = reactive({ id: 0, name: '', region: '', address: '', remark: '', lifecycle_status: 'active', is_enabled: true })
 const sshForm = reactive({ node_id: 0, ssh_jump_node_id: 0, ssh_host: '', ssh_port: 22, ssh_user: 'root', ssh_auth_method: 'password' as 'password' | 'private_key', original_auth_method: 'password' as 'password' | 'private_key', ssh_password: '', ssh_private_key: '', ssh_private_key_passphrase: '', clearPassphrase: false, hasCredential: false, ssh_privilege_mode: 'none' as 'none' | 'sudo' | 'su', ssh_privilege_password: '', hasPrivilegePassword: false, passwordlessSudo: false })
 const requiresSSHCredential = computed(() => !sshForm.hasCredential || sshForm.ssh_auth_method !== sshForm.original_auth_method)
@@ -779,6 +817,8 @@ const effectiveKernelState = computed<NodeKernelState | null>(() => {
   }
 })
 const canDetectKernel = computed(() => Boolean(selectedNode.value?.control_link_online || selectedNode.value?.ssh_verified_at))
+const canMaintainKernel = computed(() => Boolean(selectedNode.value?.maintenance_notify_supported || selectedNode.value?.ssh_verified_at))
+const canRollbackKernel = computed(() => Boolean(canMaintainKernel.value && (effectiveKernelState.value?.installed_version || kernelOperations.value.some(op => op.status === 'succeeded' && ['install', 'upgrade', 'downgrade', 'repair'].includes(op.operation_type)))))
 const kernelTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => {
   const status = effectiveKernelState.value?.status || 'unknown'
   if (status === 'healthy') return 'success'
@@ -828,7 +868,7 @@ function controlTone(value?: string): 'success' | 'danger' | 'neutral' { return 
 function operationStatusLabel(value: string) { return ({ running: '执行中', succeeded: '已完成', failed: '执行失败', deferred: '保持现状（待适配）', reconciling: '结果待核对', superseded: '已由后续配置接替' } as Record<string, string>)[value] || formatUnknownValue('状态', value) }
 function operationStatusTone(value: string): 'info' | 'success' | 'danger' | 'warning' { return value === 'running' ? 'info' : value === 'succeeded' ? 'success' : value === 'deferred' || value === 'reconciling' || value === 'superseded' ? 'warning' : 'danger' }
 function kernelActionLabel(value?: string) { return ({ detect: '先检测', install: '安装', upgrade: '升级', repair: '修复', configure: '同步配置', reconcile_configuration: '核对配置结果', check_release: '检查新版本', manual_review: '人工确认', none: '无需操作' } as Record<string, string>)[value || 'detect'] || formatUnknownValue('动作', value) }
-function operationLabel(value?: string) { return ({ detect: '环境检测', reconcile: '状态对齐', install: '安装', upgrade: '升级', downgrade: '降级', repair: '修复', configure: '配置同步', none: '状态确认' } as Record<string, string>)[value || 'reconcile'] || formatUnknownValue('操作', value) }
+function operationLabel(value?: string) { return ({ detect: '环境检测', reconcile: '状态对齐', install: '安装', upgrade: '升级', downgrade: '降级', repair: '修复', configure: '配置同步', rollback: '版本回滚', none: '状态确认' } as Record<string, string>)[value || 'reconcile'] || formatUnknownValue('操作', value) }
 function operationSummary(operation: NodeKernelOperation) { return truncateOutput(normalizeOutput(operation.result_summary || operation.error || kernelPhaseLabel(operation.phase)), 220) }
 async function runBatch(action: 'detect' | 'activate' | 'maintenance' | 'disable') {
   const labels = { detect: '检测节点状态', activate: '恢复启用节点', maintenance: '将节点设为维护', disable: '禁用节点' }
@@ -868,7 +908,7 @@ async function submitBatchKernelRollout() {
   } catch (e: any) { error.value = e?.response?.data?.message || 'Zero 批量升级任务创建失败。' }
   finally { bulkBusy.value = '' }
 }
-function kernelPhaseLabel(value?: string) { return ({ queued: '排队中…', detecting: '检测中…', resolving_release: '匹配制品…', preparing_connector_credential: '准备连接凭证…', downloading: '校验制品…', staging: '暂存并切换…', verifying: '本地健康检查…', waiting_connector_event: '等待 Connector 事件…', waiting_heartbeat: '等待兼容心跳…', completed: '已完成', awaiting_configuration: '配置结果待核对，暂停重复下发', configuration_deferred: '新设置待适配，保持当前配置' } as Record<string, string>)[value || 'queued'] || '处理中…' }
+function kernelPhaseLabel(value?: string) { return ({ queued: '排队中…', detecting: '检测中…', resolving_release: '匹配制品…', preparing_connector_credential: '准备连接凭证…', downloading: '校验制品…', staging: '暂存并切换…', notifying_maintenance: '通知节点维护…', maintenance_accepted: '节点已接收任务…', maintenance_running: '节点执行升级中…', verifying: '健康验收中…', waiting_connector_event: '等待 Connector 事件…', waiting_heartbeat: '等待兼容心跳…', completed: '已完成', rolled_back: '已自动回滚', rollback_failed: '回滚失败', awaiting_configuration: '配置结果待核对，暂停重复下发', configuration_deferred: '新设置待适配，保持当前配置' } as Record<string, string>)[value || 'queued'] || '处理中…' }
 
 async function loadKernel(nodeID?: number) {
   if (!nodeID || selectedNodeID.value !== nodeID || detailSection.value !== 'kernel') return
@@ -962,6 +1002,30 @@ function offlineUploadAccepted(task: AdminTask, nodeId: number, target: string) 
   detailMessage.value = `本地内核 ${target} 已上传，安装任务 #${task.id} 已接受。`
   startKernelPolling(nodeId, task.id)
 }
+async function rollbackKernel() {
+  if (!selectedNode.value) return
+  const nodeID = selectedNode.value.id
+  const viaControl = Boolean(selectedNode.value.maintenance_notify_supported)
+  const accepted = await confirmAction({
+    title: '回滚 Zero 内核到上一版本',
+    message: viaControl
+      ? '将通过反向控制通道（免 SSH）通知节点恢复上一次安装/升级前的 Zero 二进制与配置，并重新验收健康状态。'
+      : '将通过已验证的 SSH 恢复上一次安装/升级前的 Zero 二进制与配置，并重启服务。',
+    confirmText: '确认回滚',
+    tone: 'danger',
+  })
+  if (!accepted) return
+  kernelBusy.value = 'reconcile'; detailError.value = ''; detailMessage.value = ''
+  try {
+    const task = await rollbackNodeKernel(nodeID)
+    trackAdminTask(task)
+    detailMessage.value = `内核回滚任务 #${task.id} 已提交，正在等待节点恢复并重新验收。`
+    startKernelPolling(nodeID, task.id)
+  } catch (e: any) {
+    kernelBusy.value = ''
+    detailError.value = e?.response?.data?.message || 'Zero 内核回滚任务提交失败。'
+  }
+}
 async function reconcileKernel() {
   if (!selectedNode.value || !selectedRelease.value) return
   const nodeID = selectedNode.value.id
@@ -1046,7 +1110,7 @@ async function retirementCompleted() {
   await refresh()
 }
 async function changeNodeProtocolPage(value: { offset: number; limit: number }) { nodeProtocolOffset.value = value.offset; nodeProtocolLimit.value = value.limit; await syncURL() }
-function openCreate() { assetEditorGeneration++; pendingBBRNodeID.value = 0; Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const }); createErrors.clear(); createState.markClean(); createOpen.value = true }
+function openCreate() { assetEditorGeneration++; pendingBBRNodeID.value = 0; Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, install_mode: 'bootstrap' as const, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const }); createErrors.clear(); createState.markClean(); createOpen.value = true }
 async function create() {
   createForm.name = createForm.name.trim()
   const timeoutMS = Number(createForm.connect_timeout_ms)
@@ -1058,6 +1122,7 @@ async function create() {
   saving.value = true
   try {
     const wantsBBR = createForm.enable_bbr
+    const installMode = createForm.install_mode
     const controlLinkInit: Record<string, unknown> = {
       connect_timeout_ms: timeoutMS,
       announce_health_on_connect: Boolean(createForm.announce_health_on_connect),
@@ -1075,13 +1140,18 @@ async function create() {
       config: JSON.stringify({ control_link: controlLinkInit }),
       ...(createForm.proxy_pool_ids.length ? { proxy_pool_ids: createForm.proxy_pool_ids } : {}),
     })
-    Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const })
+    Object.assign(createForm, { name: '', region: '', address: '', remark: '', enable_bbr: false, install_mode: 'bootstrap' as const, proxy_pool_ids: [] as number[], announce_health_on_connect: true, connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS, auto_subscribe_mode: 'none' as const })
     createOpen.value = false; offset.value = 0; await refresh(); await openNodeDetail(node.id); await syncURL(true)
-    pendingBBRNodeID.value = wantsBBR ? node.id : 0
-    message.value = wantsBBR
-      ? 'VPS 已登记；请完成 SSH 配置。验证通过后将继续 Zero 初始化，并尝试启用 BBR。'
-      : 'VPS 已登记；请完成 SSH 配置。验证通过后将继续 Zero 初始化。'
-    openSSH(selectedNode.value)
+    if (installMode === 'bootstrap') {
+      message.value = 'VPS 已登记；已为您生成临时一键安装命令，在 VPS 终端执行即可自动安装并上线。'
+      openBootstrap(selectedNode.value, true, wantsBBR)
+    } else {
+      pendingBBRNodeID.value = wantsBBR ? node.id : 0
+      message.value = wantsBBR
+        ? 'VPS 已登记；请完成 SSH 配置。验证通过后将继续 Zero 初始化，并尝试启用 BBR。'
+        : 'VPS 已登记；请完成 SSH 配置。验证通过后将继续 Zero 初始化。'
+      openSSH(selectedNode.value)
+    }
   } catch (e: any) { await createErrors.applyApiError(e, '节点登记失败，请检查表单内容。', createFormElement, nodeCreateFieldMap) } finally { saving.value = false }
 }
 function openEdit(node: any) { assetEditorGeneration++; originalAssetBaseline.value = nodeAssetBaseline(node); assetDraftConflict.value = false; Object.assign(editForm, { id: node.id, name: node.name, region: node.region || '', address: node.address || '', remark: node.remark || '', lifecycle_status: node.lifecycle_status || 'active', is_enabled: Boolean(node.is_enabled) }); editErrors.clear(); editState.markClean(); editOpen.value = true }

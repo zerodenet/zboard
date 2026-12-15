@@ -391,6 +391,7 @@ export interface AdminNodeListItem {
 	control_link_online?: boolean
 	control_link_connected_at?: string
 	control_link_phase?: string
+	maintenance_notify_supported?: boolean
 	ssh_configured: boolean
 	ssh_jump_node_id?: number
 	ssh_verified_at?: string
@@ -407,6 +408,7 @@ export interface AdminNodeDetail extends AdminNodeListItem {
 	control_link_version?: string
 	control_link_health_announced?: boolean
 	control_link_health_updated_at?: string
+	control_link_features?: string[]
 	remark: string
 	last_seen_at?: string
 	last_sync_at?: string
@@ -616,6 +618,62 @@ export async function detectNodeKernel(nodeId: number) {
 export async function reconcileNodeKernel(nodeId: number, options: { version: string; allow_downgrade?: boolean }): Promise<AdminTask> {
   const response = await api.post(`/nodes/${nodeId}/kernel/reconcile`, options)
   return unwrap(response)
+}
+
+export async function rollbackNodeKernel(nodeId: number, options: { target_operation_id?: number; idempotency_key?: string } = {}): Promise<AdminTask> {
+  const response = await api.post(`/nodes/${nodeId}/kernel/rollback`, options)
+  return unwrap(response)
+}
+
+export interface NodeBootstrapTokenView {
+  node_id: number
+  active: boolean
+  token?: string
+  token_prefix?: string
+  expires_at?: string
+  expired?: boolean
+  exhausted?: boolean
+  max_uses?: number
+  used_count?: number
+  version?: string
+  enable_bbr?: boolean
+  control_link?: boolean
+  created_at?: string
+  panel_url?: string
+  script_url?: string
+  install_command?: string
+  download_command?: string
+}
+
+export interface IssueNodeBootstrapTokenRequest {
+  ttl_minutes?: number
+  max_uses?: number
+  version?: string
+  enable_bbr?: boolean
+  control_link?: boolean
+  announce_health_on_connect?: boolean
+  connect_timeout_ms?: number
+  auto_subscribe_events?: string[]
+}
+
+export async function fetchNodeBootstrapToken(nodeId: number, options: ApiRequestOptions = {}): Promise<NodeBootstrapTokenView> {
+  const response = await api.get(`/nodes/${nodeId}/bootstrap-token`, { signal: options.signal })
+  return unwrap(response)
+}
+
+export async function issueNodeBootstrapToken(nodeId: number, payload: IssueNodeBootstrapTokenRequest = {}): Promise<NodeBootstrapTokenView> {
+  const response = await api.post(`/nodes/${nodeId}/bootstrap-token`, payload)
+  return unwrap(response)
+}
+
+export async function revokeNodeBootstrapToken(nodeId: number): Promise<NodeBootstrapTokenView> {
+  const response = await api.delete(`/nodes/${nodeId}/bootstrap-token`)
+  return unwrap(response)
+}
+
+export async function fetchNodeInstallScript(): Promise<string> {
+  const response = await api.get('/admin/node-install-script', { responseType: 'text' })
+  return typeof response.data === 'string' ? response.data : String(response.data ?? '')
 }
 
 export async function fetchLatestZeroRelease(): Promise<ZeroRelease> {

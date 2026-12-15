@@ -9,7 +9,7 @@
     </FormField>
     <div class="upload-action">
       <UiButton :disabled="pending || disabled || !file || !validVersion" :loading="pending" @click="install">{{ pending ? `上传中 ${progress}%` : '上传并安装' }}</UiButton>
-      <small>通过已验证 SSH 的 SCP 传输，失败自动回滚。</small>
+      <small>{{ viaControlLink ? '通过反向控制通道下发，免 SSH，失败自动回滚。' : '通过已验证 SSH 的 SCP 传输，失败自动回滚。' }}</small>
     </div>
     <PageAlert v-if="error" tone="danger" :title="error" />
   </div>
@@ -27,7 +27,7 @@ import { compareKernelVersions } from '../utils/kernelVersion'
 import { confirmAction } from '../utils/feedback'
 import type { AdminTask } from '../api/client'
 
-const props = defineProps<{ nodeId: number; installedVersion?: string; disabled?: boolean }>()
+const props = defineProps<{ nodeId: number; installedVersion?: string; disabled?: boolean; viaControlLink?: boolean }>()
 const emit = defineEmits<{ accepted: [task: AdminTask, nodeId: number, target: string]; busy: [value: boolean] }>()
 const file = ref<File | null>(null)
 const version = ref('')
