@@ -289,8 +289,12 @@ func validateMaintenanceSuccessEvidence(op model.NodeOperation, plan *nodeMainte
 		if op.DesiredVersion != "" && report.InstalledVersion != strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") {
 			return fmt.Errorf("actual installed_version %q does not match locked desired_version %q", report.InstalledVersion, op.DesiredVersion)
 		}
-		if op.DesiredSHA256 != "" && report.InstalledSHA256 != strings.ToLower(strings.TrimSpace(op.DesiredSHA256)) {
-			return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, op.DesiredSHA256)
+		expectedBinarySHA := strings.ToLower(strings.TrimSpace(op.DesiredSHA256))
+		if plan != nil && strings.TrimSpace(plan.DesiredSHA256) != "" {
+			expectedBinarySHA = strings.ToLower(strings.TrimSpace(plan.DesiredSHA256))
+		}
+		if expectedBinarySHA != "" && report.InstalledSHA256 != expectedBinarySHA {
+			return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, expectedBinarySHA)
 		}
 		if plan != nil && plan.ConfigSHA256 != "" && report.AppliedConfigSHA256 != strings.ToLower(strings.TrimSpace(plan.ConfigSHA256)) {
 			return fmt.Errorf("actual applied_config_sha256 %q does not match locked config_sha256 %q", report.AppliedConfigSHA256, plan.ConfigSHA256)
@@ -889,6 +893,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		return failPreHandoff(fmt.Errorf("cache maintenance binary: %w", err))
 	}
 	binarySHA = cachedSHA
+	// Lock node_operations.desired_sha256 to the extracted binary SHA-256 (not the .tar.gz archive SHA-256)
+	// so executor receipts and post-restart reconciliation verify the exact executable digest.
+	_ = h.db.WithContext(ctx).Model(&model.NodeOperation{}).Where("id = ?", operation.ID).Update("desired_sha256", binarySHA).Error
 
 	opAction := network.ClassifyKernelAction(kernelProbeCapability(probe), release.Version, binarySHA, configSHA)
 	if opAction == "manual_review" && action.AllowDowngrade {
@@ -1055,7 +1062,13 @@ func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID 
 			}
 
 		case <-ticker.C:
-			if session := h.controlLinkHub().Get(nodeID); session != nil && session.SupportsMaintenanceNotify() {
+			if session := h.controlLinkHub().Get(nodeID); session != nil {
+				if !session.SupportsMaintenanceNotify() {
+					_, _ = session.RefreshCapabilities(waitCtx)
+				}
+				if !session.SupportsMaintenanceNotify() {
+					continue
+				}
 				pollCtx, pollCancel := context.WithTimeout(waitCtx, zeroadapter.MaintenanceRequestTimeout)
 				snap, err := session.Client().MaintenanceStatusContext(pollCtx, opIDStr)
 				pollCancel()
@@ -1135,6 +1148,12 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 		return kernelProbe{}, errors.New("节点控制连接返回非健康状态或缺少 core_instance_id")
 	}
 	session.RecordHealth(health, false)
+	// Refresh live capabilities on the verified post-activation session so that
+	// if `binding.json` was written last after `zero.service` started, ZBoard
+	// immediately learns `maintenance.notify.v1` without requiring a reconnect.
+	if !session.SupportsMaintenanceNotify() {
+		_, _ = session.RefreshCapabilities(ctx)
+	}
 
 	// Reject stale pre-activation sessions!
 	if prevCoreID != "" {
@@ -1258,7 +1277,7 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
 		return
 	}
-	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
 		if sshErr := h.validateNodeSSH(node); sshErr != nil {
 			BadRequest(w, "节点未支持反向维护通道（maintenance.notify.v1）且 SSH 不可用，无法执行内核回滚。")
 			return
@@ -1367,7 +1386,7 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 		"phase": "notifying_maintenance", "active_operation_id": op.ID, "last_error": "",
 	}).Error
 
-	if session := h.controlLinkHub().Get(node.ID); session != nil && session.SupportsMaintenanceNotify() {
+	if session := h.controlLinkHub().Get(node.ID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
 		plan := nodeMaintenancePlan{
 			OperationID:            op.ID,
 			NodeID:                 node.ID,
@@ -1695,7 +1714,7 @@ func (h *handlers) reconcileSingleMaintenanceOperation(ctx context.Context, op m
 	}
 
 	// 2. Poll live Zero `maintenance.status` over reverse control link for the exact same operation_id.
-	if session := h.controlLinkHub().Get(op.NodeID); session != nil && session.SupportsMaintenanceNotify() {
+	if session := h.controlLinkHub().Get(op.NodeID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, op.NodeID) {
 		pollCtx, cancel := context.WithTimeout(ctx, zeroadapter.MaintenanceRequestTimeout)
 		snap, pollErr := session.Client().MaintenanceStatusContext(pollCtx, opIDStr)
 		cancel()

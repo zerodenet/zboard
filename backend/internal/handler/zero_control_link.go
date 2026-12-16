@@ -109,6 +109,24 @@ func (hub *zeroControlLinkHub) SupportsMaintenanceNotify(nodeID uint) bool {
 	return session.SupportsMaintenanceNotify()
 }
 
+// SupportsMaintenanceNotifyFresh checks whether the active reverse control-link
+// session advertises `maintenance.notify.v1`, querying live capabilities once
+// if not yet observed on this session (e.g., when `binding.json` was written
+// last after `zero.service` started during first install).
+func (hub *zeroControlLinkHub) SupportsMaintenanceNotifyFresh(ctx context.Context, nodeID uint) bool {
+	session := hub.Get(nodeID)
+	if session == nil {
+		return false
+	}
+	if session.SupportsMaintenanceNotify() {
+		return true
+	}
+	if _, err := session.RefreshCapabilities(ctx); err != nil {
+		return false
+	}
+	return session.SupportsMaintenanceNotify()
+}
+
 func (hub *zeroControlLinkHub) OnlineNodeIDs() []uint {
 	hub.mu.RLock()
 	ids := make([]uint, 0, len(hub.sessions))
@@ -279,6 +297,25 @@ func (s *zeroControlLinkSession) SupportsMaintenanceNotify() bool {
 	s.metaMu.RLock()
 	defer s.metaMu.RUnlock()
 	return s.maintenanceNotifySupported
+}
+
+// RefreshCapabilities queries `capabilities` live on this active reverse control
+// session and updates the cached feature set (including `maintenance.notify.v1`).
+func (s *zeroControlLinkSession) RefreshCapabilities(ctx context.Context) (zeroadapter.ControlCapabilities, error) {
+	if s == nil || s.IsClosed() {
+		return zeroadapter.ControlCapabilities{}, zeroadapter.ErrControlTransport
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	capCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	caps, err := s.Client().CapabilitiesContext(capCtx)
+	if err != nil {
+		return zeroadapter.ControlCapabilities{}, err
+	}
+	s.RecordCapabilities(caps)
+	return caps, nil
 }
 
 func (s *zeroControlLinkSession) RecordHealth(health zeroadapter.ControlHealth, announced bool) {

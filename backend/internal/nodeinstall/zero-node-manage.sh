@@ -95,6 +95,9 @@ ensure_handoff_v1_dir() {
     mkdir -p "$VAR_DIR" "$MAINT_ROOT" "$MAINT_V1_DIR" "$EXEC_DIR"
     chmod 0755 "$VAR_DIR" "$MAINT_ROOT" 2>/dev/null || true
     chmod 0700 "$MAINT_V1_DIR" "$EXEC_DIR"
+    if [ "${ZERO_SKIP_ROOT_CHECK:-0}" != "1" ] && [ "$(id -u)" = "0" ]; then
+        chown 0:0 "$MAINT_V1_DIR" "$EXEC_DIR" 2>/dev/null || true
+    fi
 }
 
 acquire_lock_file() {
@@ -139,6 +142,11 @@ atomic_write_file() {
     rm -f "$awf_tmp"
     printf '%s' "$awf_content" > "$awf_tmp"
     chmod "$awf_mode" "$awf_tmp"
+    if [ "${ZERO_SKIP_ROOT_CHECK:-0}" != "1" ] && [ "$(id -u)" = "0" ]; then
+        case "$awf_dest" in
+            "$MAINT_V1_DIR"/*) chown 0:0 "$awf_tmp" 2>/dev/null || true ;;
+        esac
+    fi
     if command -v sync >/dev/null 2>&1; then
         sync "$awf_tmp" 2>/dev/null || true
     fi
@@ -194,10 +202,12 @@ detect_installed_version() {
 
 panel_url_to_control_ws_url() {
     pu_raw="${1%/}"
-    case "$pu_raw" in
-        https://*) printf 'wss://%s/api/zero/control/ws' "${pu_raw#https://}" ;;
-        http://*)  printf 'ws://%s/api/zero/control/ws' "${pu_raw#http://}" ;;
-        *)         printf '' ;;
+    pu_scheme="$(printf '%s' "$pu_raw" | sed -n 's/^\([A-Za-z][A-Za-z0-9+.-]*\):\/\/.*/\1/p' | tr '[:upper:]' '[:lower:]')"
+    pu_rest="${pu_raw#*://}"
+    case "$pu_scheme" in
+        https) printf 'wss://%s/api/zero/control/ws' "$pu_rest" ;;
+        http)  printf 'ws://%s/api/zero/control/ws' "$pu_rest" ;;
+        *)     printf '' ;;
     esac
 }
 
@@ -269,7 +279,7 @@ json_field() {
     if [ ! -r "$jf_file" ]; then
         return 0
     fi
-    sed -n "s/.*\"$jf_key\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$jf_file" | head -n 1
+    (cat "$jf_file"; printf '\n') | sed -n "s/.*\"$jf_key\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
 }
 
 decode_b64_to_file() {
@@ -369,6 +379,13 @@ write_handoff_binding() {
     if [ -z "$whb_ws_url" ] || [ -z "$whb_source_id" ]; then
         return 0
     fi
+    case "$whb_ws_url" in
+        wss://*) ;;
+        *)
+            warn "skipping maintenance binding.json: maintenance.notify.v1 requires a canonical wss:// URL (got $whb_ws_url)"
+            return 0
+            ;;
+    esac
     ensure_handoff_v1_dir
     acquire_lock_file "$HANDOFF_LOCK" 7 20 || return 1
 
@@ -434,8 +451,13 @@ zero_supports_maintenance_dir() {
     if [ "${ZERO_ENABLE_MAINTENANCE_DIR:-0}" = "1" ]; then
         return 0
     fi
-    if [ -x "$zsmd_bin" ] && "$zsmd_bin" run --help 2>&1 | grep -q -- '--maintenance-dir'; then
-        return 0
+    if [ -x "$zsmd_bin" ]; then
+        if "$zsmd_bin" --help 2>&1 | grep -q -- '--maintenance-dir'; then
+            return 0
+        fi
+        if "$zsmd_bin" run --help 2>&1 | grep -q -- '--maintenance-dir'; then
+            return 0
+        fi
     fi
     return 1
 }

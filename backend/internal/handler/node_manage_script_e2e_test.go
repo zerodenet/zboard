@@ -71,9 +71,13 @@ func makeMockZeroBinary(version string, failHealth bool) []byte {
 	}
 	return []byte(fmt.Sprintf(`#!/bin/sh
 case "$1" in
-  run)
-    printf 'Usage: zero run [--control-socket PATH] [--maintenance-dir DIR] CONFIG\n'
+  --help|-h|help)
+    printf 'Usage:\n  zero run [--status-listen HOST:PORT] [--control-socket PATH] [--maintenance-dir PATH] [--parent-lifetime-stdin] CONFIG\n'
     exit 0
+    ;;
+  run)
+    printf 'unknown run option\n\nUsage:\n  zero run [--status-listen HOST:PORT] [--control-socket PATH] [--maintenance-dir PATH] [--parent-lifetime-stdin] CONFIG\n' >&2
+    exit 1
     ;;
   build_info)
     printf 'build_id: %s\n'
@@ -212,9 +216,10 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/zero/control/ws"
+	httpClient := srv.Client()
+	wsURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/api/zero/control/ws"
 
 	if err := h.db.Save(&model.Installation{ID: 1, SiteName: "Isolated E2E Panel", SiteURL: srv.URL}).Error; err != nil {
 		t.Fatal(err)
@@ -261,6 +266,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 			"ZERO_SYSCTL_BIN="+toPOSIXPath(sysctlPath),
 			"ZERO_SKIP_ROOT_CHECK=1",
 			"ZERO_SKIP_PLATFORM_CHECK=1",
+			"ZERO_CURL_INSECURE=1",
 			"ZERO_VERIFY_TIMEOUT=2",
 		)
 		return filtered
@@ -297,7 +303,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	issueReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/v1/nodes/%d/bootstrap-token", srv.URL, node.ID),
 		bytes.NewBufferString(`{"ttl_minutes":30,"max_uses":1,"version":"0.0.3","enable_bbr":false,"control_link":true,"announce_health_on_connect":true}`))
 	issueReq.Header.Set("Authorization", "Bearer "+adminToken)
-	issueResp, err := http.DefaultClient.Do(issueReq)
+	issueResp, err := httpClient.Do(issueReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +322,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// Fetch bootstrap script using Authorization: Bearer header (token NOT in URL!).
 	scriptReq, _ := http.NewRequest(http.MethodGet, issueEnv.Data.ScriptURL, nil)
 	scriptReq.Header.Set("Authorization", "Bearer "+issueEnv.Data.Token)
-	scriptResp, err := http.DefaultClient.Do(scriptReq)
+	scriptResp, err := httpClient.Do(scriptReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,8 +364,8 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatalf("expected zero.service to enable --maintenance-dir, got:\n%s", string(zeroUnitRaw))
 	}
 	bindingRaw, _ := os.ReadFile(filepath.Join(v1Dir, "binding.json"))
-	if !strings.Contains(string(bindingRaw), fmt.Sprintf(`"source_id":"node-%d"`, node.ID)) {
-		t.Fatalf("unexpected binding.json: %s", string(bindingRaw))
+	if !strings.Contains(string(bindingRaw), fmt.Sprintf(`"url":"%s"`, wsURL)) || !strings.Contains(string(bindingRaw), fmt.Sprintf(`"source_id":"node-%d"`, node.ID)) {
+		t.Fatalf("unexpected binding.json: %s (want wss url %s)", string(bindingRaw), wsURL)
 	}
 
 	// Before live WSS connects, bootstrap op MUST be awaiting_verification (NOT healthy/succeeded yet!).
@@ -409,7 +415,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// Single-use bootstrap token must now be rejected.
 	retryReq, _ := http.NewRequest(http.MethodGet, issueEnv.Data.ScriptURL, nil)
 	retryReq.Header.Set("Authorization", "Bearer "+issueEnv.Data.Token)
-	retryResp, err := http.DefaultClient.Do(retryReq)
+	retryResp, err := httpClient.Do(retryReq)
 	if err != nil {
 		t.Fatal(err)
 	}

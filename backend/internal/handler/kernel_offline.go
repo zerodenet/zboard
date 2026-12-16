@@ -73,7 +73,11 @@ func (h *handlers) NodeKernelUploadHandler(w http.ResponseWriter, r *http.Reques
 		ServerError(w, err)
 		return
 	}
-	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+	if blockErr := h.checkNodeMaintenanceBlocked(r.Context(), node.ID); blockErr != nil {
+		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
+		return
+	}
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
 		if err := h.validateNodeSSH(node); err != nil {
 			BadRequest(w, err.Error())
 			return

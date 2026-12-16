@@ -1,0 +1,321 @@
+package handler
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
+	"github.com/zerodenet/zboard/backend/internal/model"
+)
+
+func generateTestWSSCerts(t *testing.T, dir string) (tls.Certificate, string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Hour)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "zboard-interop-ca"},
+		NotBefore:             now,
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caPath := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    now,
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvKeyDER, err := x509.MarshalECPrivateKey(srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: srvKeyDER})
+	tlsCert, err := tls.X509KeyPair(srvPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tlsCert, caPath
+}
+
+// TestRealZeroBinaryMaintenanceNotifyV1Interop spawns an actual compiled Zero
+// binary (passed via ZBOARD_TEST_ZERO_BIN) with `--maintenance-dir` and verifies
+// real TLS `wss://` interop directly against ZBoard's ZeroControlLinkWSHandler
+// and ControlClient across the frozen `maintenance.notify.v1` contract.
+func TestRealZeroBinaryMaintenanceNotifyV1Interop(t *testing.T) {
+	zeroBin := strings.TrimSpace(os.Getenv("ZBOARD_TEST_ZERO_BIN"))
+	if zeroBin == "" {
+		t.Skip("set ZBOARD_TEST_ZERO_BIN to run live cross-repo Zero binary interop test")
+	}
+	if _, err := os.Stat(zeroBin); err != nil {
+		t.Fatalf("ZBOARD_TEST_ZERO_BIN %q not found: %v", zeroBin, err)
+	}
+
+	// 1. Verify `zero --help` exits 0 and advertises `--maintenance-dir`.
+	helpOut, err := exec.Command(zeroBin, "--help").CombinedOutput()
+	if err != nil {
+		t.Fatalf("zero --help failed: %v\n%s", err, string(helpOut))
+	}
+	if !strings.Contains(string(helpOut), "--maintenance-dir") {
+		t.Fatalf("expected --maintenance-dir in zero --help output:\n%s", string(helpOut))
+	}
+
+	f := newOrderFixture(t)
+	h := f.h
+	workDir := t.TempDir()
+	maintDir := filepath.Join(workDir, "maintenance-v1")
+	if err := os.MkdirAll(maintDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(maintDir, 0o700)
+	}
+
+	tlsCert, caPath := generateTestWSSCerts(t, workDir)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(h.ZeroControlLinkWSHandler))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	rawKey := "zero-real-interop-connector-key"
+	encKey, err := h.credentialCipher.Encrypt(rawKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{
+		Name:                 "real-zero-interop",
+		Region:               "LOCAL",
+		Address:              "127.0.0.1",
+		Config:               "{}",
+		IsEnabled:            true,
+		LifecycleStatus:      "active",
+		NodeCredential:       encKey,
+		NodeCredentialPrefix: "zero-real-in",
+	}
+	if err := h.db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	h.invalidateZeroEventCredential(node.ID)
+
+	sourceID := fmt.Sprintf("node-%d", node.ID)
+	wssURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/api/zero/control/ws"
+
+	cfgPayload := map[string]any{
+		"inbounds":  []any{},
+		"outbounds": []any{},
+		"api": map[string]any{
+			"control": map[string]any{
+				"enabled": false,
+				"connect": map[string]any{
+					"urls":                       []string{wssURL},
+					"source_id":                  sourceID,
+					"api_key":                    rawKey,
+					"announce_health_on_connect": true,
+					"reconnect_initial_delay_ms": 100,
+					"reconnect_max_delay_ms":     250,
+					"tls": map[string]any{
+						"ca_cert_path": caPath,
+						"server_name":  "localhost",
+					},
+				},
+			},
+		},
+		"route": map[string]any{
+			"rules": []any{},
+			"final": map[string]any{"type": "direct"},
+		},
+	}
+	cfgBytes, err := json.MarshalIndent(cfgPayload, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(workDir, "runtime.json")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ipcSocket := filepath.Join(workDir, "control.sock")
+	if runtime.GOOS == "windows" {
+		ipcSocket = fmt.Sprintf(`\\.\pipe\zboard-zero-interop-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	}
+
+	// Start real Zero process BEFORE writing binding.json (simulates first-install race!).
+	cmd := exec.Command(zeroBin, "run", "--parent-lifetime-stdin", "--control-socket", ipcSocket, "--maintenance-dir", maintDir, cfgPath)
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderrBuf strings.Builder
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("failed to start real zero process: %v", err)
+	}
+	defer func() {
+		_ = stdinPipe.Close()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}()
+
+	// Wait for real Zero to connect over verified TLS wss:// and announce health.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		st := h.controlLinkHub().Status(node.ID)
+		if st.Online && st.HealthAnnounced && len(st.Features) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	st := h.controlLinkHub().Status(node.ID)
+	if !st.Online || !st.HealthAnnounced {
+		t.Fatalf("real zero did not connect & announce health in time (status=%+v)\nstderr:\n%s", st, stderrBuf.String())
+	}
+	if st.MaintenanceNotifySupported {
+		t.Fatalf("real zero MUST NOT advertise maintenance.notify.v1 before binding.json exists: %+v", st.Features)
+	}
+
+	session := h.controlLinkHub().Get(node.ID)
+	ctx := context.Background()
+
+	// Without binding.json, notify MUST return permission_denied.
+	if _, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrPermissionDenied {
+		t.Fatalf("expected permission_denied before binding.json, got %v", err)
+	}
+
+	// Write binding.json LAST (matching frozen contract & zero-node-manage.sh).
+	bindingPath := filepath.Join(maintDir, "binding.json")
+	bindingJSON, _ := json.Marshal(map[string]string{"url": wssURL, "source_id": sourceID})
+	if err := os.WriteFile(bindingPath, bindingJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// ZBoard's SupportsMaintenanceNotifyFresh MUST discover maintenance.notify.v1 on the SAME live WSS session!
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
+		t.Fatalf("expected SupportsMaintenanceNotifyFresh=true after binding.json written (stderr:\n%s)", stderrBuf.String())
+	}
+
+	// Case 01: First notify 42 -> accepted, duplicate=false, request.json persisted on disk.
+	ack, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate)
+	if err != nil {
+		t.Fatalf("case 01 real zero notify 42 failed: %v", err)
+	}
+	if ack.OperationID != "42" || ack.Kind != zeroadapter.MaintenanceKindKernelUpdate || ack.Status != zeroadapter.MaintenanceStatusAccepted || ack.Duplicate {
+		t.Fatalf("case 01 unexpected ack: %+v", ack)
+	}
+	reqDisk, err := os.ReadFile(filepath.Join(maintDir, "request.json"))
+	if err != nil {
+		t.Fatalf("expected request.json written by real zero: %v", err)
+	}
+	if !strings.Contains(string(reqDisk), `"operation_id":"42"`) || !strings.Contains(string(reqDisk), `"kind":"kernel_update"`) {
+		t.Fatalf("unexpected request.json written by real zero: %s", string(reqDisk))
+	}
+
+	// Case 04: Duplicate notify accepted 42 -> accepted, duplicate=true.
+	dupAck, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate)
+	if err != nil || dupAck.Status != zeroadapter.MaintenanceStatusAccepted || !dupAck.Duplicate {
+		t.Fatalf("case 04 expected accepted+duplicate=true, got %+v err=%v", dupAck, err)
+	}
+
+	// Simulate executor writing receipt.json -> running (Cases 02, 03, 05).
+	writeReceipt := func(opID, state string) {
+		raw, _ := json.Marshal(map[string]string{"operation_id": opID, "kind": "kernel_update", "state": state})
+		if err := os.WriteFile(filepath.Join(maintDir, "receipt.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReceipt("42", "running")
+	snap, err := session.Client().MaintenanceStatusContext(ctx, "42")
+	if err != nil || snap.Status != zeroadapter.MaintenanceStatusRunning {
+		t.Fatalf("case 02 expected running, got %+v err=%v", snap, err)
+	}
+	if _, err := session.Client().MaintenanceNotifyContext(ctx, "43", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrConflict {
+		t.Fatalf("case 03 expected conflict while 42 running, got %v", err)
+	}
+	dupRun, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate)
+	if err != nil || dupRun.Status != zeroadapter.MaintenanceStatusRunning || !dupRun.Duplicate {
+		t.Fatalf("case 05 expected running+duplicate=true, got %+v err=%v", dupRun, err)
+	}
+
+	// Case 20: rollback_failed blocks 43 with conflict.
+	writeReceipt("42", "rollback_failed")
+	if _, err := session.Client().MaintenanceNotifyContext(ctx, "43", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrConflict {
+		t.Fatalf("case 20 expected conflict on rollback_failed, got %v", err)
+	}
+
+	// Cases 06, 18, 19, 22: succeeded allows 43, rejects 41 (conflict), rejects query 99 (not_found).
+	writeReceipt("42", "succeeded")
+	if dupOk, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate); err != nil || dupOk.Status != zeroadapter.MaintenanceStatusSucceeded || !dupOk.Duplicate {
+		t.Fatalf("case 06 expected succeeded+duplicate=true, got %+v err=%v", dupOk, err)
+	}
+	if _, err := session.Client().MaintenanceNotifyContext(ctx, "41", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrConflict {
+		t.Fatalf("case 18 expected conflict for older op 41, got %v", err)
+	}
+	if _, err := session.Client().MaintenanceStatusContext(ctx, "99"); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrNotFound {
+		t.Fatalf("case 19 expected not_found for op 99, got %v", err)
+	}
+	ack43, err := session.Client().MaintenanceNotifyContext(ctx, "43", zeroadapter.MaintenanceKindKernelUpdate)
+	if err != nil || ack43.OperationID != "43" || ack43.Status != zeroadapter.MaintenanceStatusAccepted || ack43.Duplicate {
+		t.Fatalf("case 22 expected accepted+duplicate=false for op 43, got %+v err=%v", ack43, err)
+	}
+
+	// Case 21: executor writing forbidden state `accepted` in receipt.json -> internal.
+	writeReceipt("43", "accepted")
+	if _, err := session.Client().MaintenanceStatusContext(ctx, "43"); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrInternal {
+		t.Fatalf("case 21 expected internal for corrupt receipt state=accepted, got %v", err)
+	}
+}

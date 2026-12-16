@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -58,7 +59,11 @@ func startMockZeroWSClient(t *testing.T, wsURL, bearerKey, sourceID, version, co
 		"X-Zero-Version":          {version},
 		"X-Zero-Core-Instance-Id": {coreInstanceID},
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	dialer := *websocket.DefaultDialer
+	if strings.HasPrefix(wsURL, "wss://") {
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	conn, _, err := dialer.Dial(wsURL, headers)
 	if err != nil {
 		t.Fatalf("dial control ws failed: %v", err)
 	}
@@ -247,7 +252,13 @@ func TestBootstrapTokenScriptRedeemArtifactAndSelfRegistration(t *testing.T) {
 			t.Fatalf("fetch bootstrap script #%d failed: %d %s", i, scriptRec.Code, scriptRec.Body.String())
 		}
 		scriptBody := scriptRec.Body.String()
-		if !strings.Contains(scriptBody, "#!/bin/sh") || !strings.Contains(scriptBody, "--enable-bbr") || !strings.Contains(scriptBody, "export ZBOARD_BOOTSTRAP_TOKEN") || strings.Contains(scriptBody, "--bootstrap-token") {
+		eofMarker := "__ZBOARD_ZERO_MANAGE_EOF__\n"
+		lastEOF := strings.LastIndex(scriptBody, eofMarker)
+		wrapperTail := ""
+		if lastEOF >= 0 {
+			wrapperTail = scriptBody[lastEOF+len(eofMarker):]
+		}
+		if !strings.Contains(scriptBody, "#!/bin/sh") || lastEOF < 0 || !strings.Contains(wrapperTail, "--enable-bbr") || !strings.Contains(scriptBody, "export ZBOARD_BOOTSTRAP_TOKEN") || strings.Contains(wrapperTail, "--bootstrap-token") {
 			t.Fatalf("unexpected bootstrap script body (token must pass via env, not CLI flag)")
 		}
 	}
@@ -627,6 +638,109 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 	}
 	if ksCleared.Status != "healthy" || ksCleared.InstalledVersion != "0.1.0" {
 		t.Fatalf("expected healthy 0.1.0 after acknowledge-repair, got %+v", ksCleared)
+	}
+}
+
+// TestControlLinkCapabilityRefreshAfterDelayedBindingWrite verifies that when
+// Zero connects on first install BEFORE `binding.json` is written last (so its
+// initial `capabilities` omits `maintenance.notify.v1`), ZBoard immediately
+// discovers `maintenance.notify.v1` on the same live WSS session once
+// `binding.json` exists — without requiring a reconnect.
+func TestControlLinkCapabilityRefreshAfterDelayedBindingWrite(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	srv := httptest.NewTLSServer(http.HandlerFunc(h.ZeroControlLinkWSHandler))
+	defer srv.Close()
+
+	rawKey := "zero-delayed-binding-secret-key"
+	encryptedKey, err := h.credentialCipher.Encrypt(rawKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{
+		Name:                 "delayed-binding-node",
+		Region:               "SG",
+		Address:              "203.0.113.88",
+		Config:               "{}",
+		IsEnabled:            true,
+		LifecycleStatus:      "active",
+		NodeCredential:       encryptedKey,
+		NodeCredentialPrefix: "zero-del-key",
+	}
+	if err := h.db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	h.invalidateZeroEventCredential(node.ID)
+	sourceID := fmt.Sprintf("node-%d", node.ID)
+	wsURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/api/zero/control/ws"
+
+	var bindingReady atomic.Bool
+	dialer := websocket.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	conn, _, err := dialer.Dial(wsURL, http.Header{
+		"Authorization":           {"Bearer " + rawKey},
+		"X-Zero-Source-Id":        {sourceID},
+		"X-Zero-Api-Id":           {"zero.api.v2"},
+		"X-Zero-Version":          {"0.0.3"},
+		"X-Zero-Core-Instance-Id": {"core-delayed-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	go func() {
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req map[string]any
+			if json.Unmarshal(raw, &req) != nil {
+				continue
+			}
+			id := uint64(req["id"].(float64))
+			if req["type"] == "query" {
+				q, _ := req["request"].(map[string]any)
+				if _, ok := q["capabilities"]; ok {
+					features := []string{"control.api.v2"}
+					if bindingReady.Load() {
+						features = append(features, zeroadapter.MaintenanceNotifyCapability)
+					}
+					_ = conn.WriteJSON(map[string]any{
+						"api_id":  "zero.api.v2",
+						"version": "0.0.3",
+						"id":      id,
+						"ok":      true,
+						"result": map[string]any{
+							"capabilities": map[string]any{
+								"api_id":   "zero.api.v2",
+								"features": features,
+							},
+						},
+					})
+				}
+			}
+		}
+	}()
+
+	// Wait until session is registered and initial capabilities probe finishes (without binding.json).
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := h.controlLinkHub().Status(node.ID); st.Online && len(st.Features) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+		t.Fatal("expected maintenance.notify.v1 to be false before binding.json is written")
+	}
+
+	// Now simulate installer writing binding.json last!
+	bindingReady.Store(true)
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(t.Context(), node.ID) {
+		t.Fatal("expected SupportsMaintenanceNotifyFresh to discover maintenance.notify.v1 on the same live WSS session")
+	}
+	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+		t.Fatal("expected refreshed capability to remain cached on session")
 	}
 }
 

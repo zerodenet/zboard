@@ -35,7 +35,7 @@ func (h *handlers) NodeKernelReconcileAsyncHandler(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
 		return
 	}
-	if !h.controlLinkHub().SupportsMaintenanceNotify(node.ID) {
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
 		if err := h.validateNodeSSH(node); err != nil {
 			BadRequest(w, err.Error())
 			return
