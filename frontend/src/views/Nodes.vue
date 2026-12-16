@@ -224,15 +224,21 @@
                 <p>{{ effectiveKernelState.last_error || '升级通知 ACK 丢失、连接中断或验收尚未完成；系统已保留原操作号与计划，禁止自动换号重做。' }}</p>
               </PageAlert>
               <PageAlert v-else-if="effectiveKernelState?.status === 'rollback_failed'" tone="danger" title="自动回滚未确认，需人工介入修复">
-                <p>{{ effectiveKernelState.last_error || '升级失败且自动回滚未能确认恢复健康，已暂停新的维护任务。请通过 SSH 或本机修复后点击「确认已修复并复检」。' }}</p>
+                <p>{{ effectiveKernelState.last_error || '升级失败且自动回滚未能确认恢复健康，已暂停新的维护任务。请先在宿主机完成实际修复并执行 sudo zboard-zero-manage repair-confirm（或 rollback）解除本机锁定，再点击「确认已修复并复检」。' }}</p>
+              </PageAlert>
+              <PageAlert v-else-if="!selectedNode.control_link_online && effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' && effectiveKernelState.status !== 'not_installed'" tone="info" title="内核当前未运行">
+                <p>内核停止后无法通过反向控制通道唤醒自身；请通过已验证 SSH 执行修复，或在宿主机运行 <code>sudo zboard-zero-manage start</code> 恢复服务。</p>
               </PageAlert>
               <RemoteReadStatus label="内核状态" :phase="kernelResource.phase.value" :error="kernelResource.error.value" :last-success-at="kernelResource.lastSuccessAt.value" @retry="loadKernel(selectedNodeID)" />
               <RemoteReadStatus label="任务进度" :phase="operationResource.phase.value" :error="operationResource.error.value" :last-success-at="operationResource.lastSuccessAt.value" @retry="startKernelPolling(kernelPollScope.nodeID, kernelPollScope.taskID)" />
               <dl class="node-properties kernel-facts">
+                <div><dt>内核实现</dt><dd class="mono">{{ selectedNode.kernel_impl || 'zero' }}</dd></div>
                 <div><dt>已安装版本</dt><dd>{{ effectiveKernelState?.installed_version || selectedNode.control_link_version || selectedNode.version || '未检测' }}</dd></div>
+                <div v-if="effectiveKernelState?.desired_version && effectiveKernelState.desired_version !== effectiveKernelState.installed_version"><dt>目标版本</dt><dd>{{ effectiveKernelState.desired_version }}</dd></div>
                 <div><dt>运行状态</dt><dd :class="{ 'node-exception': effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' }">{{ serviceLabel(effectiveKernelState?.service_status) }}</dd></div>
                 <div><dt>控制通道</dt><dd :class="{ 'node-exception': effectiveKernelState?.control_status && effectiveKernelState.control_status !== 'healthy' }">{{ controlLabel(effectiveKernelState?.control_status) }}</dd></div>
                 <div><dt>维护通道</dt><dd>{{ selectedNode.maintenance_notify_supported ? '反向控制（免 SSH）' : selectedNode.ssh_verified_at ? 'SSH 已验证' : selectedNode.control_link_online ? '反向控制（旧版内核）' : '未就绪' }}</dd></div>
+                <div v-if="effectiveKernelState?.phase && effectiveKernelState.phase !== 'idle'"><dt>执行阶段</dt><dd>{{ kernelPhaseLabel(effectiveKernelState.phase) }}</dd></div>
                 <div><dt>最后检测</dt><dd><TimeBadge :value="effectiveKernelState?.last_detected_at || selectedNode.control_link_health_updated_at || selectedNode.control_link_connected_at" /></dd></div>
               </dl>
               <OutputBlock v-if="effectiveKernelState?.last_error && effectiveKernelState.status !== 'reconciling'" :value="effectiveKernelState.last_error" label="内核错误" tone="danger" :max-length="1200" />
@@ -1058,7 +1064,7 @@ async function acknowledgeManualRepair() {
   const nodeID = selectedNode.value.id
   const accepted = await confirmAction({
     title: '确认已人工修复并重新校验',
-    message: '面板将立即通过实时反向控制连接或已验证 SSH 核验节点 Zero 是否已恢复健康；仅在验证通过后才会解除 rollback_failed 锁定。',
+    message: '请确认已在宿主机完成修复并运行 sudo zboard-zero-manage repair-confirm（或 rollback）。面板将核验 Zero 实时健康状态并确认本机已解除 rollback_failed 锁定，仅两项均通过后才会恢复正常维护。',
     confirmText: '校验并解除锁定',
     tone: 'danger',
   })

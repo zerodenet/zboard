@@ -386,12 +386,28 @@ export interface AdminNodeListItem {
 	lifecycle_status: 'active' | 'maintenance' | 'retired' | 'deleting' | 'archived'
  archived_at?: string
 	is_enabled: boolean
+	kernel_impl?: string
 	connector_last_seen_at?: string
 	connector_online: boolean
 	control_link_online?: boolean
 	control_link_connected_at?: string
 	control_link_phase?: string
 	maintenance_notify_supported?: boolean
+	management_capabilities?: {
+		control_link_online: boolean
+		maintenance_notify: boolean
+		ssh_verified: boolean
+		connector_online: boolean
+		can_wake_stopped_kernel: boolean
+		kernel_capabilities: {
+			supports_control_link: boolean
+			supports_maintenance_notify: boolean
+			supports_connector: boolean
+			supports_hot_config_reload: boolean
+			supports_ssh_management: boolean
+			requires_control_health: boolean
+		}
+	}
 	ssh_configured: boolean
 	ssh_jump_node_id?: number
 	ssh_verified_at?: string
