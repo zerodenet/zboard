@@ -3644,14 +3644,15 @@ paths:
   /api/v1/nodes/{id}/kernel/maintenance/acknowledge-repair:
     post:
       tags: [nodes, admin]
-      summary: Clear a rollback_failed maintenance lock after verifying live node health
-      description: Admin only. Requires live reverse control link health or verified SSH probe confirming Zero is healthy before clearing rollback_failed.
+      summary: Clear a rollback_failed maintenance lock after verifying live node health and host handoff unlock
+      description: Admin only. Requires live reverse control link health or verified SSH probe confirming Zero is healthy AND confirms host maintenance handoff is no longer locked in rollback_failed (via maintenance.status or SSH receipt check) before clearing rollback_failed.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Manual repair acknowledged and lock cleared }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/bootstrap-token:
     get:
       tags: [nodes, admin]

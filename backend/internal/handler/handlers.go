@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -355,6 +356,7 @@ type handlers struct {
 	jwtSecret               string
 	credentialCipher        *security.CredentialCipher
 	zeroArtifactDir         string
+	zeroReleasePubKey       string
 	fileUploadSlots         chan struct{}
 	zeroNativeAccess        bool
 	zeroMieruAccess         bool
@@ -396,8 +398,9 @@ func NewHandlers(services *application.Services, db *gorm.DB, jwtSecret string, 
 		db:               db,
 		jwtSecret:        jwtSecret,
 		credentialCipher: credentialCipher,
-		zeroArtifactDir:  strings.TrimSpace(zeroArtifactDir),
-		fileUploadSlots:  make(chan struct{}, 4),
+		zeroArtifactDir:   strings.TrimSpace(zeroArtifactDir),
+		zeroReleasePubKey: strings.TrimSpace(os.Getenv("ZBOARD_ZERO_RELEASE_PUBKEY")),
+		fileUploadSlots:   make(chan struct{}, 4),
 		zeroNativeAccess: nativeContract,
 		zeroMieruAccess:  nativeContract,
 		zeroLocalVersion: localVersion,
@@ -737,6 +740,28 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 	OK(w, nodes)
 }
 
+type nodeManagementCapabilities struct {
+	ControlLinkOnline    bool                          `json:"control_link_online"`
+	MaintenanceNotify    bool                          `json:"maintenance_notify"`
+	SSHVerified          bool                          `json:"ssh_verified"`
+	ConnectorOnline      bool                          `json:"connector_online"`
+	CanWakeStoppedKernel bool                          `json:"can_wake_stopped_kernel"`
+	KernelCapabilities   networkcap.KernelCapabilities `json:"kernel_capabilities"`
+}
+
+func resolveNodeKernelImpl(rawConfig string) string {
+	trimmed := strings.TrimSpace(rawConfig)
+	if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		var parsed struct {
+			KernelImpl string `json:"kernel_impl"`
+		}
+		if json.Unmarshal([]byte(trimmed), &parsed) == nil && strings.TrimSpace(parsed.KernelImpl) != "" {
+			return networkcap.NormalizeKernelImplementation(parsed.KernelImpl)
+		}
+	}
+	return networkcap.KernelImplementationZero
+}
+
 type nodeListItem struct {
 	ID                         uint                         `json:"id"`
 	Name                       string                       `json:"name"`
@@ -746,12 +771,14 @@ type nodeListItem struct {
 	LifecycleStatus            string                       `json:"lifecycle_status"`
 	ArchivedAt                 *time.Time                   `json:"archived_at,omitempty"`
 	IsEnabled                  bool                         `json:"is_enabled"`
+	KernelImpl                 string                       `json:"kernel_impl"`
 	ConnectorLastSeenAt        *time.Time                   `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline            bool                         `json:"connector_online"`
 	ControlLinkOnline          bool                         `json:"control_link_online"`
 	ControlLinkConnectedAt     *time.Time                   `json:"control_link_connected_at,omitempty"`
 	ControlLinkPhase           string                       `json:"control_link_phase,omitempty"`
 	MaintenanceNotifySupported bool                         `json:"maintenance_notify_supported"`
+	ManagementCapabilities     *nodeManagementCapabilities  `json:"management_capabilities,omitempty"`
 	SSHConfigured              bool                         `json:"ssh_configured"`
 	SSHJumpNodeID              *uint                        `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt              *time.Time                   `json:"ssh_verified_at,omitempty"`
@@ -794,18 +821,28 @@ type nodeDetailItem struct {
 }
 
 func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Time) nodeListItem {
+	impl := resolveNodeKernelImpl(node.Config)
+	connectorOnline := node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff)
+	sshVerified := node.SSHVerifiedAt != nil
 	return nodeListItem{
 		ID: node.ID, Name: node.Name, Region: node.Region, Address: node.Address, Status: node.Status,
 		LifecycleStatus: node.LifecycleStatus, ArchivedAt: node.ArchivedAt, IsEnabled: node.IsEnabled,
+		KernelImpl:           impl,
 		ConnectorLastSeenAt:  node.ConnectorLastSeenAt,
-		ConnectorOnline:      node.ConnectorLastSeenAt != nil && node.ConnectorLastSeenAt.After(cutoff),
+		ConnectorOnline:      connectorOnline,
 		SSHConfigured:        node.SSHHost != "" && node.SSHUser != "",
 		SSHVerifiedAt:        node.SSHVerifiedAt,
 		SSHJumpNodeID:        node.SSHJumpNodeID,
 		KernelState:          node.KernelState,
 		Observation:          nodeObservationEvidence(node),
 		EnabledProtocolCount: enabledProtocolCount,
-		CreatedAt:            node.CreatedAt, UpdatedAt: node.UpdatedAt,
+		ManagementCapabilities: &nodeManagementCapabilities{
+			SSHVerified:          sshVerified,
+			ConnectorOnline:      connectorOnline,
+			CanWakeStoppedKernel: sshVerified,
+			KernelCapabilities:   networkcap.PolicyForKernelImplementation(impl).Capabilities(),
+		},
+		CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt,
 	}
 }
 
@@ -905,6 +942,10 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		row.ControlLinkOnline = link.Online
 		row.ControlLinkConnectedAt = link.ConnectedAt
 		row.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+		if row.ManagementCapabilities != nil {
+			row.ManagementCapabilities.ControlLinkOnline = link.Online
+			row.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+		}
 		if link.ControlLink != nil {
 			row.ControlLinkPhase = link.ControlLink.Phase
 		}
@@ -938,6 +979,10 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	detail.ControlLinkOnline = link.Online
 	detail.ControlLinkConnectedAt = link.ConnectedAt
 	detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+	if detail.ManagementCapabilities != nil {
+		detail.ManagementCapabilities.ControlLinkOnline = link.Online
+		detail.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+	}
 	detail.ControlLink = link.ControlLink
 	detail.ControlLinkCoreInstanceID = link.CoreInstanceID
 	detail.ControlLinkVersion = link.Version
@@ -972,10 +1017,18 @@ func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID 
 	if copyState.NodeID == 0 {
 		copyState.NodeID = nodeID
 	}
-	if ver != "" && (copyState.InstalledVersion == "" || copyState.Status == "" || copyState.Status == "unknown") {
+	if ver != "" && (copyState.InstalledVersion == "" || copyState.Status == "" || copyState.Status == "not_installed" || (copyState.Status == "unknown" && copyState.Phase != "outcome_unknown")) {
 		copyState.InstalledVersion = ver
 	}
-	if copyState.ActiveOperationID == nil && copyState.Status != "reconciling" && copyState.Status != "publishing" {
+	// Never mask an active/unresolved maintenance lock (`rollback_failed`, `outcome_unknown`,
+	// `reconciling`, `publishing`, `apply_failed`) as healthy simply because a
+	// control link session happens to be online.
+	if copyState.ActiveOperationID == nil &&
+		copyState.Status != "reconciling" &&
+		copyState.Status != "publishing" &&
+		copyState.Status != "rollback_failed" &&
+		copyState.Status != "apply_failed" &&
+		!(copyState.Status == "unknown" && copyState.Phase == "outcome_unknown") {
 		copyState.Status = "healthy"
 		copyState.Phase = "idle"
 		if copyState.RecommendedAction == "" || copyState.RecommendedAction == "detect" || copyState.RecommendedAction == "install" || copyState.RecommendedAction == "repair" || copyState.RecommendedAction == "retry" {

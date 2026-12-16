@@ -150,6 +150,47 @@ func (h *handlers) authenticateZeroMaintenanceNode(r *http.Request) (network.Eve
 	return h.authenticateZeroEvent(r, sourceID)
 }
 
+// loadExecutableMaintenancePlan enforces authorization, operation liveness,
+// expiration, and target immutability BEFORE serving a maintenance plan or
+// binary artifact. Historical/finalized or expired operations are rejected.
+func (h *handlers) loadExecutableMaintenancePlan(ctx context.Context, opID, nodeID uint) (nodeMaintenancePlan, model.NodeOperation, int, string) {
+	var op model.NodeOperation
+	if err := h.db.WithContext(ctx).First(&op, opID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusNotFound, "maintenance operation not found"
+		}
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusInternalServerError, err.Error()
+	}
+	if op.NodeID != nodeID {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusForbidden, "maintenance operation belongs to another node"
+	}
+	if committed, isTerminal := committedOperationStatus(op); isTerminal {
+		// Clean up any stale residual plan file so it cannot be claimed again.
+		h.deleteMaintenancePlan(op.ID)
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusGone, fmt.Sprintf("maintenance operation %d is already finalized (%s) and no longer executable", op.ID, committed)
+	}
+	if op.Status != "running" && op.Status != "unknown" {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusGone, fmt.Sprintf("maintenance operation %d is in non-executable status %q", op.ID, op.Status)
+	}
+	plan, err := h.loadMaintenancePlan(opID)
+	if err != nil {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusNotFound, "maintenance plan not found"
+	}
+	if plan.NodeID != nodeID {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusForbidden, "maintenance operation belongs to another node"
+	}
+	if !plan.ExpiresAt.IsZero() && time.Now().UTC().After(plan.ExpiresAt) {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusGone, "maintenance plan has expired"
+	}
+	// Verify locked target immutability against DB record.
+	if op.OperationType != "rollback" {
+		if op.DesiredVersion != "" && plan.DesiredVersion != "" && strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") != strings.TrimPrefix(strings.TrimSpace(plan.DesiredVersion), "v") {
+			return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusConflict, "maintenance plan target version drifted from locked operation"
+		}
+	}
+	return plan, op, http.StatusOK, ""
+}
+
 // ZeroMaintenancePlanHandler serves the locked, per-node isolated maintenance
 // plan for an active operation to the authenticated target node.
 // GET /api/zero/maintenance/operations/:id/plan
@@ -164,13 +205,9 @@ func (h *handlers) ZeroMaintenancePlanHandler(w http.ResponseWriter, r *http.Req
 		BadRequest(w, err.Error())
 		return
 	}
-	plan, err := h.loadMaintenancePlan(opID)
-	if err != nil {
-		NotFound(w)
-		return
-	}
-	if plan.NodeID != eventNode.ID {
-		Forbidden(w, "maintenance operation belongs to another node")
+	plan, _, statusCode, msg := h.loadExecutableMaintenancePlan(r.Context(), opID, eventNode.ID)
+	if statusCode != http.StatusOK {
+		writeJSON(w, statusCode, msg, nil)
 		return
 	}
 
@@ -231,13 +268,9 @@ func (h *handlers) ZeroMaintenanceArtifactHandler(w http.ResponseWriter, r *http
 		BadRequest(w, err.Error())
 		return
 	}
-	plan, err := h.loadMaintenancePlan(opID)
-	if err != nil {
-		NotFound(w)
-		return
-	}
-	if plan.NodeID != eventNode.ID {
-		Forbidden(w, "maintenance artifact belongs to another node")
+	plan, _, statusCode, msg := h.loadExecutableMaintenancePlan(r.Context(), opID, eventNode.ID)
+	if statusCode != http.StatusOK {
+		writeJSON(w, statusCode, msg, nil)
 		return
 	}
 	if plan.DesiredSHA256 == "" {
@@ -352,7 +385,11 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Enforce terminal immutability & idempotent replay.
+	// Enforce terminal immutability & idempotent replay across BOTH committed DB
+	// state AND any previously persisted terminal executor receipt (e.g., when a
+	// valid `succeeded` receipt is already recorded and awaiting live verification,
+	// a later contradictory `failed` / `running` report MUST return 409 Conflict
+	// without overwriting the first valid terminal evidence!).
 	if committed, isTerminal := committedOperationStatus(op); isTerminal {
 		if status == committed {
 			OK(w, map[string]any{
@@ -365,6 +402,53 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 			return
 		}
 		writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized as %s; conflicting status %s rejected", op.ID, committed, status), nil)
+		return
+	}
+	if existingReceipt, hasExisting := h.loadMaintenanceReceipt(op.ID); hasExisting && existingReceipt.Status.IsTerminal() {
+		if status != existingReceipt.Status {
+			writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already recorded terminal receipt %s; conflicting status %s rejected", op.ID, existingReceipt.Status, status), nil)
+			return
+		}
+		// Idempotent replay of the exact same terminal status: re-attempt live
+		// verification for `succeeded` using the preserved original evidence.
+		if existingReceipt.Status == zeroadapter.MaintenanceStatusSucceeded {
+			var existingPlan *nodeMaintenancePlan
+			if loaded, loadErr := h.loadMaintenancePlan(op.ID); loadErr == nil {
+				existingPlan = &loaded
+			}
+			if node, loadErr := h.loadNodeContext(r.Context(), op.NodeID); loadErr == nil {
+				verifyCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+				probe, vErr := h.tryVerifyLivePostActivationEvidence(verifyCtx, node, op, existingPlan, existingReceipt)
+				cancel()
+				if vErr == nil {
+					if err := h.finalizeMaintenanceOperation(r.Context(), op, existingReceipt, &probe); err == nil {
+						OK(w, map[string]any{
+							"accepted":     true,
+							"verified":     true,
+							"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+							"status":       string(zeroadapter.MaintenanceStatusSucceeded),
+							"idempotent":   true,
+						})
+						return
+					}
+				}
+			}
+			writeJSON(w, http.StatusAccepted, "executor succeeded receipt already recorded; still awaiting fresh post-activation verification", map[string]any{
+				"accepted":     true,
+				"verified":     false,
+				"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+				"status":       "awaiting_verification",
+				"idempotent":   true,
+			})
+			return
+		}
+		OK(w, map[string]any{
+			"accepted":     true,
+			"verified":     true,
+			"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+			"status":       string(existingReceipt.Status),
+			"idempotent":   true,
+		})
 		return
 	}
 
@@ -405,6 +489,10 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 	// Persist durable receipt before acknowledging so panel restart never loses it.
 	if status.IsTerminal() {
 		if err := h.saveMaintenanceReceipt(report); err != nil {
+			if errors.Is(err, errMaintenanceReceiptConflict) {
+				writeJSON(w, http.StatusConflict, err.Error(), nil)
+				return
+			}
 			ServerError(w, fmt.Errorf("persist maintenance receipt: %w", err))
 			return
 		}
@@ -938,6 +1026,11 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		Action:                 opAction,
 		DesiredVersion:         release.Version,
 		DesiredSHA256:          binarySHA,
+		ArchiveSHA256:          release.ArtifactSHA256,
+		ArtifactName:           release.ArtifactName,
+		GitCommit:              release.GitCommit,
+		TrustSource:            release.TrustSource,
+		ManifestVerified:       release.ManifestVerified,
 		ConfigSHA256:           configSHA,
 		RuntimeConfig:          runtimeConfig,
 		PreviousCoreInstanceID: prevCoreID,
@@ -1155,10 +1248,16 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 		_, _ = session.RefreshCapabilities(ctx)
 	}
 
-	// Reject stale pre-activation sessions!
+	// Reject stale or merely reconnected pre-activation instances!
+	// For process-replacing operations (upgrade/downgrade/repair/rollback), a
+	// reconnect of the SAME core_instance_id NEVER proves binary replacement,
+	// even if ConnectedAt is after activationAt.
 	if prevCoreID != "" {
-		if health.CoreInstanceID == prevCoreID && !session.ConnectedAt().After(activationAt) {
-			return kernelProbe{}, errors.New("当前在线连接仍是激活前旧进程实例，等待新内核重连")
+		if health.CoreInstanceID == prevCoreID {
+			return kernelProbe{}, errors.New("当前在线连接仍是激活前旧进程实例（core_instance_id 未变化），拒绝将旧进程重连判定为升级成功")
+		}
+		if !activationAt.IsZero() && session.ConnectedAt().Before(activationAt.Add(-1*time.Second)) {
+			return kernelProbe{}, errors.New("当前在线连接早于本次激活时间，等待新连接建立")
 		}
 	} else if !activationAt.IsZero() && session.ConnectedAt().Before(activationAt.Add(-1*time.Second)) {
 		return kernelProbe{}, errors.New("当前在线连接早于本次激活时间，等待新连接建立")
@@ -1568,6 +1667,44 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 		return
 	}
 
+	// Closed-loop host lock verification: verify that the host's local
+	// `maintenance/v1/receipt.json` is NO LONGER in `rollback_failed` before
+	// unlocking the panel! Never let a panel-only DB update desync from Zero.
+	var blockingOp model.NodeOperation
+	hasBlockingOp := h.db.WithContext(r.Context()).
+		Where("node_id = ? AND status = ? AND phase = ?", node.ID, "failed", "rollback_failed").
+		Order("id DESC").First(&blockingOp).Error == nil
+	if hasBlockingOp {
+		var newerSucceeded model.NodeOperation
+		if h.db.WithContext(r.Context()).Where("node_id = ? AND id > ? AND status = ?", node.ID, blockingOp.ID, "succeeded").First(&newerSucceeded).Error == nil {
+			hasBlockingOp = false
+		}
+	}
+	if hasBlockingOp {
+		opIDStr := zeroadapter.CanonicalMaintenanceOperationID(blockingOp.ID)
+		if session := h.controlLinkHub().Get(node.ID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
+			statusCtx, statusCancel := context.WithTimeout(r.Context(), zeroadapter.MaintenanceRequestTimeout)
+			snap, stErr := session.Client().MaintenanceStatusContext(statusCtx, opIDStr)
+			statusCancel()
+			if stErr != nil {
+				if zeroadapter.MaintenanceErrorCode(stErr) != zeroadapter.MaintenanceErrNotFound {
+					writeJSON(w, http.StatusConflict, fmt.Sprintf("无法确认宿主机已解除操作 #%s 的 rollback_failed 锁定（Zero 返回 %v）；请先在宿主机完成修复并执行 sudo zboard-zero-manage repair-confirm 后重试", opIDStr, stErr), nil)
+					return
+				}
+			} else if !snap.Status.AllowsNextOperation() {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机 Zero 仍报告操作 #%s 处于 %s 锁定状态，后续维护会被内核拒绝（conflict）。请先在宿主机完成实际修复并执行 sudo zboard-zero-manage repair-confirm（或 rollback）解除本机锁定后再确认恢复。", opIDStr, snap.Status), nil)
+				return
+			}
+		} else if probe.SSHVerified {
+			// When SSH is verified without an online maintenance.notify.v1 session,
+			// inspect the host handoff receipt directly over SSH before unlocking.
+			if locked, inspectErr := h.inspectSSHHostMaintenanceRollbackFailed(r.Context(), node, opIDStr); inspectErr == nil && locked {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机 /var/lib/zerodenet/maintenance/v1/receipt.json 仍记录操作 #%s 为 rollback_failed，请先在宿主机执行 sudo zboard-zero-manage repair-confirm 解除本机锁定后再确认恢复。", opIDStr), nil)
+				return
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	err = h.db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		op := model.NodeOperation{
@@ -1623,6 +1760,32 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 		"cleared":          true,
 		"verified_version": probe.Version,
 	})
+}
+
+func (h *handlers) inspectSSHHostMaintenanceRollbackFailed(ctx context.Context, node model.Node, opIDStr string) (bool, error) {
+	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, _, err := h.execSSHCommandWithPrivilegeContext(inspectCtx, node, "if [ -r /var/lib/zerodenet/maintenance/v1/receipt.json ]; then cat /var/lib/zerodenet/maintenance/v1/receipt.json; fi", true)
+	if err != nil {
+		return false, err
+	}
+	raw := strings.TrimSpace(out)
+	if raw == "" {
+		return false, nil
+	}
+	var receipt struct {
+		OperationID string `json:"operation_id"`
+		State       string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
+		return false, nil
+	}
+	if strings.TrimSpace(receipt.State) == string(zeroadapter.MaintenanceStatusRollbackFailed) {
+		if opIDStr == "" || strings.TrimSpace(receipt.OperationID) == opIDStr {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // nodeMaintenanceJobs returns the periodic recovery job that reconciles

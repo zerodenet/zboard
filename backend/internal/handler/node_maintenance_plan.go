@@ -31,6 +31,11 @@ type nodeMaintenancePlan struct {
 	Action                 string    `json:"action"` // install | upgrade | downgrade | repair | rollback
 	DesiredVersion         string    `json:"desired_version,omitempty"`
 	DesiredSHA256          string    `json:"desired_sha256,omitempty"`
+	ArchiveSHA256          string    `json:"archive_sha256,omitempty"`
+	ArtifactName           string    `json:"artifact_name,omitempty"`
+	GitCommit              string    `json:"git_commit,omitempty"`
+	TrustSource            string    `json:"trust_source,omitempty"`
+	ManifestVerified       bool      `json:"manifest_verified,omitempty"`
 	ConfigSHA256           string    `json:"config_sha256,omitempty"`
 	RuntimeConfig          []byte    `json:"runtime_config,omitempty"`
 	RollbackTargetOpID     uint      `json:"rollback_target_operation_id,omitempty"`
@@ -75,6 +80,12 @@ func newMaintenanceReportHub(planRoot string) *maintenanceReportHub {
 
 func (hub *maintenanceReportHub) Record(report nodeMaintenanceReport) bool {
 	hub.mu.Lock()
+	if prev, ok := hub.latest[report.OperationID]; ok && prev.Status.IsTerminal() && prev.Status != report.Status {
+		// Never overwrite a previously recorded terminal receipt in memory.
+		waiters := len(hub.waiters[report.OperationID])
+		hub.mu.Unlock()
+		return waiters > 0
+	}
 	hub.latest[report.OperationID] = report
 	waiters := append([]chan nodeMaintenanceReport(nil), hub.waiters[report.OperationID]...)
 	hub.mu.Unlock()
@@ -209,9 +220,22 @@ func (h *handlers) maintenanceReceiptPath(opID uint) string {
 	return filepath.Join(h.maintenancePlanDir(), fmt.Sprintf("receipt-%d.json", opID))
 }
 
+var errMaintenanceReceiptConflict = errors.New("conflicting terminal maintenance receipt")
+
 func (h *handlers) saveMaintenanceReceipt(report nodeMaintenanceReport) error {
 	if report.OperationID == 0 {
 		return errors.New("invalid maintenance receipt operation id")
+	}
+	// Preserve first valid terminal receipt immutably on disk.
+	if existingRaw, err := os.ReadFile(h.maintenanceReceiptPath(report.OperationID)); err == nil {
+		var existing nodeMaintenanceReport
+		if json.Unmarshal(existingRaw, &existing) == nil && existing.OperationID == report.OperationID && existing.Status.IsTerminal() {
+			if existing.Status != report.Status {
+				return fmt.Errorf("%w: existing=%s incoming=%s", errMaintenanceReceiptConflict, existing.Status, report.Status)
+			}
+			// Identical terminal status replay: preserve original persisted evidence.
+			return nil
+		}
 	}
 	dir := h.maintenancePlanDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
