@@ -353,6 +353,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zero.service"),
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.path"),
 		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.service"),
+		filepath.Join(fakeRoot, "etc", "systemd", "system", "zboard-zero-maintenance.timer"),
 		filepath.Join(v1Dir, "binding.json"),
 	} {
 		if _, err := os.Stat(mustExist); err != nil {
@@ -651,5 +652,29 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	idemOut, err := runShell("", toPOSIXPath(manageBin), "apply-bbr")
 	if err != nil || !strings.Contains(idemOut, "already active") {
 		t.Fatalf("expected idempotent second apply-bbr, got err=%v out=%s", err, idemOut)
+	}
+
+	// ------------------------------------------------------------------
+	// 7. Manage script version & host-side `repair-confirm` unlock loop
+	// ------------------------------------------------------------------
+	verOut, err := runShell("", toPOSIXPath(manageBin), "version")
+	if err != nil || !strings.Contains(verOut, "version=1.2.0") {
+		t.Fatalf("unexpected manage script version output: err=%v out=%s", err, verOut)
+	}
+	reqJSON := filepath.Join(v1Dir, "request.json")
+	recJSON := filepath.Join(v1Dir, "receipt.json")
+	if err := os.WriteFile(reqJSON, []byte(`{"operation_id":"999","kind":"kernel_update"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recJSON, []byte(`{"operation_id":"999","kind":"kernel_update","state":"rollback_failed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rcOut, err := runShell("", toPOSIXPath(manageBin), "repair-confirm", "999")
+	if err != nil || !strings.Contains(rcOut, "ZBOARD_REPAIR_CONFIRMED=1") {
+		t.Fatalf("repair-confirm failed on healthy Zero: err=%v out=%s", err, rcOut)
+	}
+	recAfter, _ := os.ReadFile(recJSON)
+	if !strings.Contains(string(recAfter), `"state":"rolled_back"`) {
+		t.Fatalf("expected repair-confirm to unlock receipt.json to rolled_back, got %s", string(recAfter))
 	}
 }

@@ -10,8 +10,12 @@
 #   maintain        <operation_id> [kind]
 #   flush-reports   Retry delivering any persisted pending HTTPS maintenance report
 #   rollback        <operation_id|latest>
+#   repair-confirm  [operation_id]  Verify live Zero health and clear local rollback_failed handoff lock
+#   start|stop|restart
+#   uninstall       [--yes]
 #   apply-bbr
 #   status          [operation_id]
+#   version
 #
 # Environment overrides (testing / explicit dev use):
 #   ZBOARD_BOOTSTRAP_TOKEN     Preferred way to pass temporary bootstrap token (avoids ps CLI exposure)
@@ -26,6 +30,8 @@
 #   ZERO_SKIP_PLATFORM_CHECK   Set to 1 in non-Linux isolated test harness only
 set -eu
 umask 077
+
+ZBOARD_MANAGE_SCRIPT_VERSION="1.2.0"
 
 ROOT="${ZERO_MANAGE_ROOT:-}"
 SYSTEMCTL="${ZERO_SYSTEMCTL_BIN:-systemctl}"
@@ -61,6 +67,7 @@ UNIT_DIR="$ROOT/etc/systemd/system"
 ZERO_UNIT="$UNIT_DIR/zero.service"
 MAINT_PATH_UNIT="$UNIT_DIR/zboard-zero-maintenance.path"
 MAINT_SVC_UNIT="$UNIT_DIR/zboard-zero-maintenance.service"
+MAINT_TIMER_UNIT="$UNIT_DIR/zboard-zero-maintenance.timer"
 LEGACY_MAINT_UNIT="$UNIT_DIR/zboard-zero-maintenance@.service"
 
 log()  { printf '[zboard-zero] %s\n' "$*"; }
@@ -104,12 +111,23 @@ acquire_lock_file() {
     alf_file="$1"
     alf_fd="$2"
     alf_wait="$3"
+    alf_require_flock="${4:-0}"
     reject_symlink_path "$alf_file"
     if command -v flock >/dev/null 2>&1; then
-        eval "exec $alf_fd>\"\$alf_file\""
+        eval "exec $alf_fd>>\"\$alf_file\""
         chmod 0600 "$alf_file" 2>/dev/null || true
-        flock -w "$alf_wait" "$alf_fd"
-        return $?
+        if [ "${ZERO_SKIP_ROOT_CHECK:-0}" != "1" ] && [ "$(id -u)" = "0" ]; then
+            chown 0:0 "$alf_file" 2>/dev/null || true
+        fi
+        if flock -w "$alf_wait" "$alf_fd"; then
+            return 0
+        fi
+        eval "exec $alf_fd>&-" 2>/dev/null || true
+        return 1
+    fi
+    if [ "$alf_require_flock" = "1" ] && [ "${ZERO_SKIP_PLATFORM_CHECK:-0}" != "1" ]; then
+        warn "flock(1) is required to mutually exclude $alf_file with Zero kernel"
+        return 1
     fi
     alf_dir="${alf_file}.d"
     alf_waited=0
@@ -125,9 +143,25 @@ acquire_lock_file() {
 
 release_lock_file() {
     rlf_file="$1"
-    if ! command -v flock >/dev/null 2>&1; then
-        rmdir "${rlf_file}.d" 2>/dev/null || true
+    rlf_fd="${2:-}"
+    if command -v flock >/dev/null 2>&1; then
+        if [ -n "$rlf_fd" ]; then
+            flock -u "$rlf_fd" 2>/dev/null || true
+            eval "exec $rlf_fd>&-" 2>/dev/null || true
+        fi
+        return 0
     fi
+    rmdir "${rlf_file}.d" 2>/dev/null || true
+}
+
+# Handoff lock MUST ONLY guard short local file transactions (never HTTP/network
+# downloads or systemctl waits) and MUST always unlock+close FD 7 immediately.
+acquire_handoff_lock() {
+    acquire_lock_file "$HANDOFF_LOCK" 7 "${1:-10}" 1
+}
+
+release_handoff_lock() {
+    release_lock_file "$HANDOFF_LOCK" 7
 }
 
 atomic_write_file() {
@@ -137,23 +171,42 @@ atomic_write_file() {
     awf_dir="${awf_dest%/*}"
     awf_name="${awf_dest##*/}"
     reject_symlink_path "$awf_dest"
-    mkdir -p "$awf_dir"
+    mkdir -p "$awf_dir" || return 1
     awf_tmp="$awf_dir/.${awf_name}.tmp.$$"
     rm -f "$awf_tmp"
-    printf '%s' "$awf_content" > "$awf_tmp"
-    chmod "$awf_mode" "$awf_tmp"
+    if ! printf '%s' "$awf_content" > "$awf_tmp"; then
+        rm -f "$awf_tmp"
+        return 1
+    fi
+    if ! chmod "$awf_mode" "$awf_tmp"; then
+        rm -f "$awf_tmp"
+        return 1
+    fi
     if [ "${ZERO_SKIP_ROOT_CHECK:-0}" != "1" ] && [ "$(id -u)" = "0" ]; then
         case "$awf_dest" in
             "$MAINT_V1_DIR"/*) chown 0:0 "$awf_tmp" 2>/dev/null || true ;;
         esac
     fi
     if command -v sync >/dev/null 2>&1; then
-        sync "$awf_tmp" 2>/dev/null || true
+        if [ "${ZERO_SKIP_PLATFORM_CHECK:-0}" = "1" ]; then
+            sync "$awf_tmp" 2>/dev/null || true
+        elif ! sync "$awf_tmp" 2>/dev/null; then
+            # Fallback to global sync if filesystem/coreutils lacks single-file sync.
+            sync || { rm -f "$awf_tmp"; return 1; }
+        fi
     fi
-    mv -f "$awf_tmp" "$awf_dest"
+    if ! mv -f "$awf_tmp" "$awf_dest"; then
+        rm -f "$awf_tmp"
+        return 1
+    fi
     if command -v sync >/dev/null 2>&1; then
-        sync "$awf_dir" 2>/dev/null || true
+        if [ "${ZERO_SKIP_PLATFORM_CHECK:-0}" = "1" ]; then
+            sync "$awf_dir" 2>/dev/null || true
+        else
+            sync "$awf_dir" 2>/dev/null || sync || return 1
+        fi
     fi
+    return 0
 }
 
 atomic_symlink_replace() {
@@ -316,32 +369,32 @@ write_handoff_receipt() {
         *) warn "refusing invalid executor receipt state: $whr_state"; return 1 ;;
     esac
     ensure_handoff_v1_dir
-    acquire_lock_file "$HANDOFF_LOCK" 7 20 || return 1
+    acquire_handoff_lock 10 || return 1
 
     # Guard against overwriting newer requests or reverting committed terminal receipts.
     if [ -r "$REQUEST_FILE" ]; then
         whr_req_id="$(json_field "$REQUEST_FILE" operation_id)"
         whr_req_kind="$(json_field "$REQUEST_FILE" kind)"
         if [ -n "$whr_req_id" ] && [ "$whr_req_id" != "$whr_op_id" ]; then
-            release_lock_file "$HANDOFF_LOCK"
+            release_handoff_lock
             warn "request.json already moved to operation $whr_req_id; refusing late receipt for $whr_op_id"
             return 1
         fi
         if [ -n "$whr_req_kind" ] && [ "$whr_req_kind" != "$whr_kind" ]; then
-            release_lock_file "$HANDOFF_LOCK"
+            release_handoff_lock
             warn "request.json kind mismatch ($whr_req_kind != $whr_kind)"
             return 1
         fi
     else
         # During bootstrap install (no Zero request.json yet), keep receipt inside executor dir only
         # so Zero's v1/ directory never sees an orphan receipt without request.json!
-        release_lock_file "$HANDOFF_LOCK"
+        release_handoff_lock
         whr_payload=$(printf '{"operation_id":"%s","kind":"%s","state":"%s"}\n' \
             "$(json_escape "$whr_op_id")" \
             "$(json_escape "$whr_kind")" \
             "$(json_escape "$whr_state")")
         atomic_write_file "$EXEC_DIR/bootstrap-receipt.json" 0600 "$whr_payload"
-        return 0
+        return $?
     fi
 
     if [ -r "$RECEIPT_FILE" ]; then
@@ -350,7 +403,7 @@ write_handoff_receipt() {
         if [ "$whr_prev_id" = "$whr_op_id" ]; then
             case "$whr_prev_state" in
                 succeeded|rolled_back|failed|rollback_failed)
-                    release_lock_file "$HANDOFF_LOCK"
+                    release_handoff_lock
                     if [ "$whr_prev_state" = "$whr_state" ]; then
                         return 0
                     fi
@@ -365,9 +418,10 @@ write_handoff_receipt() {
         "$(json_escape "$whr_op_id")" \
         "$(json_escape "$whr_kind")" \
         "$(json_escape "$whr_state")")
-    atomic_write_file "$RECEIPT_FILE" 0600 "$whr_payload"
-    release_lock_file "$HANDOFF_LOCK"
-    return 0
+    whr_rc=0
+    atomic_write_file "$RECEIPT_FILE" 0600 "$whr_payload" || whr_rc=$?
+    release_handoff_lock
+    return "$whr_rc"
 }
 
 # Frozen contract: binding.json is written LAST after successful deployment,
@@ -387,7 +441,7 @@ write_handoff_binding() {
             ;;
     esac
     ensure_handoff_v1_dir
-    acquire_lock_file "$HANDOFF_LOCK" 7 20 || return 1
+    acquire_handoff_lock 10 || return 1
 
     whb_new_payload=$(printf '{"url":"%s","source_id":"%s"}\n' \
         "$(json_escape "$whb_ws_url")" \
@@ -402,14 +456,14 @@ write_handoff_binding() {
                 whb_rec_id="$(json_field "$RECEIPT_FILE" operation_id)"
                 whb_rec_st="$(json_field "$RECEIPT_FILE" state)"
                 if [ "$whb_req_id" != "$whb_rec_id" ]; then
-                    release_lock_file "$HANDOFF_LOCK"
+                    release_handoff_lock
                     warn "cannot rebind maintenance handoff while operation $whb_req_id is pending"
                     return 1
                 fi
                 case "$whb_rec_st" in
                     succeeded|rolled_back|failed) ;;
                     *)
-                        release_lock_file "$HANDOFF_LOCK"
+                        release_handoff_lock
                         warn "cannot rebind maintenance handoff while operation $whb_req_id is in state $whb_rec_st"
                         return 1
                         ;;
@@ -420,9 +474,10 @@ write_handoff_binding() {
         fi
     fi
 
-    atomic_write_file "$BINDING_FILE" 0600 "$whb_new_payload"
-    release_lock_file "$HANDOFF_LOCK"
-    return 0
+    whb_rc=0
+    atomic_write_file "$BINDING_FILE" 0600 "$whb_new_payload" || whb_rc=$?
+    release_handoff_lock
+    return "$whb_rc"
 }
 
 read_panel_env() {
@@ -470,7 +525,6 @@ Description=Watch Zero maintenance.notify.v1 handoff request
 
 [Path]
 PathChanged=/var/lib/zerodenet/maintenance/v1/request.json
-PathExists=/var/lib/zerodenet/executor/pending-report.env
 Unit=zboard-zero-maintenance.service
 
 [Install]
@@ -490,6 +544,18 @@ ExecStart=/usr/local/sbin/zboard-zero-manage process-handoff
 
 [Install]
 WantedBy=multi-user.target
+'
+    atomic_write_file "$MAINT_TIMER_UNIT" 0644 '[Unit]
+Description=Periodic retry for pending ZBoard Zero maintenance reports and recovery
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=zboard-zero-maintenance.service
+
+[Install]
+WantedBy=timers.target
 '
     rm -f "$LEGACY_MAINT_UNIT"
 }
@@ -523,13 +589,29 @@ write_systemd_units() {
     write_maintenance_systemd_units
 }
 
+validate_manage_script() {
+    vms_src="$1"
+    [ -s "$vms_src" ] || return 1
+    head -n 1 "$vms_src" | grep -q '^#!/bin/sh' || return 1
+    sh -n "$vms_src" >/dev/null 2>&1 || return 1
+    return 0
+}
+
 install_self_script() {
     iss_src="$1"
     install -d -m 0755 "$ROOT/usr/local/sbin"
     if [ -n "$iss_src" ] && [ -r "$iss_src" ] && [ "$iss_src" != "$MANAGE_PATH" ]; then
-        install -m 0755 "$iss_src" "$MANAGE_PATH.tmp.$$"
-        mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH"
+        if ! validate_manage_script "$iss_src"; then
+            warn "refusing to install invalid manage script candidate $iss_src; preserving existing $MANAGE_PATH"
+            return 1
+        fi
+        install -m 0755 "$iss_src" "$MANAGE_PATH.tmp.$$" || return 1
+        if command -v sync >/dev/null 2>&1; then
+            sync "$MANAGE_PATH.tmp.$$" 2>/dev/null || true
+        fi
+        mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH" || { rm -f "$MANAGE_PATH.tmp.$$"; return 1; }
     fi
+    return 0
 }
 
 backup_current_configuration() {
@@ -734,45 +816,70 @@ activate_staged_generation() {
         return 1
     }
 
-    # Crash-recovery guard: if this exact operation_id ALREADY switched the binary
-    # and config before an executor restart, verify live health rather than switching twice!
-    if [ -r "$act_stage_rec" ] && [ "$(kv_get "$act_stage_rec" STAGE)" = "switched" ] && [ "$(kv_get "$act_stage_rec" TARGET_SHA)" = "$act_expected_sha" ]; then
-        log "resuming post-switch verification for operation $act_op_id without repeating binary swap"
-        if verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
-            if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
-                write_handoff_binding "$act_panel_url" "$act_source_id" || true
+    # Crash-recovery guard:
+    # - If interrupted during rollback (`STAGE=rolling_back`), resume rollback directly.
+    # - If interrupted after binary swap (`STAGE=switched`), verify live health rather than switching twice!
+    if [ -r "$act_stage_rec" ]; then
+        act_prev_stage="$(kv_get "$act_stage_rec" STAGE)"
+        act_prev_sha="$(kv_get "$act_stage_rec" TARGET_SHA)"
+        if [ "$act_prev_stage" = "rolling_back" ]; then
+            log "resuming interrupted rollback for operation $act_op_id"
+            if rollback_generation_unlocked "$act_op_id"; then
+                rm -f "$act_stage_rec"
+                release_lock_file "$PUB_LOCK" 9
+                printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
+                return 2
             fi
             rm -f "$act_stage_rec"
-            printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
-            release_lock_file "$PUB_LOCK"
-            printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
-            return 0
+            release_lock_file "$PUB_LOCK" 9
+            printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
+            return 3
         fi
-        warn "resumed operation $act_op_id is unhealthy; attempting automatic rollback"
-        rm -f "$act_stage_rec"
-        if rollback_generation_unlocked "$act_op_id"; then
-            release_lock_file "$PUB_LOCK"
-            printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
-            return 2
+        if [ "$act_prev_stage" = "switched" ] && [ "$act_prev_sha" = "$act_expected_sha" ]; then
+            log "resuming post-switch verification for operation $act_op_id without repeating binary swap"
+            if verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
+                if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
+                    write_handoff_binding "$act_panel_url" "$act_source_id" || true
+                fi
+                rm -f "$act_stage_rec"
+                printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
+                release_lock_file "$PUB_LOCK" 9
+                printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
+                return 0
+            fi
+            warn "resumed operation $act_op_id is unhealthy; attempting automatic rollback"
+            atomic_write_file "$act_stage_rec" 0600 "$(printf 'STAGE=rolling_back\nTARGET_SHA=%s\n' "$act_expected_sha")" || true
+            if rollback_generation_unlocked "$act_op_id"; then
+                rm -f "$act_stage_rec"
+                release_lock_file "$PUB_LOCK" 9
+                printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
+                return 2
+            fi
+            rm -f "$act_stage_rec"
+            release_lock_file "$PUB_LOCK" 9
+            printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
+            return 3
         fi
-        release_lock_file "$PUB_LOCK"
-        printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
-        return 3
     fi
 
-    install -d -m 0700 "$act_backup"
-    act_had_bin=0; act_had_env=0; act_had_service=0; act_old_active=0; act_old_enabled=0
-    backup_current_configuration "$act_backup"
-    if [ -f "$BIN_PATH" ]; then cp -a "$BIN_PATH" "$act_backup/zero"; act_had_bin=1; fi
-    if [ -f "$ZERO_ENV" ]; then cp -a "$ZERO_ENV" "$act_backup/zero.env"; act_had_env=1; fi
-    if [ -f "$ZERO_UNIT" ]; then cp -a "$ZERO_UNIT" "$act_backup/zero.service"; act_had_service=1; fi
-    if "$SYSTEMCTL" is-active --quiet zero >/dev/null 2>&1; then act_old_active=1; fi
-    if "$SYSTEMCTL" is-enabled --quiet zero >/dev/null 2>&1; then act_old_enabled=1; fi
-    printf '%s\n' "$act_had_bin" > "$act_backup/had_bin"
-    printf '%s\n' "$act_had_env" > "$act_backup/had_env"
-    printf '%s\n' "$act_had_service" > "$act_backup/had_service"
-    printf '%s\n' "$act_old_active" > "$act_backup/old_active"
-    printf '%s\n' "$act_old_enabled" > "$act_backup/old_enabled"
+    # Never overwrite an already-created pre-switch backup for the same operation_id.
+    if [ ! -f "$act_backup/had_bin" ]; then
+        install -d -m 0700 "$act_backup"
+        act_had_bin=0; act_had_env=0; act_had_service=0; act_had_manage=0; act_old_active=0; act_old_enabled=0
+        backup_current_configuration "$act_backup"
+        if [ -f "$BIN_PATH" ]; then cp -a "$BIN_PATH" "$act_backup/zero"; act_had_bin=1; fi
+        if [ -f "$ZERO_ENV" ]; then cp -a "$ZERO_ENV" "$act_backup/zero.env"; act_had_env=1; fi
+        if [ -f "$ZERO_UNIT" ]; then cp -a "$ZERO_UNIT" "$act_backup/zero.service"; act_had_service=1; fi
+        if [ -f "$MANAGE_PATH" ]; then cp -a "$MANAGE_PATH" "$act_backup/zboard-zero-manage"; act_had_manage=1; fi
+        if "$SYSTEMCTL" is-active --quiet zero >/dev/null 2>&1; then act_old_active=1; fi
+        if "$SYSTEMCTL" is-enabled --quiet zero >/dev/null 2>&1; then act_old_enabled=1; fi
+        printf '%s\n' "$act_had_bin" > "$act_backup/had_bin"
+        printf '%s\n' "$act_had_env" > "$act_backup/had_env"
+        printf '%s\n' "$act_had_service" > "$act_backup/had_service"
+        printf '%s\n' "$act_had_manage" > "$act_backup/had_manage"
+        printf '%s\n' "$act_old_active" > "$act_backup/old_active"
+        printf '%s\n' "$act_old_enabled" > "$act_backup/old_enabled"
+    fi
 
     # Event-state ownership isolation (preserve on same panel+source, isolate on foreign owner).
     if [ -n "$act_panel_url" ] && [ -n "$act_source_id" ]; then
@@ -805,8 +912,15 @@ activate_staged_generation() {
         install -m 0755 "$act_stage/cleanup-zero-node.sh" "$CLEANUP_PATH"
     fi
     if [ -f "$act_stage/zero-node-manage.sh" ]; then
-        install -m 0755 "$act_stage/zero-node-manage.sh" "$MANAGE_PATH.tmp.$$"
-        mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH"
+        if validate_manage_script "$act_stage/zero-node-manage.sh"; then
+            install -m 0755 "$act_stage/zero-node-manage.sh" "$MANAGE_PATH.tmp.$$"
+            if command -v sync >/dev/null 2>&1; then
+                sync "$MANAGE_PATH.tmp.$$" 2>/dev/null || true
+            fi
+            mv -f "$MANAGE_PATH.tmp.$$" "$MANAGE_PATH"
+        else
+            warn "staged zero-node-manage.sh failed syntax validation; preserving existing $MANAGE_PATH"
+        fi
     fi
 
     atomic_symlink_replace "$act_generation" "$CURRENT_LINK"
@@ -816,16 +930,19 @@ activate_staged_generation() {
     "$SYSTEMCTL" enable zero >/dev/null 2>&1 || true
     "$SYSTEMCTL" enable --now zboard-zero-maintenance.path >/dev/null 2>&1 || "$SYSTEMCTL" enable zboard-zero-maintenance.path >/dev/null 2>&1 || true
     "$SYSTEMCTL" enable zboard-zero-maintenance.service >/dev/null 2>&1 || true
+    "$SYSTEMCTL" enable --now zboard-zero-maintenance.timer >/dev/null 2>&1 || "$SYSTEMCTL" enable zboard-zero-maintenance.timer >/dev/null 2>&1 || true
 
     if ! "$SYSTEMCTL" restart zero || ! verify_zero_healthy "$act_expected_sha" "$act_verify_timeout"; then
         warn "new Zero generation failed health verification; attempting automatic rollback"
-        rm -f "$act_stage_rec"
+        atomic_write_file "$act_stage_rec" 0600 "$(printf 'STAGE=rolling_back\nTARGET_SHA=%s\n' "$act_expected_sha")" || true
         if rollback_generation_unlocked "$act_op_id"; then
-            release_lock_file "$PUB_LOCK"
+            rm -f "$act_stage_rec"
+            release_lock_file "$PUB_LOCK" 9
             printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
             return 2
         fi
-        release_lock_file "$PUB_LOCK"
+        rm -f "$act_stage_rec"
+        release_lock_file "$PUB_LOCK" 9
         printf 'ZBOARD_KERNEL_ROLLBACK_FAILED=1\n' >&2
         return 3
     fi
@@ -836,7 +953,7 @@ activate_staged_generation() {
     fi
     rm -f "$act_stage_rec"
     printf '%s\n' "$act_op_id" > "$BACKUP_ROOT/latest"
-    release_lock_file "$PUB_LOCK"
+    release_lock_file "$PUB_LOCK" 9
     printf 'ZBOARD_KERNEL_ACTIVATED=1\n'
     return 0
 }
@@ -879,6 +996,12 @@ rollback_generation_unlocked() {
     else
         rm -f "$ZERO_UNIT"
     fi
+    if [ -f "$rb_backup/had_manage" ] && [ "$(cat "$rb_backup/had_manage")" = "1" ] && [ -f "$rb_backup/zboard-zero-manage" ]; then
+        if validate_manage_script "$rb_backup/zboard-zero-manage"; then
+            install -m 0755 "$rb_backup/zboard-zero-manage" "$MANAGE_PATH.rollback"
+            mv -f "$MANAGE_PATH.rollback" "$MANAGE_PATH"
+        fi
+    fi
     if [ -f "$rb_backup/event-state.outbox" ]; then
         "$SYSTEMCTL" stop zero >/dev/null 2>&1 || true
         mv "$rb_backup/event-state.outbox" "$EVENT_OUTBOX"
@@ -908,11 +1031,123 @@ cmd_rollback() {
     install -d -m 0755 "$VAR_DIR"
     acquire_lock_file "$PUB_LOCK" 9 20 || fail "failed to acquire publication lock $PUB_LOCK"
     if ! rollback_generation_unlocked "$op_id"; then
-        release_lock_file "$PUB_LOCK"
+        release_lock_file "$PUB_LOCK" 9
         fail "rollback for operation $op_id failed"
     fi
-    release_lock_file "$PUB_LOCK"
+    release_lock_file "$PUB_LOCK" 9
+    # If host was locked in rollback_failed and rollback restored healthy Zero,
+    # also unlock the local handoff receipt so Zero accepts subsequent operations.
+    if [ -r "$RECEIPT_FILE" ] && [ "$(json_field "$RECEIPT_FILE" state)" = "rollback_failed" ]; then
+        clear_rollback_failed_receipt_if_healthy "" "rollback:$op_id" || true
+    fi
     printf 'ZBOARD_KERNEL_ROLLED_BACK=1\n'
+}
+
+# Host-side closed-loop manual recovery confirmation for `rollback_failed`.
+# Verifies Zero is actually active and passing IPC health checks, then atomically
+# transitions `receipt.json` from `rollback_failed` -> `rolled_back` under short
+# `handoff.lock` while recording an immutable local repair audit log.
+clear_rollback_failed_receipt_if_healthy() {
+    crf_expected_op="${1:-}"
+    crf_reason="${2:-manual_repair_confirm}"
+    verify_zero_healthy "" 5 || {
+        warn "Zero is not currently active and healthy; refusing to clear rollback_failed lock"
+        return 1
+    }
+    ensure_handoff_v1_dir
+    acquire_handoff_lock 10 || return 1
+    if [ ! -r "$REQUEST_FILE" ] || [ ! -r "$RECEIPT_FILE" ]; then
+        release_handoff_lock
+        return 0
+    fi
+    crf_req_id="$(json_field "$REQUEST_FILE" operation_id)"
+    crf_req_kind="$(json_field "$REQUEST_FILE" kind)"
+    crf_rec_id="$(json_field "$RECEIPT_FILE" operation_id)"
+    crf_rec_state="$(json_field "$RECEIPT_FILE" state)"
+    if [ -n "$crf_expected_op" ] && [ "$crf_rec_id" != "$crf_expected_op" ]; then
+        release_handoff_lock
+        warn "receipt.json operation_id ($crf_rec_id) does not match requested operation ($crf_expected_op)"
+        return 1
+    fi
+    if [ "$crf_rec_state" != "rollback_failed" ]; then
+        release_handoff_lock
+        log "maintenance receipt is already in state '$crf_rec_state' (not locked in rollback_failed)"
+        return 0
+    fi
+    if [ "$crf_req_id" != "$crf_rec_id" ]; then
+        release_handoff_lock
+        warn "request.json ($crf_req_id) and receipt.json ($crf_rec_id) mismatch; refusing unlock"
+        return 1
+    fi
+    [ -n "$crf_req_kind" ] || crf_req_kind="kernel_update"
+    crf_payload=$(printf '{"operation_id":"%s","kind":"%s","state":"rolled_back"}\n' \
+        "$(json_escape "$crf_rec_id")" \
+        "$(json_escape "$crf_req_kind")")
+    crf_rc=0
+    atomic_write_file "$RECEIPT_FILE" 0600 "$crf_payload" || crf_rc=$?
+    release_handoff_lock
+    if [ "$crf_rc" != "0" ]; then
+        warn "failed to persist unlocked receipt.json"
+        return 1
+    fi
+    printf '%s operation_id=%s prev=rollback_failed next=rolled_back reason=%s version=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)" \
+        "$crf_rec_id" "$crf_reason" "$(detect_installed_version)" >> "$EXEC_DIR/repair-audit.log" 2>/dev/null || true
+    log "cleared local rollback_failed lock for operation $crf_rec_id -> rolled_back (Zero verified healthy)"
+    return 0
+}
+
+cmd_repair_confirm() {
+    require_root
+    crf_target_op="${1:-}"
+    if ! clear_rollback_failed_receipt_if_healthy "$crf_target_op" "repair-confirm"; then
+        fail "repair-confirm failed: ensure Zero is active and healthy before clearing rollback_failed lock"
+    fi
+    printf 'ZBOARD_REPAIR_CONFIRMED=1\n'
+}
+
+cmd_start() {
+    require_root
+    "$SYSTEMCTL" start zero
+    verify_zero_healthy "" "$VERIFY_TIMEOUT" || fail "Zero started but failed health verification"
+    log "Zero service started and healthy"
+}
+
+cmd_stop() {
+    require_root
+    "$SYSTEMCTL" stop zero
+    log "Zero service stopped (note: a stopped kernel cannot be woken via reverse control link; use SSH or local host to start)"
+}
+
+cmd_restart() {
+    require_root
+    "$SYSTEMCTL" restart zero
+    verify_zero_healthy "" "$VERIFY_TIMEOUT" || fail "Zero restarted but failed health verification"
+    log "Zero service restarted and healthy"
+}
+
+cmd_uninstall() {
+    require_root
+    if [ "${1:-}" != "--yes" ]; then
+        fail "uninstall requires explicit --yes confirmation"
+    fi
+    "$SYSTEMCTL" disable --now zboard-zero-maintenance.timer >/dev/null 2>&1 || true
+    "$SYSTEMCTL" disable --now zboard-zero-maintenance.path >/dev/null 2>&1 || true
+    "$SYSTEMCTL" disable --now zboard-zero-maintenance.service >/dev/null 2>&1 || true
+    "$SYSTEMCTL" disable --now zero >/dev/null 2>&1 || true
+    rm -f "$ZERO_UNIT" "$MAINT_PATH_UNIT" "$MAINT_SVC_UNIT" "$MAINT_TIMER_UNIT" "$LEGACY_MAINT_UNIT"
+    "$SYSTEMCTL" daemon-reload >/dev/null 2>&1 || true
+    rm -f "$BIN_PATH" "$CURRENT_LINK" "$ZERO_ENV" "$PANEL_ENV"
+    rm -rf "$GEN_DIR" "$MAINT_ROOT" "$EXEC_DIR" "$BACKUP_ROOT" "$EVENT_OUTBOX" "$EVENT_OWNER_FILE" "$PUB_LOCK"
+    log "Zero runtime, configuration, and maintenance state removed (original BBR backup retained at $BBR_BACKUP_FILE if present)"
+}
+
+cmd_version() {
+    v_sha=""
+    if [ -r "$0" ]; then
+        v_sha="$(sha256sum "$0" 2>/dev/null | awk '{print $1}' || true)"
+    fi
+    printf 'version=%s\nsha256=%s\n' "$ZBOARD_MANAGE_SCRIPT_VERSION" "$v_sha"
 }
 
 persist_pending_report() {
@@ -942,6 +1177,7 @@ persist_pending_report() {
     atomic_write_file "$PENDING_REPORT_FILE" 0600 "$ppr_content"
 }
 
+# Returns: 0 on 2xx delivered, 2 on 409/422 terminal rejection (caller archives evidence), 1 on transient failure.
 deliver_report_payload() {
     drp_panel_url="$1"
     drp_source_id="$2"
@@ -950,10 +1186,21 @@ deliver_report_payload() {
     drp_body="$5"
     drp_tmp="$(mktemp)"
     drp_code="$(http_post_kv_status "${drp_panel_url%/}/api/zero/maintenance/operations/$drp_op_id/report" "$drp_body" "$drp_tmp" "Bearer $drp_api_key" "$drp_source_id" || true)"
+    drp_resp=""
+    if [ -r "$drp_tmp" ]; then
+        drp_resp="$(head -c 512 "$drp_tmp" 2>/dev/null | tr '\n\r' '  ' || true)"
+    fi
     rm -f "$drp_tmp"
     case "$drp_code" in
-        2??|409) return 0 ;;
-        *)       return 1 ;;
+        2??) return 0 ;;
+        409|422)
+            ensure_handoff_v1_dir
+            drp_archive="$EXEC_DIR/rejected-report-${drp_op_id}.env"
+            atomic_write_file "$drp_archive" 0600 "$(printf 'HTTP_STATUS=%s\nRESPONSE=%s\n%s\n' "$drp_code" "$drp_resp" "$drp_body")" || true
+            warn "panel returned HTTP $drp_code for operation $drp_op_id report; preserved evidence at $drp_archive"
+            return 2
+            ;;
+        *) return 1 ;;
     esac
 }
 
@@ -983,7 +1230,7 @@ report_operation_status() {
 
     case "$ros_status" in
         succeeded|rolled_back|failed|rollback_failed)
-            persist_pending_report "$ros_op_id" "$ros_status" "$ros_message" "$ros_err" "$ros_os" "$ros_arch" "$ros_libc" "$ros_ver" "$ros_sha" "$ros_cfg_sha"
+            persist_pending_report "$ros_op_id" "$ros_status" "$ros_message" "$ros_err" "$ros_os" "$ros_arch" "$ros_libc" "$ros_ver" "$ros_sha" "$ros_cfg_sha" || warn "failed to persist pending-report.env for operation $ros_op_id"
             ;;
     esac
 
@@ -998,7 +1245,9 @@ report_operation_status() {
         "$ros_sha" \
         "$ros_cfg_sha")
 
-    if deliver_report_payload "$ros_panel_url" "$ros_source_id" "$ros_api_key" "$ros_op_id" "$ros_body"; then
+    ros_rc=0
+    deliver_report_payload "$ros_panel_url" "$ros_source_id" "$ros_api_key" "$ros_op_id" "$ros_body" || ros_rc=$?
+    if [ "$ros_rc" = "0" ] || [ "$ros_rc" = "2" ]; then
         case "$ros_status" in
             succeeded|rolled_back|failed|rollback_failed)
                 rm -f "$PENDING_REPORT_FILE"
@@ -1027,9 +1276,11 @@ flush_pending_reports_unlocked() {
         "$(kv_get "$PENDING_REPORT_FILE" INSTALLED_VERSION)" \
         "$(kv_get "$PENDING_REPORT_FILE" INSTALLED_SHA256)" \
         "$(kv_get "$PENDING_REPORT_FILE" APPLIED_CONFIG_SHA256)")
-    if deliver_report_payload "$ZBOARD_PANEL_URL" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$fpr_op_id" "$fpr_body"; then
+    fpr_rc=0
+    deliver_report_payload "$ZBOARD_PANEL_URL" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$fpr_op_id" "$fpr_body" || fpr_rc=$?
+    if [ "$fpr_rc" = "0" ] || [ "$fpr_rc" = "2" ]; then
         rm -f "$PENDING_REPORT_FILE"
-        log "flushed pending maintenance report for operation $fpr_op_id ($fpr_status)"
+        log "flushed pending maintenance report for operation $fpr_op_id ($fpr_status, rc=$fpr_rc)"
         return 0
     fi
     warn "pending maintenance report for operation $fpr_op_id still awaiting panel connectivity"
@@ -1040,7 +1291,7 @@ cmd_flush_reports() {
     require_root
     ensure_handoff_v1_dir
     acquire_lock_file "$EXEC_LOCK" 8 30 || fail "failed to acquire executor lock $EXEC_LOCK"
-    trap 'release_lock_file "$EXEC_LOCK"' EXIT
+    trap 'release_lock_file "$EXEC_LOCK" 8' EXIT
     flush_pending_reports_unlocked
 }
 
@@ -1252,16 +1503,20 @@ cmd_maintain_unlocked() {
             return 1
         }
         if rollback_generation_unlocked "$target_id"; then
-            release_lock_file "$PUB_LOCK"
+            release_lock_file "$PUB_LOCK" 9
             rm -rf "$stage"
-            write_handoff_receipt "$op_id" "$kind" "succeeded" || true
+            if ! write_handoff_receipt "$op_id" "$kind" "succeeded"; then
+                warn "rollback to $target_id succeeded on host, but failed to persist receipt.json"
+                report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "rolled back to backup $target_id" || true
+                return 1
+            fi
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "rolled back to backup $target_id" || true
             log "rollback to $target_id succeeded"
             return 0
         fi
-        release_lock_file "$PUB_LOCK"
+        release_lock_file "$PUB_LOCK" 9
         rm -rf "$stage"
-        write_handoff_receipt "$op_id" "$kind" "rollback_failed" || true
+        write_handoff_receipt "$op_id" "$kind" "rollback_failed" || warn "failed to persist rollback_failed receipt.json"
         report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "failed to restore backup $target_id" || true
         return 1
     fi
@@ -1296,25 +1551,29 @@ cmd_maintain_unlocked() {
     rm -rf "$stage"
     case "$rc" in
         0)
-            write_handoff_receipt "$op_id" "$kind" "succeeded" || true
+            if ! write_handoff_receipt "$op_id" "$kind" "succeeded"; then
+                warn "operation $op_id activated Zero $version, but failed to persist succeeded receipt.json"
+                report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "Zero $version activated and healthy" || true
+                return 1
+            fi
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "succeeded" "Zero $version activated and healthy" || true
             log "operation $op_id succeeded (Zero $version)"
             return 0
             ;;
         2)
-            write_handoff_receipt "$op_id" "$kind" "rolled_back" || true
+            write_handoff_receipt "$op_id" "$kind" "rolled_back" || warn "failed to persist rolled_back receipt.json for operation $op_id"
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rolled_back" "Zero $version failed health check; previous generation restored" "new binary failed health check" || true
             warn "operation $op_id rolled back cleanly"
             return 1
             ;;
         3)
-            write_handoff_receipt "$op_id" "$kind" "rollback_failed" || true
+            write_handoff_receipt "$op_id" "$kind" "rollback_failed" || warn "failed to persist rollback_failed receipt.json for operation $op_id"
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "rollback_failed" "" "Zero $version activation failed and automatic rollback failed" || true
             warn "operation $op_id rollback failed"
             return 1
             ;;
         *)
-            write_handoff_receipt "$op_id" "$kind" "failed" || true
+            write_handoff_receipt "$op_id" "$kind" "failed" || warn "failed to persist failed receipt.json for operation $op_id"
             report_operation_status "$panel_url" "$ZBOARD_SOURCE_ID" "$ZERO_PANEL_API_KEY" "$op_id" "failed" "" "preflight or config validation failed; current Zero unchanged" || true
             warn "operation $op_id failed before switching runtime"
             return 1
@@ -1326,7 +1585,7 @@ cmd_maintain() {
     require_root
     ensure_handoff_v1_dir
     acquire_lock_file "$EXEC_LOCK" 8 60 || fail "failed to acquire executor lock $EXEC_LOCK"
-    trap 'release_lock_file "$EXEC_LOCK"' EXIT
+    trap 'release_lock_file "$EXEC_LOCK" 8' EXIT
     cmd_maintain_unlocked "$@"
 }
 
@@ -1337,7 +1596,7 @@ cmd_process_handoff() {
     require_root
     ensure_handoff_v1_dir
     acquire_lock_file "$EXEC_LOCK" 8 60 || fail "failed to acquire executor lock $EXEC_LOCK"
-    trap 'release_lock_file "$EXEC_LOCK"' EXIT
+    trap 'release_lock_file "$EXEC_LOCK" 8' EXIT
 
     # First retry any previously undelivered terminal report.
     flush_pending_reports_unlocked || true
@@ -1349,14 +1608,29 @@ cmd_process_handoff() {
 
     cph_id=""
     cph_kind=""
-    acquire_lock_file "$HANDOFF_LOCK" 7 20 || fail "failed to acquire handoff lock"
+    cph_rec_id=""
+    cph_rec_state=""
+    acquire_handoff_lock 10 || fail "failed to acquire handoff lock"
     cph_id="$(json_field "$REQUEST_FILE" operation_id)"
     cph_kind="$(json_field "$REQUEST_FILE" kind)"
-    release_lock_file "$HANDOFF_LOCK"
+    if [ -r "$RECEIPT_FILE" ]; then
+        cph_rec_id="$(json_field "$RECEIPT_FILE" operation_id)"
+        cph_rec_state="$(json_field "$RECEIPT_FILE" state)"
+    fi
+    release_handoff_lock
 
     if ! is_canonical_op_id "$cph_id"; then
         warn "ignoring invalid operation_id in $REQUEST_FILE"
         return 1
+    fi
+    # Fast idempotent no-op when this request already reached a terminal state.
+    if [ "$cph_rec_id" = "$cph_id" ]; then
+        case "$cph_rec_state" in
+            succeeded|rolled_back|failed|rollback_failed)
+                log "operation $cph_id already reached terminal state ($cph_rec_state); skipping duplicate execution"
+                return 0
+                ;;
+        esac
     fi
     [ -n "$cph_kind" ] || cph_kind="kernel_update"
     cmd_maintain_unlocked "$cph_id" "$cph_kind"
@@ -1385,8 +1659,14 @@ Commands:
   maintain        <operation_id> [kind]
   flush-reports   Retry delivering persisted pending HTTPS reports
   rollback        <operation_id|latest>
+  repair-confirm  [operation_id] Verify live Zero health and clear local rollback_failed lock
+  start           Start zero.service and verify health
+  stop            Stop zero.service
+  restart         Restart zero.service and verify health
+  uninstall       --yes Remove Zero runtime, config, and maintenance state
   apply-bbr       Safely enable BBR+fq with backup, verification, and rollback on failure
-  status
+  status          Print current maintenance handoff state
+  version         Print manage script version and SHA-256
 EOF
 }
 
@@ -1400,8 +1680,14 @@ case "$cmd" in
     maintain)        cmd_maintain "$@" ;;
     flush-reports)   cmd_flush_reports "$@" ;;
     rollback)        cmd_rollback "$@" ;;
+    repair-confirm)  cmd_repair_confirm "$@" ;;
+    start)           cmd_start "$@" ;;
+    stop)            cmd_stop "$@" ;;
+    restart)         cmd_restart "$@" ;;
+    uninstall)       cmd_uninstall "$@" ;;
     apply-bbr)       apply_bbr_sysctl ;;
     status)          cmd_status "$@" ;;
+    version)         cmd_version "$@" ;;
     -h|--help|help)  usage ;;
     *) fail "unknown command: $cmd" ;;
 esac
