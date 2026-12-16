@@ -27,7 +27,6 @@ type ArtifactRelease struct {
 	SHA256               string
 	ExpectedBinarySHA256 string
 	BinaryName           string
-	VerifiedManifest     bool
 	Size                 int64
 	LocalPath            string
 }
@@ -61,9 +60,6 @@ func (l ArtifactLoader) LoadBinary(parent context.Context, release ArtifactRelea
 	}
 	archiveDigest := sha256.Sum256(archive)
 	if hex.EncodeToString(archiveDigest[:]) != release.SHA256 {
-		if release.VerifiedManifest {
-			return nil, "", errors.New("Zero artifact SHA-256 does not match the Minisign-verified release manifest")
-		}
 		return nil, "", errors.New("Zero artifact SHA-256 does not match release checksum metadata")
 	}
 	binary, binarySHA, err := extractNamedBinary(archive, release.BinaryName)

@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -395,27 +393,34 @@ func TestMaintenanceRollbackFailedClosedLoopAndNoMasking(t *testing.T) {
 	}
 }
 
-func TestZeroReleaseManifestMinisignStrictNoDowngrade(t *testing.T) {
+func TestZeroReleaseManifestV1IntegrityAndDualSHA256(t *testing.T) {
 	dir := t.TempDir()
 	version := "0.0.3-dev.202612161200"
-	archiveName := "zero-linux-amd64-musl.tar.gz"
-	binPayload := []byte("#!/bin/sh\necho zero-signed-bin\n")
+	archiveName := "zero-linux-x86_64-musl.tar.gz"
+	binPayload := []byte("#!/bin/sh\necho zero-manifest-bin\n")
 	archiveBytes := buildTestTarGz(t, "zero", binPayload)
 	archivePath := filepath.Join(dir, archiveName)
 	if err := os.WriteFile(archivePath, archiveBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Also write legacy .sha256 to prove verification failure NEVER silently downgrades!
 	archiveSum := sha256.Sum256(archiveBytes)
 	binSum := sha256.Sum256(binPayload)
 	legacyName := fmt.Sprintf("zero-v%s-linux-x86_64-musl.tar.gz", version)
 	_ = os.WriteFile(filepath.Join(dir, legacyName), archiveBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, legacyName+".sha256"), []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(archiveSum[:]), legacyName)), 0o600)
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	probe := kernelProbe{OperatingSystem: "linux", Architecture: "x86_64", Libc: "musl", Systemd: true}
+
+	// 1. Without release-manifest.json, legacy .sha256 resolution still works and labels source honestly.
+	legacyRel, err := resolveLocalNativeZeroReleaseWithProbe(dir, version, probe)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("expected legacy .sha256 fallback to succeed when manifest absent, got: %v", err)
 	}
+	if legacyRel.TrustSource != zeroadapter.TrustSourceLegacySHA256 || legacyRel.ArtifactSHA256 != hex.EncodeToString(archiveSum[:]) {
+		t.Fatalf("unexpected legacy release metadata: %+v", legacyRel)
+	}
+
+	// 2. With release-manifest.json v1 (no .minisig required), both archive SHA-256 and binary SHA-256 are locked & verified.
 	manifestJSON, _ := json.MarshalIndent(map[string]any{
 		"schema_version": 1,
 		"product":        "zero",
@@ -434,43 +439,25 @@ func TestZeroReleaseManifestMinisignStrictNoDowngrade(t *testing.T) {
 			},
 		},
 	}, "", "  ")
-	pubKey, sigBytes := zeroadapter.SignMinisignPrehashed(priv, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, manifestJSON, "test", "file:release-manifest.json")
 	if err := os.WriteFile(filepath.Join(dir, zeroadapter.ReleaseManifestFilename), manifestJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, zeroadapter.ReleaseManifestSignatureFilename), sigBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	probe := kernelProbe{OperatingSystem: "linux", Architecture: "x86_64", Libc: "musl", Systemd: true}
-
-	// 1. Default mode (no trusted pubkey configured): resolves release-manifest.json cleanly
-	// without blocking self-hosted/custom builds, enforces both archive & binary SHA-256,
-	// and accurately reports ManifestVerified=false.
-	unpinnedRel, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, "")
+	rel, err := resolveLocalNativeZeroReleaseWithProbe(dir, version, probe)
 	if err != nil {
-		t.Fatalf("expected unpinned local manifest resolution to succeed without blocking, got: %v", err)
+		t.Fatalf("expected local manifest v1 resolution to pass, got: %v", err)
 	}
-	if unpinnedRel.ManifestVerified || unpinnedRel.TrustSource != zeroadapter.TrustSourceManifestV1Unverified || unpinnedRel.BinarySHA256 != hex.EncodeToString(binSum[:]) {
-		t.Fatalf("unexpected unpinned manifest metadata: %+v", unpinnedRel)
-	}
-
-	// 2. Opt-in strict mode (trusted public key configured): verifies Minisign signature and locks digests.
-	rel, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, pubKey)
-	if err != nil {
-		t.Fatalf("expected signed local manifest resolution to pass, got: %v", err)
-	}
-	if !rel.ManifestVerified || rel.TrustSource != zeroadapter.TrustSourceMinisignManifestV1 || rel.BinarySHA256 != hex.EncodeToString(binSum[:]) {
-		t.Fatalf("unexpected verified release metadata: %+v", rel)
+	if rel.TrustSource != zeroadapter.TrustSourceManifestV1SHA256 || rel.ArtifactSHA256 != hex.EncodeToString(archiveSum[:]) || rel.BinarySHA256 != hex.EncodeToString(binSum[:]) {
+		t.Fatalf("unexpected manifest v1 release metadata: %+v", rel)
 	}
 	gotBin, gotSHA, err := downloadZeroBinary(t.Context(), rel)
 	if err != nil || string(gotBin) != string(binPayload) || gotSHA != hex.EncodeToString(binSum[:]) {
-		t.Fatalf("downloadZeroBinary failed on verified manifest: sha=%q err=%v", gotSHA, err)
+		t.Fatalf("downloadZeroBinary failed on manifest v1: sha=%q err=%v", gotSHA, err)
 	}
 
-	// 3. When trusted pubkey IS configured, tampered manifest MUST FAIL CLOSED (no silent downgrade!).
-	_ = os.WriteFile(filepath.Join(dir, zeroadapter.ReleaseManifestFilename), append(manifestJSON, ' '), 0o600)
-	if _, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, pubKey); err == nil {
-		t.Fatal("expected failure on tampered manifest when trusted pubkey is configured (no silent downgrade)")
+	// 3. Present but malformed release-manifest.json MUST fail cleanly (no silent fallback to legacy).
+	_ = os.WriteFile(filepath.Join(dir, zeroadapter.ReleaseManifestFilename), []byte(`{"schema_version":99}`), 0o600)
+	if _, err := resolveLocalNativeZeroReleaseWithProbe(dir, version, probe); err == nil {
+		t.Fatal("expected malformed release-manifest.json to fail without silent fallback")
 	}
 }

@@ -28,16 +28,18 @@ type offlineKernelPreparer struct {
 }
 
 func (p offlineKernelPreparer) PrepareKernelReconciliation(ctx context.Context, nodeID uint) (network.PreparedKernelReconciliation, error) {
-	prepared, err := p.h.PrepareKernelReconciliation(ctx, nodeID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	node, err := p.h.loadNode(nodeID)
 	if err != nil {
 		return nil, err
 	}
-	result := prepared.(preparedHandlerKernelReconciliation)
-	if result.node.SSHVerifiedAt == nil || result.node.SSHHostKeyFingerprint == "" {
-		return nil, errors.New("verify node SSH identity before offline installation")
+	driver, err := p.h.resolveKernelRuntimeDriver(node)
+	if err != nil {
+		return nil, err
 	}
-	result.offlineID = p.id
-	return result, nil
+	return driver.PrepareReconciliation(ctx, node, p.id)
 }
 
 func (h *handlers) prepareOfflineKernelRelease(ctx context.Context, node model.Node, id, version string) (network.PreparedKernelRelease, error) {
@@ -71,6 +73,10 @@ func (h *handlers) NodeKernelUploadHandler(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil {
 		ServerError(w, err)
+		return
+	}
+	if err := h.ensureZeroKernelNode(node, "离线 Zero 制品上传部署"); err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
 	if blockErr := h.checkNodeMaintenanceBlocked(r.Context(), node.ID); blockErr != nil {

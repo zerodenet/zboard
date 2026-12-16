@@ -118,9 +118,9 @@ func (hub *zeroControlLinkHub) SupportsMaintenanceNotifyFresh(ctx context.Contex
 	if session == nil {
 		return false
 	}
-	if session.SupportsMaintenanceNotify() {
-		return true
-	}
+	// Always refresh capabilities from the live session rather than trusting
+	// stale cached `true`, so removal or change of host `binding.json` is
+	// reflected immediately.
 	if _, err := session.RefreshCapabilities(ctx); err != nil {
 		return false
 	}

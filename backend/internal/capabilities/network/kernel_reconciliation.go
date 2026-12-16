@@ -25,16 +25,28 @@ type PreparedKernelReconciliation interface {
 
 type PreparedKernelRelease interface {
 	Descriptor() KernelRelease
-	PrepareTrafficCredential(context.Context) (*KernelEncryptedCredential, error)
 	PrepareActivation(context.Context) (PreparedKernelActivation, error)
+}
+
+// KernelTrafficCredentialProvider is optionally implemented by
+// PreparedKernelRelease implementations that use Connector traffic credentials
+// (e.g. Zero). Non-Connector kernels omit this interface.
+type KernelTrafficCredentialProvider interface {
+	PrepareTrafficCredential(context.Context) (*KernelEncryptedCredential, error)
 }
 
 type PreparedKernelActivation interface {
 	ConfigSHA256() string
-	ConnectorCredential() (KernelEncryptedCredential, bool)
-	ConnectorSnapshot() KernelConnectorSnapshot
 	Materialize(context.Context) (PreparedKernelMaterialization, error)
 	Verify(context.Context, string) (KernelProbe, error)
+}
+
+// KernelConnectorActivation is optionally implemented by Connector-capable
+// kernels (e.g. Zero). File-config + SSH kernels do not need to implement
+// Connector credential activation, snapshots, or activity waits.
+type KernelConnectorActivation interface {
+	ConnectorCredential() (KernelEncryptedCredential, bool)
+	ConnectorSnapshot() KernelConnectorSnapshot
 	WaitConnector(context.Context, time.Time) (time.Time, error)
 	InvalidateConnectorCredential()
 }
@@ -143,16 +155,18 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	}
 
 	if caps.SupportsConnector {
-		if err := setPhase("preparing_connector_credential"); err != nil {
-			return KernelReconciliationResult{}, err
-		}
-		trafficCredential, err := preparedRelease.PrepareTrafficCredential(ctx)
-		if err != nil {
-			return KernelReconciliationResult{}, err
-		}
-		if trafficCredential != nil {
-			if err := s.State.EnsureTrafficCredential(ctx, *operation, *trafficCredential); err != nil {
-				return KernelReconciliationResult{}, fmt.Errorf("persist traffic report credential: %w", err)
+		if credProvider, ok := preparedRelease.(KernelTrafficCredentialProvider); ok {
+			if err := setPhase("preparing_connector_credential"); err != nil {
+				return KernelReconciliationResult{}, err
+			}
+			trafficCredential, err := credProvider.PrepareTrafficCredential(ctx)
+			if err != nil {
+				return KernelReconciliationResult{}, err
+			}
+			if trafficCredential != nil {
+				if err := s.State.EnsureTrafficCredential(ctx, *operation, *trafficCredential); err != nil {
+					return KernelReconciliationResult{}, fmt.Errorf("persist traffic report credential: %w", err)
+				}
 			}
 		}
 	}
@@ -163,6 +177,7 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	if activation == nil || activation.ConfigSHA256() == "" {
 		return KernelReconciliationResult{}, ErrKernelReconciliationUnavailable
 	}
+	connectorActivation, hasConnectorActivation := activation.(KernelConnectorActivation)
 	configSHA := activation.ConfigSHA256()
 
 	if probe.Installed {
@@ -195,7 +210,7 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	// For Connector-managed kernels, a matching runtime can belong to a previous
 	// occupant of this machine; first initialization must still establish ownership
 	// of persistent queues. Non-Connector kernels skip this check.
-	if caps.SupportsConnector && action == "none" && activation.ConnectorSnapshot().LastSeenAt == nil {
+	if caps.SupportsConnector && hasConnectorActivation && action == "none" && connectorActivation.ConnectorSnapshot().LastSeenAt == nil {
 		action = "repair"
 	}
 	if action == "manual_review" && request.AllowDowngrade {
@@ -216,24 +231,24 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 		return KernelReconciliationResult{}, err
 	}
 	credentialActivated := false
-	if caps.SupportsConnector {
-		if credential, ok := activation.ConnectorCredential(); ok {
+	if caps.SupportsConnector && hasConnectorActivation {
+		if credential, ok := connectorActivation.ConnectorCredential(); ok {
 			if err := s.State.ActivateConnectorCredential(ctx, *operation, credential); err != nil {
 				return KernelReconciliationResult{}, fmt.Errorf("prepare generated connector credential before %s startup: %w", kernelLabel, err)
 			}
-			activation.InvalidateConnectorCredential()
+			connectorActivation.InvalidateConnectorCredential()
 			credentialActivated = true
 		}
 	}
 	restoreCredential := func() error {
-		if !credentialActivated {
+		if !credentialActivated || !hasConnectorActivation {
 			return nil
 		}
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), KernelDetectionFinalizeTimeout)
 		defer cancel()
-		err := s.State.RestoreConnectorCredential(restoreCtx, *operation, activation.ConnectorSnapshot())
+		err := s.State.RestoreConnectorCredential(restoreCtx, *operation, connectorActivation.ConnectorSnapshot())
 		if err == nil {
-			activation.InvalidateConnectorCredential()
+			connectorActivation.InvalidateConnectorCredential()
 		}
 		return err
 	}
@@ -274,11 +289,11 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	connectorVerified := false
 	warning := ""
 	summary := fmt.Sprintf("%s %s %s and passed health verification", kernelLabel, release.Version, action)
-	if caps.SupportsConnector {
+	if caps.SupportsConnector && hasConnectorActivation {
 		if err := setPhase("waiting_connector_event"); err != nil {
 			return KernelReconciliationResult{}, rollbackAfterActivation(err)
 		}
-		connectorEventAt, connectorEventErr := activation.WaitConnector(ctx, activationStartedAt)
+		connectorEventAt, connectorEventErr := connectorActivation.WaitConnector(ctx, activationStartedAt)
 		summary = fmt.Sprintf("%s %s %s and passed systemd and control-socket health checks", kernelLabel, release.Version, action)
 		if connectorEventErr == nil {
 			connectorVerified = true

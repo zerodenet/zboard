@@ -35,7 +35,6 @@ type nodeMaintenancePlan struct {
 	ArtifactName           string    `json:"artifact_name,omitempty"`
 	GitCommit              string    `json:"git_commit,omitempty"`
 	TrustSource            string    `json:"trust_source,omitempty"`
-	ManifestVerified       bool      `json:"manifest_verified,omitempty"`
 	ConfigSHA256           string    `json:"config_sha256,omitempty"`
 	RuntimeConfig          []byte    `json:"runtime_config,omitempty"`
 	RollbackTargetOpID     uint      `json:"rollback_target_operation_id,omitempty"`
@@ -65,9 +64,44 @@ type nodeMaintenanceReport struct {
 
 type maintenanceReportHub struct {
 	mu       sync.RWMutex
+	opLocks  sync.Map // map[uint]*sync.Mutex for per-operation receipt serialization
 	latest   map[uint]nodeMaintenanceReport
 	waiters  map[uint][]chan nodeMaintenanceReport
 	planRoot string
+}
+
+func (hub *maintenanceReportHub) LockOperation(opID uint) func() {
+	v, _ := hub.opLocks.LoadOrStore(opID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// maintenanceReceiptEvidenceConflict detects whether two terminal receipts for
+// the same operation report conflicting status or deployment identity evidence
+// (installed_version, installed_sha256, applied_config_sha256).
+func maintenanceReceiptEvidenceConflict(existing, incoming nodeMaintenanceReport) (string, bool) {
+	if existing.Status != incoming.Status {
+		return fmt.Sprintf("conflicting status: existing=%s incoming=%s", existing.Status, incoming.Status), true
+	}
+	if existing.Status == zeroadapter.MaintenanceStatusSucceeded {
+		exVer := strings.TrimPrefix(strings.TrimSpace(existing.InstalledVersion), "v")
+		inVer := strings.TrimPrefix(strings.TrimSpace(incoming.InstalledVersion), "v")
+		if exVer != "" && inVer != exVer {
+			return fmt.Sprintf("conflicting installed_version for succeeded receipt: existing=%q incoming=%q", exVer, inVer), true
+		}
+		exSHA := strings.ToLower(strings.TrimSpace(existing.InstalledSHA256))
+		inSHA := strings.ToLower(strings.TrimSpace(incoming.InstalledSHA256))
+		if exSHA != "" && inSHA != exSHA {
+			return fmt.Sprintf("conflicting installed_sha256 for succeeded receipt: existing=%q incoming=%q", exSHA, inSHA), true
+		}
+		exCfg := strings.ToLower(strings.TrimSpace(existing.AppliedConfigSHA256))
+		inCfg := strings.ToLower(strings.TrimSpace(incoming.AppliedConfigSHA256))
+		if exCfg != "" && inCfg != exCfg {
+			return fmt.Sprintf("conflicting applied_config_sha256 for succeeded receipt: existing=%q incoming=%q", exCfg, inCfg), true
+		}
+	}
+	return "", false
 }
 
 func newMaintenanceReportHub(planRoot string) *maintenanceReportHub {
@@ -80,8 +114,14 @@ func newMaintenanceReportHub(planRoot string) *maintenanceReportHub {
 
 func (hub *maintenanceReportHub) Record(report nodeMaintenanceReport) bool {
 	hub.mu.Lock()
-	if prev, ok := hub.latest[report.OperationID]; ok && prev.Status.IsTerminal() && prev.Status != report.Status {
-		// Never overwrite a previously recorded terminal receipt in memory.
+	if prev, ok := hub.latest[report.OperationID]; ok && prev.Status.IsTerminal() {
+		if _, conflict := maintenanceReceiptEvidenceConflict(prev, report); conflict {
+			// Never overwrite a previously recorded terminal receipt in memory.
+			waiters := len(hub.waiters[report.OperationID])
+			hub.mu.Unlock()
+			return waiters > 0
+		}
+		// Identical terminal replay preserves the original timestamped receipt.
 		waiters := len(hub.waiters[report.OperationID])
 		hub.mu.Unlock()
 		return waiters > 0
@@ -230,10 +270,10 @@ func (h *handlers) saveMaintenanceReceipt(report nodeMaintenanceReport) error {
 	if existingRaw, err := os.ReadFile(h.maintenanceReceiptPath(report.OperationID)); err == nil {
 		var existing nodeMaintenanceReport
 		if json.Unmarshal(existingRaw, &existing) == nil && existing.OperationID == report.OperationID && existing.Status.IsTerminal() {
-			if existing.Status != report.Status {
-				return fmt.Errorf("%w: existing=%s incoming=%s", errMaintenanceReceiptConflict, existing.Status, report.Status)
+			if reason, conflict := maintenanceReceiptEvidenceConflict(existing, report); conflict {
+				return fmt.Errorf("%w: %s", errMaintenanceReceiptConflict, reason)
 			}
-			// Identical terminal status replay: preserve original persisted evidence.
+			// Identical terminal status and evidence replay: preserve original persisted evidence.
 			return nil
 		}
 	}

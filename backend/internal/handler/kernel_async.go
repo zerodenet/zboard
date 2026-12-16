@@ -31,12 +31,18 @@ func (h *handlers) NodeKernelReconcileAsyncHandler(w http.ResponseWriter, r *htt
 		ServerError(w, err)
 		return
 	}
+	driver, driverErr := h.resolveKernelRuntimeDriver(node)
+	if driverErr != nil {
+		BadRequest(w, driverErr.Error())
+		return
+	}
 	if blockErr := h.checkNodeMaintenanceBlocked(r.Context(), node.ID); blockErr != nil {
 		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
 		return
 	}
-	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
-		if err := h.validateNodeSSH(node); err != nil {
+	supportsNotify := driver.Policy().Capabilities().SupportsMaintenanceNotify && h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID)
+	if !supportsNotify {
+		if err := driver.ValidateProbeTarget(r.Context(), node); err != nil {
 			BadRequest(w, err.Error())
 			return
 		}

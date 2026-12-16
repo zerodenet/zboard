@@ -12,14 +12,14 @@ import (
 )
 
 const (
-	ReleaseManifestFilename          = "release-manifest.json"
-	ReleaseManifestSignatureFilename = "release-manifest.json.minisig"
-	ReleaseManifestSchemaVersionV1   = 1
+	ReleaseManifestFilename        = "release-manifest.json"
+	ReleaseManifestSchemaVersionV1 = 1
 
-	TrustSourceMinisignManifestV1     = "minisign_manifest_v1"
-	TrustSourceManifestV1Unverified   = "manifest_v1_unverified_publisher"
-	TrustSourceLegacySHA256           = "legacy_sha256_unverified_publisher"
-	TrustSourceOfflineUpload          = "offline_operator_upload"
+	// Integrity / source labels. SHA-256 verifies artifact byte integrity only
+	// and must never be presented as cryptographic publisher-identity signing.
+	TrustSourceManifestV1SHA256 = "manifest_v1_sha256"
+	TrustSourceLegacySHA256     = "legacy_sha256"
+	TrustSourceOfflineUpload    = "offline_operator_upload"
 )
 
 var (
@@ -48,27 +48,6 @@ type ReleaseArtifactV1 struct {
 	SHA256       string   `json:"sha256"`
 	BinaryName   string   `json:"binary_name"`
 	BinarySHA256 string   `json:"binary_sha256"`
-}
-
-// VerifyAndParseReleaseManifestV1 cryptographically verifies `rawManifest`
-// against `rawMinisig` using the independently pinned `trustedPubKeyText`
-// BEFORE parsing and validating the manifest JSON.
-//
-// Security invariant: verification failure NEVER silently falls back.
-func VerifyAndParseReleaseManifestV1(rawManifest, rawMinisig []byte, trustedPubKeyText string) (ReleaseManifestV1, error) {
-	if strings.TrimSpace(trustedPubKeyText) == "" {
-		return ReleaseManifestV1{}, errors.New("trusted Zero release Minisign public key is not configured")
-	}
-	if len(rawManifest) == 0 {
-		return ReleaseManifestV1{}, errors.New("release-manifest.json is empty")
-	}
-	if len(rawMinisig) == 0 {
-		return ReleaseManifestV1{}, errors.New("release-manifest.json.minisig is empty")
-	}
-	if _, err := VerifyMinisign(trustedPubKeyText, rawManifest, rawMinisig); err != nil {
-		return ReleaseManifestV1{}, fmt.Errorf("release-manifest.json signature verification failed: %w", err)
-	}
-	return ParseAndValidateReleaseManifestV1(rawManifest)
 }
 
 // ParseAndValidateReleaseManifestV1 parses and strictly validates the schema of

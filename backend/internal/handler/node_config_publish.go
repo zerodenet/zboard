@@ -86,6 +86,17 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	if network.NodeManagementClosed(node.LifecycleStatus) {
 		return model.ProtocolDeployment{}, time.Since(started), errResourceDeleting
 	}
+	driver, driverErr := h.resolveKernelRuntimeDriver(node)
+	if driverErr != nil {
+		return model.ProtocolDeployment{}, time.Since(started), driverErr
+	}
+	if driver.Implementation() != network.KernelImplementationZero {
+		if publisher, ok := driver.(KernelConfigPublisher); ok {
+			deployment, pubErr := publisher.PublishNodeConfig(ctx, node, triggerEndpointID, requestedBy, operationID)
+			return deployment, time.Since(started), pubErr
+		}
+		return model.ProtocolDeployment{}, time.Since(started), fmt.Errorf("%w: 内核实现 %q 尚未实现配置发布驱动，已拒绝下发 Zero 配置", ErrKernelDriverUnsupported, driver.Implementation())
+	}
 	state := h.services.ConfigurationPublicationState()
 	publication, err := state.Begin(ctx, network.ConfigurationPublicationRequest{NodeID: node.ID, TriggerEndpointID: triggerEndpointID, RequestedBy: requestedBy, KernelOperationID: operationID})
 	if err != nil {

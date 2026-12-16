@@ -128,6 +128,13 @@ func (s KernelDetection) Detect(ctx context.Context, request KernelDetectionRequ
 		return KernelDetectionResult{}, probeErr
 	}
 	policy := kernelPolicyFor(s.Executor)
+	if provider, ok := s.Executor.(interface{ KernelPolicyForImplementation(string) KernelPolicy }); ok {
+		if p := provider.KernelPolicyForImplementation(probe.Implementation); p != nil {
+			policy = p
+		}
+	} else if probe.Implementation != "" {
+		policy = PolicyForKernelImplementation(probe.Implementation)
+	}
 	assessment := policy.AssessProbe(probe, s.ArtifactAvailable)
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), KernelDetectionFinalizeTimeout)
 	defer cancel()

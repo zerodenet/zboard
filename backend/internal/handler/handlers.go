@@ -26,7 +26,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -356,7 +355,6 @@ type handlers struct {
 	jwtSecret               string
 	credentialCipher        *security.CredentialCipher
 	zeroArtifactDir         string
-	zeroReleasePubKey       string
 	fileUploadSlots         chan struct{}
 	zeroNativeAccess        bool
 	zeroMieruAccess         bool
@@ -366,6 +364,8 @@ type handlers struct {
 	controlLink             *zeroControlLinkHub
 	maintenanceOnce         sync.Once
 	maintenanceHub          *maintenanceReportHub
+	kernelDriversMu         sync.RWMutex
+	kernelDrivers           map[string]KernelRuntimeDriver
 	nodeFlowsOnce           sync.Once
 	nodeFlows               *zeroNodeFlowCache
 	nodePublishLocks        sync.Map
@@ -398,9 +398,8 @@ func NewHandlers(services *application.Services, db *gorm.DB, jwtSecret string, 
 		db:               db,
 		jwtSecret:        jwtSecret,
 		credentialCipher: credentialCipher,
-		zeroArtifactDir:   strings.TrimSpace(zeroArtifactDir),
-		zeroReleasePubKey: strings.TrimSpace(os.Getenv("ZBOARD_ZERO_RELEASE_PUBKEY")),
-		fileUploadSlots:   make(chan struct{}, 4),
+		zeroArtifactDir:  strings.TrimSpace(zeroArtifactDir),
+		fileUploadSlots:  make(chan struct{}, 4),
 		zeroNativeAccess: nativeContract,
 		zeroMieruAccess:  nativeContract,
 		zeroLocalVersion: localVersion,
@@ -741,12 +740,13 @@ func (h *handlers) NodeListHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type nodeManagementCapabilities struct {
-	ControlLinkOnline    bool                          `json:"control_link_online"`
-	MaintenanceNotify    bool                          `json:"maintenance_notify"`
-	SSHVerified          bool                          `json:"ssh_verified"`
-	ConnectorOnline      bool                          `json:"connector_online"`
-	CanWakeStoppedKernel bool                          `json:"can_wake_stopped_kernel"`
-	KernelCapabilities   networkcap.KernelCapabilities `json:"kernel_capabilities"`
+	ControlLinkOnline     bool                          `json:"control_link_online"`
+	MaintenanceNotify     bool                          `json:"maintenance_notify"`
+	SSHVerified           bool                          `json:"ssh_verified"`
+	ConnectorOnline       bool                          `json:"connector_online"`
+	CanWakeStoppedKernel  bool                          `json:"can_wake_stopped_kernel"`
+	KernelDriverSupported bool                          `json:"kernel_driver_supported"`
+	KernelCapabilities    networkcap.KernelCapabilities `json:"kernel_capabilities"`
 }
 
 func resolveNodeKernelImpl(rawConfig string) string {
@@ -938,18 +938,26 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 	for _, item := range page.Items {
 		row := newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff)
 		row.TrafficUsage = item.TrafficUsage
-		link := hub.Status(row.ID)
-		row.ControlLinkOnline = link.Online
-		row.ControlLinkConnectedAt = link.ConnectedAt
-		row.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+		_, driverSupported := h.lookupKernelRuntimeDriver(row.KernelImpl)
+		caps := h.kernelCapabilitiesForImpl(row.KernelImpl)
 		if row.ManagementCapabilities != nil {
-			row.ManagementCapabilities.ControlLinkOnline = link.Online
-			row.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+			row.ManagementCapabilities.KernelDriverSupported = driverSupported
+			row.ManagementCapabilities.KernelCapabilities = caps
 		}
-		if link.ControlLink != nil {
-			row.ControlLinkPhase = link.ControlLink.Phase
+		if caps.SupportsControlLink {
+			link := hub.Status(row.ID)
+			row.ControlLinkOnline = link.Online
+			row.ControlLinkConnectedAt = link.ConnectedAt
+			row.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+			if row.ManagementCapabilities != nil {
+				row.ManagementCapabilities.ControlLinkOnline = link.Online
+				row.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+			}
+			if link.ControlLink != nil {
+				row.ControlLinkPhase = link.ControlLink.Phase
+			}
+			row.KernelState = enrichModelKernelStateFromControlLink(row.KernelState, row.ID, item.Node.Version, link)
 		}
-		row.KernelState = enrichModelKernelStateFromControlLink(row.KernelState, row.ID, item.Node.Version, link)
 		items = append(items, row)
 	}
 	OK(w, pagedData(items, page.Total, offset, limit))
@@ -975,24 +983,32 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := newNodeDetailItem(nodeInventoryModel(item), item.EnabledProtocolCount, time.Now().UTC().Add(-nodeOnlineWindow))
 	detail.TrafficUsage = item.TrafficUsage
-	link := h.controlLinkHub().Status(detail.ID)
-	detail.ControlLinkOnline = link.Online
-	detail.ControlLinkConnectedAt = link.ConnectedAt
-	detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+	_, driverSupported := h.lookupKernelRuntimeDriver(detail.KernelImpl)
+	caps := h.kernelCapabilitiesForImpl(detail.KernelImpl)
 	if detail.ManagementCapabilities != nil {
-		detail.ManagementCapabilities.ControlLinkOnline = link.Online
-		detail.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+		detail.ManagementCapabilities.KernelDriverSupported = driverSupported
+		detail.ManagementCapabilities.KernelCapabilities = caps
 	}
-	detail.ControlLink = link.ControlLink
-	detail.ControlLinkCoreInstanceID = link.CoreInstanceID
-	detail.ControlLinkVersion = link.Version
-	detail.ControlLinkHealthAnnounced = link.HealthAnnounced
-	detail.ControlLinkHealthUpdatedAt = link.HealthUpdatedAt
-	detail.ControlLinkFeatures = link.Features
-	if link.ControlLink != nil {
-		detail.ControlLinkPhase = link.ControlLink.Phase
+	if caps.SupportsControlLink {
+		link := h.controlLinkHub().Status(detail.ID)
+		detail.ControlLinkOnline = link.Online
+		detail.ControlLinkConnectedAt = link.ConnectedAt
+		detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
+		if detail.ManagementCapabilities != nil {
+			detail.ManagementCapabilities.ControlLinkOnline = link.Online
+			detail.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
+		}
+		detail.ControlLink = link.ControlLink
+		detail.ControlLinkCoreInstanceID = link.CoreInstanceID
+		detail.ControlLinkVersion = link.Version
+		detail.ControlLinkHealthAnnounced = link.HealthAnnounced
+		detail.ControlLinkHealthUpdatedAt = link.HealthUpdatedAt
+		detail.ControlLinkFeatures = link.Features
+		if link.ControlLink != nil {
+			detail.ControlLinkPhase = link.ControlLink.Phase
+		}
+		detail.KernelState = enrichModelKernelStateFromControlLink(detail.KernelState, detail.ID, detail.Version, link)
 	}
-	detail.KernelState = enrichModelKernelStateFromControlLink(detail.KernelState, detail.ID, detail.Version, link)
 	OK(w, detail)
 }
 

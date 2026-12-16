@@ -45,20 +45,19 @@ var (
 )
 
 type zeroRelease struct {
-	Version          string `json:"version"`
-	Tag              string `json:"tag"`
-	Prerelease       bool   `json:"prerelease"`
-	ArtifactName     string `json:"artifact_name,omitempty"`
-	ArtifactURL      string `json:"artifact_url"`
-	ArtifactSHA256   string `json:"artifact_sha256"`
-	BinaryName       string `json:"binary_name,omitempty"`
-	BinarySHA256     string `json:"binary_sha256,omitempty"`
-	GitCommit        string `json:"git_commit,omitempty"`
-	ManifestVerified bool   `json:"manifest_verified"`
-	TrustSource      string `json:"trust_source,omitempty"`
-	ArtifactSize     int64  `json:"artifact_size"`
-	LocalPath        string `json:"-"`
-	OfflineID        string `json:"-"`
+	Version        string `json:"version"`
+	Tag            string `json:"tag"`
+	Prerelease     bool   `json:"prerelease"`
+	ArtifactName   string `json:"artifact_name,omitempty"`
+	ArtifactURL    string `json:"artifact_url"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	BinaryName     string `json:"binary_name,omitempty"`
+	BinarySHA256   string `json:"binary_sha256,omitempty"`
+	GitCommit      string `json:"git_commit,omitempty"`
+	TrustSource    string `json:"trust_source,omitempty"`
+	ArtifactSize   int64  `json:"artifact_size"`
+	LocalPath      string `json:"-"`
+	OfflineID      string `json:"-"`
 }
 
 type githubRelease struct {
@@ -121,21 +120,34 @@ func (h *handlers) PrepareKernelReconciliation(ctx context.Context, nodeID uint)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.validateNodeSSH(node); err != nil {
+	driver, err := h.resolveKernelRuntimeDriver(node)
+	if err != nil {
 		return nil, err
 	}
-	return preparedHandlerKernelReconciliation{h: h, node: node}, nil
+	return driver.PrepareReconciliation(ctx, node, "")
+}
+
+func (p preparedHandlerKernelReconciliation) KernelPolicy() network.KernelPolicy {
+	return network.ZeroKernelPolicy{}
 }
 
 func (p preparedHandlerKernelReconciliation) Probe(ctx context.Context) (network.KernelProbe, error) {
+	if err := p.h.ensureZeroKernelNode(p.node, "probe"); err != nil {
+		return network.KernelProbe{}, err
+	}
 	probe, err := p.h.probeNodeKernelContext(ctx, p.node)
 	if err != nil {
 		return network.KernelProbe{}, err
 	}
-	return kernelProbeCapability(probe), nil
+	out := kernelProbeCapability(probe)
+	out.Implementation = network.KernelImplementationZero
+	return out, nil
 }
 
 func (p preparedHandlerKernelReconciliation) ResolveRelease(ctx context.Context, probe network.KernelProbe, version string) (network.PreparedKernelRelease, error) {
+	if err := p.h.ensureZeroKernelNode(p.node, "resolve_release"); err != nil {
+		return nil, err
+	}
 	if p.offlineID != "" {
 		return p.h.prepareOfflineKernelRelease(ctx, p.node, p.offlineID, version)
 	}
@@ -148,6 +160,7 @@ func (p preparedHandlerKernelReconciliation) ResolveRelease(ctx context.Context,
 
 func kernelProbeCapability(probe kernelProbe) network.KernelProbe {
 	return network.KernelProbe{
+		Implementation:  network.KernelImplementationZero,
 		OperatingSystem: probe.OperatingSystem,
 		Architecture:    probe.Architecture,
 		Libc:            probe.Libc,
@@ -592,28 +605,21 @@ func resolveGitHubZeroReleaseAsset(ctx context.Context, client *http.Client, pay
 	}
 	return zeroRelease{
 		Version: strings.TrimPrefix(payload.TagName, "v"), Tag: payload.TagName,
-		Prerelease:       zeroReleaseIsPrerelease(payload.TagName, payload.Prerelease),
-		ArtifactName:     assetName,
-		ArtifactURL:      archiveURL,
-		ArtifactSHA256:   strings.ToLower(fields[0]),
-		BinaryName:       "zero",
-		ManifestVerified: false,
-		TrustSource:      zeroadapter.TrustSourceLegacySHA256,
-		ArtifactSize:     archiveSize,
+		Prerelease:     zeroReleaseIsPrerelease(payload.TagName, payload.Prerelease),
+		ArtifactName:   assetName,
+		ArtifactURL:    archiveURL,
+		ArtifactSHA256: strings.ToLower(fields[0]),
+		BinaryName:     "zero",
+		TrustSource:    zeroadapter.TrustSourceLegacySHA256,
+		ArtifactSize:   archiveSize,
 	}, nil
 }
 
-// resolveGitHubZeroManifestRelease resolves a `release-manifest.json` v1 bundle.
-//
-// Trust policy:
-//   - When `trustedPubKey` is configured (opt-in publisher pinning), BOTH
-//     `release-manifest.json` and `release-manifest.json.minisig` are required
-//     and verified with Minisign (hard fail on error, never silent downgrade).
-//   - When `trustedPubKey` is empty (default), if `release-manifest.json` is
-//     present it is parsed and both archive/binary SHA-256 digests are enforced
-//     without requiring signature setup (`ManifestVerified: false`).
-func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, payload githubRelease, probe kernelProbe, trustedPubKey string) (zeroRelease, bool, error) {
-	var manifestURL, sigURL string
+// resolveGitHubZeroManifestRelease resolves a `release-manifest.json` v1 bundle
+// when present on the GitHub release. Both archive SHA-256 and extracted binary
+// SHA-256 are enforced; SHA-256 integrity never claims publisher signing.
+func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, payload githubRelease, probe kernelProbe) (zeroRelease, bool, error) {
+	var manifestURL string
 	assetMap := make(map[string]struct {
 		URL  string
 		Size int64
@@ -623,46 +629,20 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 			URL  string
 			Size int64
 		}{URL: asset.BrowserDownloadURL, Size: asset.Size}
-		switch asset.Name {
-		case zeroadapter.ReleaseManifestFilename:
+		if asset.Name == zeroadapter.ReleaseManifestFilename {
 			manifestURL = asset.BrowserDownloadURL
-		case zeroadapter.ReleaseManifestSignatureFilename:
-			sigURL = asset.BrowserDownloadURL
 		}
 	}
-	trustedPubKey = strings.TrimSpace(trustedPubKey)
-	if manifestURL == "" && trustedPubKey == "" {
-		return zeroRelease{}, false, nil
-	}
 	if manifestURL == "" {
-		return zeroRelease{}, true, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but release is missing release-manifest.json; refusing unverified fallback")
+		return zeroRelease{}, false, nil
 	}
 	rawManifest, err := fetchSmallText(ctx, client, manifestURL, 1<<20)
 	if err != nil {
 		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json: %w", err)
 	}
-	var manifest zeroadapter.ReleaseManifestV1
-	manifestVerified := false
-	trustSource := zeroadapter.TrustSourceManifestV1Unverified
-	if trustedPubKey != "" {
-		if sigURL == "" {
-			return zeroRelease{}, true, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but release is missing release-manifest.json.minisig; refusing unverified fallback")
-		}
-		rawSig, err := fetchSmallText(ctx, client, sigURL, 16<<10)
-		if err != nil {
-			return zeroRelease{}, true, fmt.Errorf("download release-manifest.json.minisig: %w", err)
-		}
-		manifest, err = zeroadapter.VerifyAndParseReleaseManifestV1([]byte(rawManifest), []byte(rawSig), trustedPubKey)
-		if err != nil {
-			return zeroRelease{}, true, err
-		}
-		manifestVerified = true
-		trustSource = zeroadapter.TrustSourceMinisignManifestV1
-	} else {
-		manifest, err = zeroadapter.ParseAndValidateReleaseManifestV1([]byte(rawManifest))
-		if err != nil {
-			return zeroRelease{}, true, err
-		}
+	manifest, err := zeroadapter.ParseAndValidateReleaseManifestV1([]byte(rawManifest))
+	if err != nil {
+		return zeroRelease{}, true, err
 	}
 	expectedVersion := strings.TrimPrefix(payload.TagName, "v")
 	if expectedVersion != "" && manifest.Version != expectedVersion {
@@ -685,18 +665,17 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 		return zeroRelease{}, true, fmt.Errorf("release is missing manifest-declared artifact %q", art.Name)
 	}
 	return zeroRelease{
-		Version:          manifest.Version,
-		Tag:              payload.TagName,
-		Prerelease:       zeroReleaseIsPrerelease("v"+manifest.Version, payload.Prerelease),
-		ArtifactName:     art.Name,
-		ArtifactURL:      ghAsset.URL,
-		ArtifactSHA256:   art.SHA256,
-		BinaryName:       art.BinaryName,
-		BinarySHA256:     art.BinarySHA256,
-		GitCommit:        manifest.GitCommit,
-		ManifestVerified: manifestVerified,
-		TrustSource:      trustSource,
-		ArtifactSize:     ghAsset.Size,
+		Version:        manifest.Version,
+		Tag:            payload.TagName,
+		Prerelease:     zeroReleaseIsPrerelease("v"+manifest.Version, payload.Prerelease),
+		ArtifactName:   art.Name,
+		ArtifactURL:    ghAsset.URL,
+		ArtifactSHA256: art.SHA256,
+		BinaryName:     art.BinaryName,
+		BinarySHA256:   art.BinarySHA256,
+		GitCommit:      manifest.GitCommit,
+		TrustSource:    zeroadapter.TrustSourceManifestV1SHA256,
+		ArtifactSize:   ghAsset.Size,
 	}, true, nil
 }
 
@@ -792,7 +771,7 @@ func installableZeroReleaseOptions(payload []githubRelease) []zeroReleaseOption 
 
 func (h *handlers) resolveZeroRelease(ctx context.Context, probe kernelProbe, version string) (zeroRelease, error) {
 	if h.zeroNativeAccess {
-		release, err := resolveLocalNativeZeroReleaseWithKey(h.zeroArtifactDir, h.zeroLocalVersion, probe, h.zeroReleasePubKey)
+		release, err := resolveLocalNativeZeroReleaseWithProbe(h.zeroArtifactDir, h.zeroLocalVersion, probe)
 		if err != nil {
 			return zeroRelease{}, err
 		}
@@ -808,7 +787,7 @@ func (h *handlers) resolveZeroRelease(ctx context.Context, probe kernelProbe, ve
 	if err != nil {
 		return zeroRelease{}, err
 	}
-	if manifestRelease, handled, manifestErr := resolveGitHubZeroManifestRelease(releaseCtx, client, payload, probe, h.zeroReleasePubKey); handled {
+	if manifestRelease, handled, manifestErr := resolveGitHubZeroManifestRelease(releaseCtx, client, payload, probe); handled {
 		return manifestRelease, manifestErr
 	}
 	if supportsOfficialZeroArtifact(probe) {
@@ -849,50 +828,24 @@ func resolveManagedZeroRelease(artifactDir string, official zeroRelease) (zeroRe
 }
 
 func resolveLocalNativeZeroRelease(artifactDir, version string) (zeroRelease, error) {
-	return resolveLocalNativeZeroReleaseWithKey(artifactDir, version, kernelProbe{Architecture: "x86_64", Libc: "musl"}, "")
+	return resolveLocalNativeZeroReleaseWithProbe(artifactDir, version, kernelProbe{Architecture: "x86_64", Libc: "musl"})
 }
 
-func resolveLocalNativeZeroReleaseWithKey(artifactDir, version string, probe kernelProbe, trustedPubKey string) (zeroRelease, error) {
+func resolveLocalNativeZeroReleaseWithProbe(artifactDir, version string, probe kernelProbe) (zeroRelease, error) {
 	version = strings.TrimSpace(version)
 	if !localZeroVersionPattern.MatchString(version) {
 		return zeroRelease{}, errors.New("ZBOARD_ZERO_LOCAL_VERSION is not a supported semantic version")
 	}
 	if strings.TrimSpace(artifactDir) != "" {
 		manifestPath := filepath.Join(artifactDir, zeroadapter.ReleaseManifestFilename)
-		sigPath := filepath.Join(artifactDir, zeroadapter.ReleaseManifestSignatureFilename)
-		_, mErr := os.Lstat(manifestPath)
-		_, sErr := os.Lstat(sigPath)
-		trustedPubKey = strings.TrimSpace(trustedPubKey)
-		if mErr == nil || trustedPubKey != "" {
-			if mErr != nil {
-				return zeroRelease{}, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but local artifact directory is missing release-manifest.json; refusing unverified fallback")
-			}
+		if _, mErr := os.Lstat(manifestPath); mErr == nil {
 			rawManifest, err := os.ReadFile(manifestPath)
 			if err != nil {
 				return zeroRelease{}, fmt.Errorf("read local release-manifest.json: %w", err)
 			}
-			var manifest zeroadapter.ReleaseManifestV1
-			manifestVerified := false
-			trustSource := zeroadapter.TrustSourceManifestV1Unverified
-			if trustedPubKey != "" {
-				if sErr != nil {
-					return zeroRelease{}, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but local artifact directory is missing release-manifest.json.minisig; refusing unverified fallback")
-				}
-				rawSig, err := os.ReadFile(sigPath)
-				if err != nil {
-					return zeroRelease{}, fmt.Errorf("read local release-manifest.json.minisig: %w", err)
-				}
-				manifest, err = zeroadapter.VerifyAndParseReleaseManifestV1(rawManifest, rawSig, trustedPubKey)
-				if err != nil {
-					return zeroRelease{}, err
-				}
-				manifestVerified = true
-				trustSource = zeroadapter.TrustSourceMinisignManifestV1
-			} else {
-				manifest, err = zeroadapter.ParseAndValidateReleaseManifestV1(rawManifest)
-				if err != nil {
-					return zeroRelease{}, err
-				}
+			manifest, err := zeroadapter.ParseAndValidateReleaseManifestV1(rawManifest)
+			if err != nil {
+				return zeroRelease{}, err
 			}
 			if manifest.Version != version {
 				return zeroRelease{}, fmt.Errorf("local release-manifest.json version %q does not match configured version %q", manifest.Version, version)
@@ -923,19 +876,18 @@ func resolveLocalNativeZeroReleaseWithKey(artifactDir, version string, probe ker
 				return zeroRelease{}, fmt.Errorf("manifest artifact %q is missing or invalid", art.Name)
 			}
 			return zeroRelease{
-				Version:          manifest.Version,
-				Tag:              "v" + manifest.Version,
-				Prerelease:       zeroReleaseIsPrerelease("v"+manifest.Version, false),
-				ArtifactName:     art.Name,
-				ArtifactURL:      "managed://" + art.Name,
-				ArtifactSHA256:   art.SHA256,
-				BinaryName:       art.BinaryName,
-				BinarySHA256:     art.BinarySHA256,
-				GitCommit:        manifest.GitCommit,
-				ManifestVerified: manifestVerified,
-				TrustSource:      trustSource,
-				ArtifactSize:     info.Size(),
-				LocalPath:        archivePath,
+				Version:        manifest.Version,
+				Tag:            "v" + manifest.Version,
+				Prerelease:     zeroReleaseIsPrerelease("v"+manifest.Version, false),
+				ArtifactName:   art.Name,
+				ArtifactURL:    "managed://" + art.Name,
+				ArtifactSHA256: art.SHA256,
+				BinaryName:     art.BinaryName,
+				BinarySHA256:   art.BinarySHA256,
+				GitCommit:      manifest.GitCommit,
+				TrustSource:    zeroadapter.TrustSourceManifestV1SHA256,
+				ArtifactSize:   info.Size(),
+				LocalPath:      archivePath,
 			}, nil
 		}
 	}
@@ -983,17 +935,16 @@ func resolveManagedZeroArtifact(artifactDir, name, version, tag string) (zeroRel
 		return zeroRelease{}, fmt.Errorf("%s.sha256 is invalid", name)
 	}
 	return zeroRelease{
-		Version:          version,
-		Tag:              tag,
-		Prerelease:       zeroReleaseIsPrerelease(tag, false),
-		ArtifactName:     name,
-		ArtifactURL:      "managed://" + name,
-		ArtifactSHA256:   strings.ToLower(fields[0]),
-		BinaryName:       "zero",
-		ManifestVerified: false,
-		TrustSource:      zeroadapter.TrustSourceLegacySHA256,
-		ArtifactSize:     info.Size(),
-		LocalPath:        archivePath,
+		Version:        version,
+		Tag:            tag,
+		Prerelease:     zeroReleaseIsPrerelease(tag, false),
+		ArtifactName:   name,
+		ArtifactURL:    "managed://" + name,
+		ArtifactSHA256: strings.ToLower(fields[0]),
+		BinaryName:     "zero",
+		TrustSource:    zeroadapter.TrustSourceLegacySHA256,
+		ArtifactSize:   info.Size(),
+		LocalPath:      archivePath,
 	}, nil
 }
 
@@ -1003,7 +954,6 @@ func downloadZeroBinary(parent context.Context, release zeroRelease) ([]byte, st
 		SHA256:               release.ArtifactSHA256,
 		ExpectedBinarySHA256: release.BinarySHA256,
 		BinaryName:           release.BinaryName,
-		VerifiedManifest:     release.ManifestVerified,
 		Size:                 release.ArtifactSize,
 		LocalPath:            release.LocalPath,
 	})
@@ -1398,11 +1348,11 @@ func (h *handlers) ValidateKernelProbeTarget(ctx context.Context, nodeID uint) e
 	if err != nil {
 		return err
 	}
-	if h.controlLinkHub().Get(node.ID) != nil {
-		return nil
+	driver, err := h.resolveKernelRuntimeDriver(node)
+	if err != nil {
+		return err
 	}
-	node.SSHPrivilegeConfigured = node.SSHPrivilegePassword != ""
-	return h.validateNodeSSH(node)
+	return driver.ValidateProbeTarget(ctx, node)
 }
 
 func (h *handlers) ProbeKernel(ctx context.Context, nodeID uint) (network.KernelProbe, error) {
@@ -1410,21 +1360,18 @@ func (h *handlers) ProbeKernel(ctx context.Context, nodeID uint) (network.Kernel
 	if err != nil {
 		return network.KernelProbe{}, err
 	}
-	node.SSHPrivilegeConfigured = node.SSHPrivilegePassword != ""
-	if session := h.controlLinkHub().Get(node.ID); session != nil {
-		probe, linkErr := h.probeNodeKernelViaControlLink(ctx, node, session)
-		if linkErr == nil {
-			return kernelProbeCapability(probe), nil
-		}
-		if h.validateNodeSSH(node) != nil {
-			return network.KernelProbe{}, linkErr
-		}
-	}
-	probe, err := h.probeNodeKernelContext(ctx, node)
+	driver, err := h.resolveKernelRuntimeDriver(node)
 	if err != nil {
 		return network.KernelProbe{}, err
 	}
-	return kernelProbeCapability(probe), nil
+	probe, err := driver.Probe(ctx, node)
+	if err != nil {
+		return network.KernelProbe{}, err
+	}
+	if probe.Implementation == "" {
+		probe.Implementation = driver.Implementation()
+	}
+	return probe, nil
 }
 
 func parseKernelProbe(output string) (kernelProbe, error) {

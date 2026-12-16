@@ -230,6 +230,10 @@ func (h *handlers) NodeBootstrapTokenHandler(w http.ResponseWriter, r *http.Requ
 		BadRequest(w, "节点已归档或正在删除，无法签发安装令牌。")
 		return
 	}
+	if err := h.ensureZeroKernelNode(node, "Zero 一键引导安装"); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
 	panelURL, panelURLErr := h.resolveTrustedPanelURL()
 	now := time.Now().UTC()
 
@@ -506,6 +510,9 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		}
 		if networkcap.NodeManagementClosed(node.LifecycleStatus) {
 			return errors.New("node is archived or deleting")
+		}
+		if err := h.ensureZeroKernelNode(node, "Zero 一键引导兑换"); err != nil {
+			return err
 		}
 		cfg, _ := zeroadapter.ReadNodeZeroConfig(node.Config)
 		if err := validateBootstrapTokenRecord(cfg.BootstrapToken, rawToken, now); err != nil {

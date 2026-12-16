@@ -297,6 +297,67 @@ func TestRealZeroBinaryMaintenanceNotifyV1Interop(t *testing.T) {
 		t.Fatalf("case 20 expected conflict on rollback_failed, got %v", err)
 	}
 
+	// Real Zero binary + real ZBoard handler closed-loop rollback_failed unlock test (Problem 3):
+	// Scenario A (binding.json present) AND Scenario B (binding.json temporarily missing, no SSH)
+	// MUST BOTH return 409 Conflict and keep DB locked in rollback_failed!
+	now := time.Now().UTC()
+	if err := h.db.Create(&model.NodeOperation{
+		ID: 42, NodeID: node.ID, OperationType: "upgrade", Status: "failed", Phase: "rollback_failed",
+		DesiredVersion: "0.0.4", Error: "rollback failed", StartedAt: &now, FinishedAt: &now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.Save(&model.NodeKernelState{
+		NodeID: node.ID, Status: "rollback_failed", Phase: "rollback_failed",
+		RecommendedAction: "manual_review", InstalledVersion: "0.0.3",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	callAckRepair := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/kernel/maintenance/acknowledge-repair", node.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		w := httptest.NewRecorder()
+		h.NodeMaintenanceAcknowledgeRepairHandler(w, req)
+		return w
+	}
+	// Scenario A: binding.json present -> real Zero reports rollback_failed -> 409 Conflict.
+	if wA := callAckRepair(); wA.Code != http.StatusConflict {
+		t.Fatalf("Scenario A expected 409 Conflict while real zero reports rollback_failed, got %d: %s", wA.Code, wA.Body.String())
+	}
+	// Scenario B: temporarily remove binding.json (real Zero drops maintenance.notify.v1), no SSH -> MUST STILL return 409 Conflict!
+	if err := os.Remove(bindingPath); err != nil {
+		t.Fatal(err)
+	}
+	if h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
+		t.Fatal("Scenario B expected real zero to stop advertising maintenance.notify.v1 after binding.json removal")
+	}
+	if wB := callAckRepair(); wB.Code != http.StatusConflict {
+		t.Fatalf("Scenario B expected 409 Conflict when binding.json temporarily missing and no SSH, got %d: %s", wB.Code, wB.Body.String())
+	}
+	var ksAfterB model.NodeKernelState
+	if err := h.db.First(&ksAfterB, "node_id = ?", node.ID).Error; err != nil || ksAfterB.Status != "rollback_failed" {
+		t.Fatalf("Scenario B expected DB to stay rollback_failed, got status=%q err=%v", ksAfterB.Status, err)
+	}
+	// Restore binding.json and confirm real Zero STILL blocks op 44 until host repair-confirm unlocks receipt.json!
+	if err := os.WriteFile(bindingPath, bindingJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
+		t.Fatal("expected maintenance.notify.v1 to return after binding.json restored")
+	}
+	if _, err := session.Client().MaintenanceNotifyContext(ctx, "44", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrConflict {
+		t.Fatalf("expected real zero to still reject op 44 with conflict after binding.json restored, got %v", err)
+	}
+	// Simulate host repair-confirm (`rollback_failed -> rolled_back`), then acknowledge-repair MUST succeed (200 OK)!
+	writeReceipt("42", "rolled_back")
+	if wC := callAckRepair(); wC.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK after real zero receipt unlocked to rolled_back, got %d: %s", wC.Code, wC.Body.String())
+	}
+	var ksAfterC model.NodeKernelState
+	if err := h.db.First(&ksAfterC, "node_id = ?", node.ID).Error; err != nil || ksAfterC.Status != "healthy" || ksAfterC.Phase != "idle" {
+		t.Fatalf("expected DB healthy/idle after verified repair unlock, got %+v err=%v", ksAfterC, err)
+	}
+
 	// Cases 06, 18, 19, 22: succeeded allows 43, rejects 41 (conflict), rejects query 99 (not_found).
 	writeReceipt("42", "succeeded")
 	if dupOk, err := session.Client().MaintenanceNotifyContext(ctx, "42", zeroadapter.MaintenanceKindKernelUpdate); err != nil || dupOk.Status != zeroadapter.MaintenanceStatusSucceeded || !dupOk.Duplicate {

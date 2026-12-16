@@ -284,12 +284,18 @@ func (h *handlers) reconcileBatchNode(ctx context.Context, action network.BatchR
 	}
 	defer lock.Unlock()
 
-	if session := h.controlLinkHub().Get(action.NodeID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, action.NodeID) {
-		node, err := h.loadNodeContext(ctx, action.NodeID)
-		if err != nil {
-			return err
+	node, err := h.loadNodeContext(ctx, action.NodeID)
+	if err != nil {
+		return err
+	}
+	driver, driverErr := h.resolveKernelRuntimeDriver(node)
+	if driverErr != nil {
+		return driverErr
+	}
+	if driver.Implementation() == network.KernelImplementationZero && driver.Policy().Capabilities().SupportsMaintenanceNotify {
+		if session := h.controlLinkHub().Get(action.NodeID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, action.NodeID) {
+			return h.reconcileNodeViaControlLink(ctx, node, session, action)
 		}
-		return h.reconcileNodeViaControlLink(ctx, node, session, action)
 	}
 
 	preparer := network.KernelReconciliationPreparer(h)

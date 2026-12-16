@@ -39,14 +39,20 @@ const (
 var errMaintenanceOutcomeUnknown = errors.New("maintenance outcome unknown pending reconciliation")
 
 type nodeRollbackRequest struct {
-	TargetOperationID uint   `json:"target_operation_id,omitempty"`
-	IdempotencyKey    string `json:"idempotency_key,omitempty"`
+	TargetOperationID  uint   `json:"target_operation_id,omitempty"`
+	TargetVersion      string `json:"target_version,omitempty"`
+	TargetSHA256       string `json:"target_sha256,omitempty"`
+	TargetConfigSHA256 string `json:"target_config_sha256,omitempty"`
+	IdempotencyKey     string `json:"idempotency_key,omitempty"`
 }
 
 type nodeRollbackTaskContent struct {
-	RequestedBy       uint   `json:"requested_by"`
-	Actor             string `json:"actor"`
-	TargetOperationID uint   `json:"target_operation_id,omitempty"`
+	RequestedBy        uint   `json:"requested_by"`
+	Actor              string `json:"actor"`
+	TargetOperationID  uint   `json:"target_operation_id,omitempty"`
+	TargetVersion      string `json:"target_version,omitempty"`
+	TargetSHA256       string `json:"target_sha256,omitempty"`
+	TargetConfigSHA256 string `json:"target_config_sha256,omitempty"`
 }
 
 type nodeMaintenanceReconcileRequest struct {
@@ -182,11 +188,12 @@ func (h *handlers) loadExecutableMaintenancePlan(ctx context.Context, opID, node
 	if !plan.ExpiresAt.IsZero() && time.Now().UTC().After(plan.ExpiresAt) {
 		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusGone, "maintenance plan has expired"
 	}
-	// Verify locked target immutability against DB record.
-	if op.OperationType != "rollback" {
-		if op.DesiredVersion != "" && plan.DesiredVersion != "" && strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") != strings.TrimPrefix(strings.TrimSpace(plan.DesiredVersion), "v") {
-			return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusConflict, "maintenance plan target version drifted from locked operation"
-		}
+	// Verify locked target immutability against DB record for ALL operations, including rollbacks.
+	if op.DesiredVersion != "" && plan.DesiredVersion != "" && strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") != strings.TrimPrefix(strings.TrimSpace(plan.DesiredVersion), "v") {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusConflict, "maintenance plan target version drifted from locked operation"
+	}
+	if op.DesiredSHA256 != "" && plan.DesiredSHA256 != "" && strings.ToLower(strings.TrimSpace(op.DesiredSHA256)) != strings.ToLower(strings.TrimSpace(plan.DesiredSHA256)) {
+		return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusConflict, "maintenance plan target binary sha256 drifted from locked operation"
 	}
 	return plan, op, http.StatusOK, ""
 }
@@ -318,20 +325,22 @@ func validateMaintenanceSuccessEvidence(op model.NodeOperation, plan *nodeMainte
 	if !isHexSHA256(report.AppliedConfigSHA256) {
 		return errors.New("succeeded receipt missing valid actual applied_config_sha256")
 	}
-	if op.OperationType != "rollback" {
-		if op.DesiredVersion != "" && report.InstalledVersion != strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") {
-			return fmt.Errorf("actual installed_version %q does not match locked desired_version %q", report.InstalledVersion, op.DesiredVersion)
-		}
-		expectedBinarySHA := strings.ToLower(strings.TrimSpace(op.DesiredSHA256))
-		if plan != nil && strings.TrimSpace(plan.DesiredSHA256) != "" {
-			expectedBinarySHA = strings.ToLower(strings.TrimSpace(plan.DesiredSHA256))
-		}
-		if expectedBinarySHA != "" && report.InstalledSHA256 != expectedBinarySHA {
-			return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, expectedBinarySHA)
-		}
-		if plan != nil && plan.ConfigSHA256 != "" && report.AppliedConfigSHA256 != strings.ToLower(strings.TrimSpace(plan.ConfigSHA256)) {
-			return fmt.Errorf("actual applied_config_sha256 %q does not match locked config_sha256 %q", report.AppliedConfigSHA256, plan.ConfigSHA256)
-		}
+	expectedVersion := strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v")
+	if expectedVersion == "" && plan != nil {
+		expectedVersion = strings.TrimPrefix(strings.TrimSpace(plan.DesiredVersion), "v")
+	}
+	if expectedVersion != "" && strings.TrimPrefix(strings.TrimSpace(report.InstalledVersion), "v") != expectedVersion {
+		return fmt.Errorf("actual installed_version %q does not match locked desired_version %q", report.InstalledVersion, expectedVersion)
+	}
+	expectedBinarySHA := strings.ToLower(strings.TrimSpace(op.DesiredSHA256))
+	if plan != nil && strings.TrimSpace(plan.DesiredSHA256) != "" {
+		expectedBinarySHA = strings.ToLower(strings.TrimSpace(plan.DesiredSHA256))
+	}
+	if expectedBinarySHA != "" && strings.ToLower(strings.TrimSpace(report.InstalledSHA256)) != expectedBinarySHA {
+		return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, expectedBinarySHA)
+	}
+	if plan != nil && strings.TrimSpace(plan.ConfigSHA256) != "" && strings.ToLower(strings.TrimSpace(report.AppliedConfigSHA256)) != strings.ToLower(strings.TrimSpace(plan.ConfigSHA256)) {
+		return fmt.Errorf("actual applied_config_sha256 %q does not match locked config_sha256 %q", report.AppliedConfigSHA256, plan.ConfigSHA256)
 	}
 	return nil
 }
@@ -371,6 +380,11 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// Serialize concurrent report callbacks for the same operation so receipt
+	// immutability and conflict checks cannot race.
+	unlockOp := h.maintenanceReports().LockOperation(opID)
+	defer unlockOp()
+
 	var op model.NodeOperation
 	if err := h.db.WithContext(r.Context()).First(&op, opID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -385,32 +399,63 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Enforce terminal immutability & idempotent replay across BOTH committed DB
-	// state AND any previously persisted terminal executor receipt (e.g., when a
-	// valid `succeeded` receipt is already recorded and awaiting live verification,
-	// a later contradictory `failed` / `running` report MUST return 409 Conflict
-	// without overwriting the first valid terminal evidence!).
+	now := time.Now().UTC()
+	report := nodeMaintenanceReport{
+		OperationID:         op.ID,
+		NodeID:              eventNode.ID,
+		Status:              status,
+		Message:             truncateKernelError(fields["message"]),
+		Error:               truncateKernelError(fields["error"]),
+		PlatformOS:          strings.TrimSpace(fields["platform_os"]),
+		Architecture:        strings.TrimSpace(fields["architecture"]),
+		Libc:                strings.TrimSpace(fields["libc"]),
+		InstalledVersion:    strings.TrimPrefix(strings.TrimSpace(fields["installed_version"]), "v"),
+		InstalledSHA256:     strings.ToLower(strings.TrimSpace(fields["installed_sha256"])),
+		AppliedConfigSHA256: strings.ToLower(strings.TrimSpace(fields["applied_config_sha256"])),
+		ReportedAt:          now,
+	}
+
+	// Enforce terminal immutability & strict evidence consistency across BOTH
+	// committed DB state AND any previously persisted terminal executor receipt.
+	// Same terminal status with different artifact/version/config evidence MUST
+	// be rejected with 409 Conflict instead of treated as idempotent!
+	existingReceipt, hasExisting := h.loadMaintenanceReceipt(op.ID)
 	if committed, isTerminal := committedOperationStatus(op); isTerminal {
-		if status == committed {
-			OK(w, map[string]any{
-				"accepted":     true,
-				"verified":     committed == zeroadapter.MaintenanceStatusSucceeded,
-				"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
-				"status":       string(committed),
-				"idempotent":   true,
-			})
+		if status != committed {
+			writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized as %s; conflicting status %s rejected", op.ID, committed, status), nil)
 			return
 		}
-		writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized as %s; conflicting status %s rejected", op.ID, committed, status), nil)
+		if hasExisting && existingReceipt.Status.IsTerminal() {
+			if reason, conflict := maintenanceReceiptEvidenceConflict(existingReceipt, report); conflict {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized with different evidence (%s)", op.ID, reason), nil)
+				return
+			}
+		} else if committed == zeroadapter.MaintenanceStatusSucceeded {
+			if op.DesiredVersion != "" && report.InstalledVersion != "" && report.InstalledVersion != strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v") {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized for version %q; conflicting version %q rejected", op.ID, op.DesiredVersion, report.InstalledVersion), nil)
+				return
+			}
+			if op.DesiredSHA256 != "" && report.InstalledSHA256 != "" && report.InstalledSHA256 != strings.ToLower(strings.TrimSpace(op.DesiredSHA256)) {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already finalized for sha256 %q; conflicting sha256 %q rejected", op.ID, op.DesiredSHA256, report.InstalledSHA256), nil)
+				return
+			}
+		}
+		OK(w, map[string]any{
+			"accepted":     true,
+			"verified":     committed == zeroadapter.MaintenanceStatusSucceeded,
+			"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID),
+			"status":       string(committed),
+			"idempotent":   true,
+		})
 		return
 	}
-	if existingReceipt, hasExisting := h.loadMaintenanceReceipt(op.ID); hasExisting && existingReceipt.Status.IsTerminal() {
-		if status != existingReceipt.Status {
-			writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already recorded terminal receipt %s; conflicting status %s rejected", op.ID, existingReceipt.Status, status), nil)
+	if hasExisting && existingReceipt.Status.IsTerminal() {
+		if reason, conflict := maintenanceReceiptEvidenceConflict(existingReceipt, report); conflict {
+			writeJSON(w, http.StatusConflict, fmt.Sprintf("operation %d already recorded terminal receipt %s with different evidence (%s)", op.ID, existingReceipt.Status, reason), nil)
 			return
 		}
-		// Idempotent replay of the exact same terminal status: re-attempt live
-		// verification for `succeeded` using the preserved original evidence.
+		// Idempotent replay of the exact same terminal status and evidence:
+		// re-attempt live verification for `succeeded` using preserved evidence.
 		if existingReceipt.Status == zeroadapter.MaintenanceStatusSucceeded {
 			var existingPlan *nodeMaintenancePlan
 			if loaded, loadErr := h.loadMaintenancePlan(op.ID); loadErr == nil {
@@ -450,22 +495,6 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 			"idempotent":   true,
 		})
 		return
-	}
-
-	now := time.Now().UTC()
-	report := nodeMaintenanceReport{
-		OperationID:         op.ID,
-		NodeID:              eventNode.ID,
-		Status:              status,
-		Message:             truncateKernelError(fields["message"]),
-		Error:               truncateKernelError(fields["error"]),
-		PlatformOS:          strings.TrimSpace(fields["platform_os"]),
-		Architecture:        strings.TrimSpace(fields["architecture"]),
-		Libc:                strings.TrimSpace(fields["libc"]),
-		InstalledVersion:    strings.TrimPrefix(strings.TrimSpace(fields["installed_version"]), "v"),
-		InstalledSHA256:     strings.ToLower(strings.TrimSpace(fields["installed_sha256"])),
-		AppliedConfigSHA256: strings.ToLower(strings.TrimSpace(fields["applied_config_sha256"])),
-		ReportedAt:          now,
 	}
 
 	var planPtr *nodeMaintenancePlan
@@ -1030,7 +1059,6 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		ArtifactName:           release.ArtifactName,
 		GitCommit:              release.GitCommit,
 		TrustSource:            release.TrustSource,
-		ManifestVerified:       release.ManifestVerified,
 		ConfigSHA256:           configSHA,
 		RuntimeConfig:          runtimeConfig,
 		PreviousCoreInstanceID: prevCoreID,
@@ -1270,11 +1298,12 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 	if liveVer != report.InstalledVersion {
 		return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与执行器回执版本 %q 不一致", liveVer, report.InstalledVersion)
 	}
-	if op.OperationType != "rollback" && op.DesiredVersion != "" {
-		wantVer := strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v")
-		if liveVer != wantVer {
-			return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与目标版本 %q 不一致", liveVer, wantVer)
-		}
+	wantVer := strings.TrimPrefix(strings.TrimSpace(op.DesiredVersion), "v")
+	if wantVer == "" && plan != nil {
+		wantVer = strings.TrimPrefix(strings.TrimSpace(plan.DesiredVersion), "v")
+	}
+	if wantVer != "" && liveVer != wantVer {
+		return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与锁定目标版本 %q 不一致", liveVer, wantVer)
 	}
 
 	probe := kernelProbe{
@@ -1372,6 +1401,10 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 		ServerError(w, err)
 		return
 	}
+	if err := h.ensureZeroKernelNode(node, "Zero 内核回滚"); err != nil {
+		BadRequest(w, err.Error())
+		return
+	}
 	if blockErr := h.checkNodeMaintenanceBlocked(r.Context(), node.ID); blockErr != nil {
 		writeJSON(w, http.StatusConflict, blockErr.Error(), nil)
 		return
@@ -1402,10 +1435,14 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 		targetOpID = latestOp.ID
 	}
 
+	targetVersion, targetSHA256, targetConfigSHA256 := h.resolveRollbackTargetIdentity(r.Context(), node.ID, targetOpID, req)
 	contentBytes, err := json.Marshal(nodeRollbackTaskContent{
-		RequestedBy:       claims.UserID,
-		Actor:             claims.Email,
-		TargetOperationID: targetOpID,
+		RequestedBy:        claims.UserID,
+		Actor:              claims.Email,
+		TargetOperationID:  targetOpID,
+		TargetVersion:      targetVersion,
+		TargetSHA256:       targetSHA256,
+		TargetConfigSHA256: targetConfigSHA256,
 	})
 	if err != nil {
 		ServerError(w, err)
@@ -1466,17 +1503,28 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 	if err != nil {
 		return err
 	}
+	if err := h.ensureZeroKernelNode(node, "Zero 内核回滚"); err != nil {
+		return err
+	}
 	if blockErr := h.checkNodeMaintenanceBlocked(ctx, node.ID); blockErr != nil {
 		return blockErr
 	}
 	now := time.Now().UTC()
+	targetVer := strings.TrimPrefix(strings.TrimSpace(content.TargetVersion), "v")
+	targetSHA := strings.ToLower(strings.TrimSpace(content.TargetSHA256))
+	targetCfgSHA := strings.ToLower(strings.TrimSpace(content.TargetConfigSHA256))
+	if targetVer == "" && targetSHA == "" && targetCfgSHA == "" && content.TargetOperationID > 0 {
+		targetVer, targetSHA, targetCfgSHA = h.resolveRollbackTargetIdentity(ctx, node.ID, content.TargetOperationID, nodeRollbackRequest{})
+	}
 	op := model.NodeOperation{
-		NodeID:        node.ID,
-		OperationType: "rollback",
-		Status:        "running",
-		Phase:         "notifying_maintenance",
-		RequestedBy:   content.RequestedBy,
-		StartedAt:     &now,
+		NodeID:         node.ID,
+		OperationType:  "rollback",
+		Status:         "running",
+		Phase:          "notifying_maintenance",
+		RequestedBy:    content.RequestedBy,
+		DesiredVersion: targetVer,
+		DesiredSHA256:  targetSHA,
+		StartedAt:      &now,
 	}
 	if err := h.db.WithContext(ctx).Create(&op).Error; err != nil {
 		return err
@@ -1491,6 +1539,9 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 			NodeID:                 node.ID,
 			Kind:                   zeroadapter.MaintenanceKindKernelUpdate,
 			Action:                 "rollback",
+			DesiredVersion:         targetVer,
+			DesiredSHA256:          targetSHA,
+			ConfigSHA256:           targetCfgSHA,
 			RollbackTargetOpID:     content.TargetOperationID,
 			PreviousCoreInstanceID: session.CoreInstanceID(),
 			ActivationStartedAt:    now,
@@ -1557,8 +1608,7 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 		}, nil)
 		return errors.New(reason)
 	}
-	h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
-	return h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
+	sshReport := nodeMaintenanceReport{
 		OperationID:         op.ID,
 		NodeID:              node.ID,
 		Status:              zeroadapter.MaintenanceStatusSucceeded,
@@ -1566,11 +1616,63 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 		PlatformOS:          probe.OperatingSystem,
 		Architecture:        probe.Architecture,
 		Libc:                probe.Libc,
-		InstalledVersion:    probe.Version,
-		InstalledSHA256:     probe.BinarySHA256,
-		AppliedConfigSHA256: probe.ConfigSHA256,
+		InstalledVersion:    strings.TrimPrefix(strings.TrimSpace(probe.Version), "v"),
+		InstalledSHA256:     strings.ToLower(strings.TrimSpace(probe.BinarySHA256)),
+		AppliedConfigSHA256: strings.ToLower(strings.TrimSpace(probe.ConfigSHA256)),
 		ReportedAt:          time.Now().UTC(),
-	}, &probe)
+	}
+	sshPlan := &nodeMaintenancePlan{
+		DesiredVersion: targetVer,
+		DesiredSHA256:  targetSHA,
+		ConfigSHA256:   targetCfgSHA,
+	}
+	if evErr := validateMaintenanceSuccessEvidence(op, sshPlan, sshReport); evErr != nil {
+		reason := fmt.Sprintf("SSH 回滚后实际版本或制品与锁定回滚目标不一致：%v", evErr)
+		_ = h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, nodeMaintenanceReport{
+			OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusRollbackFailed, Error: reason, ReportedAt: time.Now().UTC(),
+		}, nil)
+		return errors.New(reason)
+	}
+	h.invalidateNodeDeviceLoadCapability(ctx, node.ID)
+	return h.finalizeMaintenanceOperation(context.WithoutCancel(ctx), op, sshReport, &probe)
+}
+
+// resolveRollbackTargetIdentity resolves the locked deployment identity
+// (version, binary SHA-256, config SHA-256) that rolling back `targetOpID` is
+// expected to restore (i.e. the deployment active immediately before `targetOpID`).
+func (h *handlers) resolveRollbackTargetIdentity(ctx context.Context, nodeID, targetOpID uint, req nodeRollbackRequest) (version, sha256Hex, configSHA256 string) {
+	version = strings.TrimPrefix(strings.TrimSpace(req.TargetVersion), "v")
+	sha256Hex = strings.ToLower(strings.TrimSpace(req.TargetSHA256))
+	configSHA256 = strings.ToLower(strings.TrimSpace(req.TargetConfigSHA256))
+	if h.db == nil || nodeID == 0 || targetOpID == 0 {
+		return version, sha256Hex, configSHA256
+	}
+	var prevOp model.NodeOperation
+	err := h.db.WithContext(ctx).
+		Where("node_id = ? AND id < ? AND status = ? AND operation_type IN ?", nodeID, targetOpID, "succeeded", []string{"install", "upgrade", "downgrade", "repair", "rollback"}).
+		Order("id DESC").First(&prevOp).Error
+	if err != nil {
+		return version, sha256Hex, configSHA256
+	}
+	receipt, hasReceipt := h.loadMaintenanceReceipt(prevOp.ID)
+	if version == "" {
+		if hasReceipt && receipt.InstalledVersion != "" {
+			version = strings.TrimPrefix(strings.TrimSpace(receipt.InstalledVersion), "v")
+		} else {
+			version = strings.TrimPrefix(strings.TrimSpace(prevOp.DesiredVersion), "v")
+		}
+	}
+	if sha256Hex == "" {
+		if hasReceipt && isHexSHA256(receipt.InstalledSHA256) {
+			sha256Hex = strings.ToLower(strings.TrimSpace(receipt.InstalledSHA256))
+		} else if isHexSHA256(strings.ToLower(strings.TrimSpace(prevOp.DesiredSHA256))) {
+			sha256Hex = strings.ToLower(strings.TrimSpace(prevOp.DesiredSHA256))
+		}
+	}
+	if configSHA256 == "" && hasReceipt && isHexSHA256(receipt.AppliedConfigSHA256) {
+		configSHA256 = strings.ToLower(strings.TrimSpace(receipt.AppliedConfigSHA256))
+	}
+	return version, sha256Hex, configSHA256
 }
 
 // NodeMaintenanceReconcileHandler allows an administrator to explicitly
@@ -1680,28 +1782,51 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 			hasBlockingOp = false
 		}
 	}
+	verificationSource := "no_blocking_op"
 	if hasBlockingOp {
+		// Fail-closed closed-loop host lock verification:
+		// NEVER unlock `rollback_failed` merely because Zero is online or healthy.
+		// We MUST positively prove via live `maintenance.status` OR verified SSH
+		// inspection of `/var/lib/zerodenet/maintenance/v1/{request,receipt}.json`
+		// that the host is no longer locked in `rollback_failed`.
 		opIDStr := zeroadapter.CanonicalMaintenanceOperationID(blockingOp.ID)
+		hostLockVerifiedCleared := false
 		if session := h.controlLinkHub().Get(node.ID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(r.Context(), node.ID) {
 			statusCtx, statusCancel := context.WithTimeout(r.Context(), zeroadapter.MaintenanceRequestTimeout)
 			snap, stErr := session.Client().MaintenanceStatusContext(statusCtx, opIDStr)
 			statusCancel()
 			if stErr != nil {
-				if zeroadapter.MaintenanceErrorCode(stErr) != zeroadapter.MaintenanceErrNotFound {
+				if zeroadapter.MaintenanceErrorCode(stErr) == zeroadapter.MaintenanceErrNotFound {
+					hostLockVerifiedCleared = true
+					verificationSource = "maintenance.status:not_found"
+				} else {
 					writeJSON(w, http.StatusConflict, fmt.Sprintf("无法确认宿主机已解除操作 #%s 的 rollback_failed 锁定（Zero 返回 %v）；请先在宿主机完成修复并执行 sudo zboard-zero-manage repair-confirm 后重试", opIDStr, stErr), nil)
 					return
 				}
 			} else if !snap.Status.AllowsNextOperation() {
 				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机 Zero 仍报告操作 #%s 处于 %s 锁定状态，后续维护会被内核拒绝（conflict）。请先在宿主机完成实际修复并执行 sudo zboard-zero-manage repair-confirm（或 rollback）解除本机锁定后再确认恢复。", opIDStr, snap.Status), nil)
 				return
+			} else {
+				hostLockVerifiedCleared = true
+				verificationSource = "maintenance.status:" + string(snap.Status)
 			}
-		} else if probe.SSHVerified {
-			// When SSH is verified without an online maintenance.notify.v1 session,
-			// inspect the host handoff receipt directly over SSH before unlocking.
-			if locked, inspectErr := h.inspectSSHHostMaintenanceRollbackFailed(r.Context(), node, opIDStr); inspectErr == nil && locked {
-				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机 /var/lib/zerodenet/maintenance/v1/receipt.json 仍记录操作 #%s 为 rollback_failed，请先在宿主机执行 sudo zboard-zero-manage repair-confirm 解除本机锁定后再确认恢复。", opIDStr), nil)
+		}
+		if !hostLockVerifiedCleared && h.validateNodeSSH(node) == nil {
+			cleared, detail, inspectErr := h.inspectSSHHostMaintenanceLockCleared(r.Context(), node, opIDStr)
+			if inspectErr != nil {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("无法通过 SSH 核验宿主机操作 #%s 的维护锁定状态（%v）；拒绝在缺少本机解除证据时解除 rollback_failed 锁定。", opIDStr, inspectErr), nil)
 				return
 			}
+			if !cleared {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机维护交接状态仍未解除操作 #%s 的锁定（%s）；请先在宿主机完成修复并执行 sudo zboard-zero-manage repair-confirm 后重试。", opIDStr, detail), nil)
+				return
+			}
+			hostLockVerifiedCleared = true
+			verificationSource = "ssh_handoff:" + detail
+		}
+		if !hostLockVerifiedCleared {
+			writeJSON(w, http.StatusConflict, fmt.Sprintf("无法核验宿主机是否已解除操作 #%s 的 rollback_failed 锁定（当前反向会话未宣告 maintenance.notify.v1 能力，例如 binding.json 缺失或未授权，且节点未配置可用 SSH）；禁止仅凭内核在线或健康心跳解除维护锁定。", opIDStr), nil)
+			return
 		}
 	}
 
@@ -1753,39 +1878,79 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 		return
 	}
 	h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.maintenance_acknowledge_repair", node.ID, map[string]any{
-		"verified_version": probe.Version,
-		"ssh_verified":     probe.SSHVerified,
+		"verified_version":    probe.Version,
+		"ssh_verified":        probe.SSHVerified,
+		"verification_source": verificationSource,
 	})
 	OK(w, map[string]any{
-		"cleared":          true,
-		"verified_version": probe.Version,
+		"cleared":             true,
+		"verified_version":    probe.Version,
+		"verification_source": verificationSource,
 	})
 }
 
-func (h *handlers) inspectSSHHostMaintenanceRollbackFailed(ctx context.Context, node model.Node, opIDStr string) (bool, error) {
+// inspectSSHHostMaintenanceLockCleared strictly verifies over SSH that the host's
+// maintenance handoff directory is NOT locked on `opIDStr` (fail-closed on SSH
+// error, corrupt JSON, missing receipt for an active request, or blocking state).
+func (h *handlers) inspectSSHHostMaintenanceLockCleared(ctx context.Context, node model.Node, opIDStr string) (bool, string, error) {
 	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, _, err := h.execSSHCommandWithPrivilegeContext(inspectCtx, node, "if [ -r /var/lib/zerodenet/maintenance/v1/receipt.json ]; then cat /var/lib/zerodenet/maintenance/v1/receipt.json; fi", true)
+	cmd := `set -e
+dir=/var/lib/zerodenet/maintenance/v1
+printf 'REQ='
+if [ -r "$dir/request.json" ]; then tr -d '\r\n' < "$dir/request.json"; fi
+printf '\nREC='
+if [ -r "$dir/receipt.json" ]; then tr -d '\r\n' < "$dir/receipt.json"; fi
+printf '\n'`
+	out, _, err := h.execSSHCommandWithPrivilegeContext(inspectCtx, node, cmd, true)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	raw := strings.TrimSpace(out)
-	if raw == "" {
-		return false, nil
-	}
-	var receipt struct {
-		OperationID string `json:"operation_id"`
-		State       string `json:"state"`
-	}
-	if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
-		return false, nil
-	}
-	if strings.TrimSpace(receipt.State) == string(zeroadapter.MaintenanceStatusRollbackFailed) {
-		if opIDStr == "" || strings.TrimSpace(receipt.OperationID) == opIDStr {
-			return true, nil
+	var reqRaw, recRaw string
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if strings.HasPrefix(line, "REQ=") {
+			reqRaw = strings.TrimSpace(strings.TrimPrefix(line, "REQ="))
+		} else if strings.HasPrefix(line, "REC=") {
+			recRaw = strings.TrimSpace(strings.TrimPrefix(line, "REC="))
 		}
 	}
-	return false, nil
+	if reqRaw == "" && recRaw == "" {
+		return true, "empty_handoff", nil
+	}
+	var reqDoc struct {
+		OperationID string `json:"operation_id"`
+		Kind        string `json:"kind"`
+	}
+	if reqRaw != "" {
+		if err := json.Unmarshal([]byte(reqRaw), &reqDoc); err != nil || strings.TrimSpace(reqDoc.OperationID) == "" {
+			return false, "corrupt_request_json", errors.New("宿主机 request.json 损坏")
+		}
+	}
+	if recRaw == "" {
+		return false, fmt.Sprintf("missing_receipt_for_request_%s", reqDoc.OperationID), nil
+	}
+	var recDoc struct {
+		OperationID string `json:"operation_id"`
+		Kind        string `json:"kind"`
+		State       string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(recRaw), &recDoc); err != nil || strings.TrimSpace(recDoc.OperationID) == "" {
+		return false, "corrupt_receipt_json", errors.New("宿主机 receipt.json 损坏")
+	}
+	state := zeroadapter.MaintenanceStatus(strings.TrimSpace(recDoc.State))
+	if !state.IsValid() || state == zeroadapter.MaintenanceStatusAccepted {
+		return false, "invalid_receipt_state", errors.New("宿主机 receipt.json 状态非法")
+	}
+	if !state.AllowsNextOperation() {
+		return false, fmt.Sprintf("receipt_%s=%s", recDoc.OperationID, state), nil
+	}
+	if reqDoc.OperationID != "" && recDoc.OperationID != reqDoc.OperationID {
+		return false, fmt.Sprintf("receipt_%s_mismatches_request_%s", recDoc.OperationID, reqDoc.OperationID), nil
+	}
+	if opIDStr != "" && recDoc.OperationID == opIDStr && !state.AllowsNextOperation() {
+		return false, fmt.Sprintf("receipt_%s=%s", opIDStr, state), nil
+	}
+	return true, fmt.Sprintf("receipt_%s=%s", recDoc.OperationID, state), nil
 }
 
 // nodeMaintenanceJobs returns the periodic recovery job that reconciles

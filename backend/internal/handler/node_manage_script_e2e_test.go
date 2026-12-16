@@ -434,8 +434,15 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		cfgBytes := []byte(fmt.Sprintf(`{"version":"%s","inbounds":[]}`, version))
-		cfgSum := sha256.Sum256(cfgBytes)
+		var cfgBytes []byte
+		var cfgSHA string
+		if action != "rollback" {
+			cfgBytes = []byte(fmt.Sprintf(`{"version":"%s","inbounds":[]}`, version))
+			cfgSum := sha256.Sum256(cfgBytes)
+			cfgSHA = hex.EncodeToString(cfgSum[:])
+		} else if rollbackTargetOpID > 0 {
+			version, binSHA, cfgSHA = h.resolveRollbackTargetIdentity(t.Context(), node.ID, rollbackTargetOpID, nodeRollbackRequest{})
+		}
 		now := time.Now().UTC()
 		op := model.NodeOperation{
 			NodeID:         node.ID,
@@ -457,7 +464,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 			Action:                 action,
 			DesiredVersion:         version,
 			DesiredSHA256:          binSHA,
-			ConfigSHA256:           hex.EncodeToString(cfgSum[:]),
+			ConfigSHA256:           cfgSHA,
 			RuntimeConfig:          cfgBytes,
 			RollbackTargetOpID:     rollbackTargetOpID,
 			PreviousCoreInstanceID: prevCoreID,
@@ -658,7 +665,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	// 7. Manage script version & host-side `repair-confirm` unlock loop
 	// ------------------------------------------------------------------
 	verOut, err := runShell("", toPOSIXPath(manageBin), "version")
-	if err != nil || !strings.Contains(verOut, "version=1.2.0") {
+	if err != nil || !strings.Contains(verOut, "version=1.3.0") {
 		t.Fatalf("unexpected manage script version output: err=%v out=%s", err, verOut)
 	}
 	reqJSON := filepath.Join(v1Dir, "request.json")
