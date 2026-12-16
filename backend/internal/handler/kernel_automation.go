@@ -45,14 +45,20 @@ var (
 )
 
 type zeroRelease struct {
-	Version        string `json:"version"`
-	Tag            string `json:"tag"`
-	Prerelease     bool   `json:"prerelease"`
-	ArtifactURL    string `json:"artifact_url"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	ArtifactSize   int64  `json:"artifact_size"`
-	LocalPath      string `json:"-"`
-	OfflineID      string `json:"-"`
+	Version          string `json:"version"`
+	Tag              string `json:"tag"`
+	Prerelease       bool   `json:"prerelease"`
+	ArtifactName     string `json:"artifact_name,omitempty"`
+	ArtifactURL      string `json:"artifact_url"`
+	ArtifactSHA256   string `json:"artifact_sha256"`
+	BinaryName       string `json:"binary_name,omitempty"`
+	BinarySHA256     string `json:"binary_sha256,omitempty"`
+	GitCommit        string `json:"git_commit,omitempty"`
+	ManifestVerified bool   `json:"manifest_verified"`
+	TrustSource      string `json:"trust_source,omitempty"`
+	ArtifactSize     int64  `json:"artifact_size"`
+	LocalPath        string `json:"-"`
+	OfflineID        string `json:"-"`
 }
 
 type githubRelease struct {
@@ -422,14 +428,19 @@ func enrichNetworkKernelStateFromControlLink(state network.KernelState, link zer
 		return state
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(link.Version), "v")
-	if ver != "" && (state.InstalledVersion == "" || state.Status == "" || state.Status == "unknown") {
+	if ver != "" && (state.InstalledVersion == "" || state.Status == "" || state.Status == "not_installed" || (state.Status == "unknown" && state.Phase != "outcome_unknown")) {
 		state.InstalledVersion = ver
 	}
 	seenAt := link.HealthUpdatedAt
 	if seenAt == nil {
 		seenAt = link.ConnectedAt
 	}
-	if state.ActiveOperationID == nil && state.Status != "reconciling" && state.Status != "publishing" {
+	if state.ActiveOperationID == nil &&
+		state.Status != "reconciling" &&
+		state.Status != "publishing" &&
+		state.Status != "rollback_failed" &&
+		state.Status != "apply_failed" &&
+		!(state.Status == "unknown" && state.Phase == "outcome_unknown") {
 		state.Status = "healthy"
 		state.Phase = "idle"
 		if state.RecommendedAction == "" || state.RecommendedAction == "detect" || state.RecommendedAction == "install" || state.RecommendedAction == "repair" || state.RecommendedAction == "retry" {
@@ -581,9 +592,97 @@ func resolveGitHubZeroReleaseAsset(ctx context.Context, client *http.Client, pay
 	}
 	return zeroRelease{
 		Version: strings.TrimPrefix(payload.TagName, "v"), Tag: payload.TagName,
-		Prerelease:  zeroReleaseIsPrerelease(payload.TagName, payload.Prerelease),
-		ArtifactURL: archiveURL, ArtifactSHA256: strings.ToLower(fields[0]), ArtifactSize: archiveSize,
+		Prerelease:       zeroReleaseIsPrerelease(payload.TagName, payload.Prerelease),
+		ArtifactName:     assetName,
+		ArtifactURL:      archiveURL,
+		ArtifactSHA256:   strings.ToLower(fields[0]),
+		BinaryName:       "zero",
+		ManifestVerified: false,
+		TrustSource:      zeroadapter.TrustSourceLegacySHA256,
+		ArtifactSize:     archiveSize,
 	}, nil
+}
+
+// resolveGitHubZeroManifestRelease resolves and cryptographically verifies a
+// `release-manifest.json` + `release-manifest.json.minisig` release bundle.
+//
+// Security invariant: if either manifest asset is present OR trustedPubKey is
+// configured, verification MUST succeed and NEVER silently downgrade to `.sha256`.
+func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, payload githubRelease, probe kernelProbe, trustedPubKey string) (zeroRelease, bool, error) {
+	var manifestURL, sigURL string
+	assetMap := make(map[string]struct {
+		URL  string
+		Size int64
+	}, len(payload.Assets))
+	for _, asset := range payload.Assets {
+		assetMap[asset.Name] = struct {
+			URL  string
+			Size int64
+		}{URL: asset.BrowserDownloadURL, Size: asset.Size}
+		switch asset.Name {
+		case zeroadapter.ReleaseManifestFilename:
+			manifestURL = asset.BrowserDownloadURL
+		case zeroadapter.ReleaseManifestSignatureFilename:
+			sigURL = asset.BrowserDownloadURL
+		}
+	}
+	hasManifestAssets := manifestURL != "" || sigURL != ""
+	trustedPubKey = strings.TrimSpace(trustedPubKey)
+	if !hasManifestAssets && trustedPubKey == "" {
+		return zeroRelease{}, false, nil
+	}
+	if manifestURL == "" || sigURL == "" {
+		return zeroRelease{}, true, errors.New("Zero release is missing release-manifest.json or release-manifest.json.minisig; refusing unverified fallback")
+	}
+	if trustedPubKey == "" {
+		return zeroRelease{}, true, errors.New("Zero release includes signed release-manifest.json, but ZBOARD_ZERO_RELEASE_PUBKEY is not configured; refusing unverified fallback")
+	}
+	rawManifest, err := fetchSmallText(ctx, client, manifestURL, 1<<20)
+	if err != nil {
+		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json: %w", err)
+	}
+	rawSig, err := fetchSmallText(ctx, client, sigURL, 16<<10)
+	if err != nil {
+		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json.minisig: %w", err)
+	}
+	manifest, err := zeroadapter.VerifyAndParseReleaseManifestV1([]byte(rawManifest), []byte(rawSig), trustedPubKey)
+	if err != nil {
+		return zeroRelease{}, true, err
+	}
+	expectedVersion := strings.TrimPrefix(payload.TagName, "v")
+	if expectedVersion != "" && manifest.Version != expectedVersion {
+		return zeroRelease{}, true, fmt.Errorf("verified release-manifest version %q does not match release tag %q", manifest.Version, payload.TagName)
+	}
+	preferredABI := "musl"
+	if supportsOfficialZeroArtifact(probe) {
+		preferredABI = "gnu"
+	}
+	targetArch := probe.Architecture
+	if targetArch == "" {
+		targetArch = "amd64"
+	}
+	art, ok := manifest.SelectArtifact("linux", targetArch, preferredABI)
+	if !ok {
+		return zeroRelease{}, true, fmt.Errorf("%w: verified release-manifest.json has no Linux %s artifact", errKernelPlatformUnsupported, targetArch)
+	}
+	ghAsset, exists := assetMap[art.Name]
+	if !exists || ghAsset.URL == "" || ghAsset.Size <= 0 || ghAsset.Size > zeroArtifactMaxBytes {
+		return zeroRelease{}, true, fmt.Errorf("release is missing manifest-declared artifact %q", art.Name)
+	}
+	return zeroRelease{
+		Version:          manifest.Version,
+		Tag:              payload.TagName,
+		Prerelease:       zeroReleaseIsPrerelease("v"+manifest.Version, payload.Prerelease),
+		ArtifactName:     art.Name,
+		ArtifactURL:      ghAsset.URL,
+		ArtifactSHA256:   art.SHA256,
+		BinaryName:       art.BinaryName,
+		BinarySHA256:     art.BinarySHA256,
+		GitCommit:        manifest.GitCommit,
+		ManifestVerified: true,
+		TrustSource:      zeroadapter.TrustSourceMinisignManifestV1,
+		ArtifactSize:     ghAsset.Size,
+	}, true, nil
 }
 
 func githubZeroMuslAssetNames(payload githubRelease) []string {
@@ -678,7 +777,7 @@ func installableZeroReleaseOptions(payload []githubRelease) []zeroReleaseOption 
 
 func (h *handlers) resolveZeroRelease(ctx context.Context, probe kernelProbe, version string) (zeroRelease, error) {
 	if h.zeroNativeAccess {
-		release, err := resolveLocalNativeZeroRelease(h.zeroArtifactDir, h.zeroLocalVersion)
+		release, err := resolveLocalNativeZeroReleaseWithKey(h.zeroArtifactDir, h.zeroLocalVersion, probe, h.zeroReleasePubKey)
 		if err != nil {
 			return zeroRelease{}, err
 		}
@@ -693,6 +792,9 @@ func (h *handlers) resolveZeroRelease(ctx context.Context, probe kernelProbe, ve
 	}
 	if err != nil {
 		return zeroRelease{}, err
+	}
+	if manifestRelease, handled, manifestErr := resolveGitHubZeroManifestRelease(releaseCtx, client, payload, probe, h.zeroReleasePubKey); handled {
+		return manifestRelease, manifestErr
 	}
 	if supportsOfficialZeroArtifact(probe) {
 		return resolveGitHubZeroReleaseAsset(releaseCtx, client, payload, zeroLinuxGNUAsset)
@@ -732,9 +834,80 @@ func resolveManagedZeroRelease(artifactDir string, official zeroRelease) (zeroRe
 }
 
 func resolveLocalNativeZeroRelease(artifactDir, version string) (zeroRelease, error) {
+	return resolveLocalNativeZeroReleaseWithKey(artifactDir, version, kernelProbe{Architecture: "x86_64", Libc: "musl"}, "")
+}
+
+func resolveLocalNativeZeroReleaseWithKey(artifactDir, version string, probe kernelProbe, trustedPubKey string) (zeroRelease, error) {
 	version = strings.TrimSpace(version)
 	if !localZeroVersionPattern.MatchString(version) {
 		return zeroRelease{}, errors.New("ZBOARD_ZERO_LOCAL_VERSION is not a supported semantic version")
+	}
+	if strings.TrimSpace(artifactDir) != "" {
+		manifestPath := filepath.Join(artifactDir, zeroadapter.ReleaseManifestFilename)
+		sigPath := filepath.Join(artifactDir, zeroadapter.ReleaseManifestSignatureFilename)
+		_, mErr := os.Lstat(manifestPath)
+		_, sErr := os.Lstat(sigPath)
+		hasManifestFiles := mErr == nil || sErr == nil
+		if hasManifestFiles || strings.TrimSpace(trustedPubKey) != "" {
+			if mErr != nil || sErr != nil {
+				return zeroRelease{}, errors.New("local artifact directory is missing release-manifest.json or release-manifest.json.minisig; refusing unverified fallback")
+			}
+			rawManifest, err := os.ReadFile(manifestPath)
+			if err != nil {
+				return zeroRelease{}, fmt.Errorf("read local release-manifest.json: %w", err)
+			}
+			rawSig, err := os.ReadFile(sigPath)
+			if err != nil {
+				return zeroRelease{}, fmt.Errorf("read local release-manifest.json.minisig: %w", err)
+			}
+			manifest, err := zeroadapter.VerifyAndParseReleaseManifestV1(rawManifest, rawSig, trustedPubKey)
+			if err != nil {
+				return zeroRelease{}, err
+			}
+			if manifest.Version != version {
+				return zeroRelease{}, fmt.Errorf("local release-manifest.json version %q does not match configured version %q", manifest.Version, version)
+			}
+			targetArch := probe.Architecture
+			if targetArch == "" {
+				targetArch = "amd64"
+			}
+			preferredABI := "musl"
+			if supportsOfficialZeroArtifact(probe) {
+				preferredABI = "gnu"
+			}
+			art, ok := manifest.SelectArtifact("linux", targetArch, preferredABI)
+			if !ok {
+				return zeroRelease{}, fmt.Errorf("%w: local release-manifest.json has no Linux %s artifact", errKernelPlatformUnsupported, targetArch)
+			}
+			root, err := filepath.Abs(artifactDir)
+			if err != nil {
+				return zeroRelease{}, err
+			}
+			archivePath := filepath.Join(root, art.Name)
+			rel, err := filepath.Rel(root, archivePath)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return zeroRelease{}, errors.New("manifest artifact escapes configured directory")
+			}
+			info, err := os.Lstat(archivePath)
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > zeroArtifactMaxBytes {
+				return zeroRelease{}, fmt.Errorf("manifest artifact %q is missing or invalid", art.Name)
+			}
+			return zeroRelease{
+				Version:          manifest.Version,
+				Tag:              "v" + manifest.Version,
+				Prerelease:       zeroReleaseIsPrerelease("v"+manifest.Version, false),
+				ArtifactName:     art.Name,
+				ArtifactURL:      "managed://" + art.Name,
+				ArtifactSHA256:   art.SHA256,
+				BinaryName:       art.BinaryName,
+				BinarySHA256:     art.BinarySHA256,
+				GitCommit:        manifest.GitCommit,
+				ManifestVerified: true,
+				TrustSource:      zeroadapter.TrustSourceMinisignManifestV1,
+				ArtifactSize:     info.Size(),
+				LocalPath:        archivePath,
+			}, nil
+		}
 	}
 	name := fmt.Sprintf("zero-v%s-linux-x86_64-musl.tar.gz", version)
 	if !localZeroArtifactPattern.MatchString(name) {
@@ -780,19 +953,29 @@ func resolveManagedZeroArtifact(artifactDir, name, version, tag string) (zeroRel
 		return zeroRelease{}, fmt.Errorf("%s.sha256 is invalid", name)
 	}
 	return zeroRelease{
-		Version:        version,
-		Tag:            tag,
-		Prerelease:     zeroReleaseIsPrerelease(tag, false),
-		ArtifactURL:    "managed://" + name,
-		ArtifactSHA256: strings.ToLower(fields[0]),
-		ArtifactSize:   info.Size(),
-		LocalPath:      archivePath,
+		Version:          version,
+		Tag:              tag,
+		Prerelease:       zeroReleaseIsPrerelease(tag, false),
+		ArtifactName:     name,
+		ArtifactURL:      "managed://" + name,
+		ArtifactSHA256:   strings.ToLower(fields[0]),
+		BinaryName:       "zero",
+		ManifestVerified: false,
+		TrustSource:      zeroadapter.TrustSourceLegacySHA256,
+		ArtifactSize:     info.Size(),
+		LocalPath:        archivePath,
 	}, nil
 }
 
 func downloadZeroBinary(parent context.Context, release zeroRelease) ([]byte, string, error) {
 	return (zeroadapter.ArtifactLoader{Client: zeroHTTPClient()}).LoadBinary(parent, zeroadapter.ArtifactRelease{
-		URL: release.ArtifactURL, SHA256: release.ArtifactSHA256, Size: release.ArtifactSize, LocalPath: release.LocalPath,
+		URL:                  release.ArtifactURL,
+		SHA256:               release.ArtifactSHA256,
+		ExpectedBinarySHA256: release.BinarySHA256,
+		BinaryName:           release.BinaryName,
+		VerifiedManifest:     release.ManifestVerified,
+		Size:                 release.ArtifactSize,
+		LocalPath:            release.LocalPath,
 	})
 }
 

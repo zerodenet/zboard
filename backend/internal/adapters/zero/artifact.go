@@ -23,10 +23,13 @@ const (
 )
 
 type ArtifactRelease struct {
-	URL       string
-	SHA256    string
-	Size      int64
-	LocalPath string
+	URL                  string
+	SHA256               string
+	ExpectedBinarySHA256 string
+	BinaryName           string
+	VerifiedManifest     bool
+	Size                 int64
+	LocalPath            string
 }
 
 type ArtifactLoader struct {
@@ -58,9 +61,19 @@ func (l ArtifactLoader) LoadBinary(parent context.Context, release ArtifactRelea
 	}
 	archiveDigest := sha256.Sum256(archive)
 	if hex.EncodeToString(archiveDigest[:]) != release.SHA256 {
-		return nil, "", errors.New("Zero artifact SHA-256 does not match the signed release metadata")
+		if release.VerifiedManifest {
+			return nil, "", errors.New("Zero artifact SHA-256 does not match the Minisign-verified release manifest")
+		}
+		return nil, "", errors.New("Zero artifact SHA-256 does not match release checksum metadata")
 	}
-	return extractBinary(archive)
+	binary, binarySHA, err := extractNamedBinary(archive, release.BinaryName)
+	if err != nil {
+		return nil, "", err
+	}
+	if release.ExpectedBinarySHA256 != "" && binarySHA != strings.ToLower(strings.TrimSpace(release.ExpectedBinarySHA256)) {
+		return nil, "", fmt.Errorf("extracted Zero binary SHA-256 %s does not match locked manifest binary_sha256 %s", binarySHA, release.ExpectedBinarySHA256)
+	}
+	return binary, binarySHA, nil
 }
 
 func (l ArtifactLoader) loadArchive(parent context.Context, release ArtifactRelease) ([]byte, error) {
@@ -113,6 +126,13 @@ func (l ArtifactLoader) loadArchive(parent context.Context, release ArtifactRele
 }
 
 func extractBinary(archive []byte) ([]byte, string, error) {
+	return extractNamedBinary(archive, "zero")
+}
+
+func extractNamedBinary(archive []byte, binaryName string) ([]byte, string, error) {
+	if strings.TrimSpace(binaryName) == "" {
+		binaryName = "zero"
+	}
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return nil, "", fmt.Errorf("open Zero artifact: %w", err)
@@ -127,7 +147,8 @@ func extractBinary(archive []byte) ([]byte, string, error) {
 		if err != nil {
 			return nil, "", fmt.Errorf("read Zero artifact: %w", err)
 		}
-		if header.Name != "zero" || header.Typeflag != tar.TypeReg {
+		cleanName := strings.TrimPrefix(header.Name, "./")
+		if cleanName != binaryName || header.Typeflag != tar.TypeReg {
 			continue
 		}
 		if header.Size <= 0 || header.Size > binaryMaxBytes {
