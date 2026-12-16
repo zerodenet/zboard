@@ -226,6 +226,9 @@
               <PageAlert v-else-if="effectiveKernelState?.status === 'rollback_failed'" tone="danger" title="自动回滚未确认，需人工介入修复">
                 <p>{{ effectiveKernelState.last_error || '升级失败且自动回滚未能确认恢复健康，已暂停新的维护任务。请先在宿主机完成实际修复并执行 sudo zboard-zero-manage repair-confirm（或 rollback）解除本机锁定，再点击「确认已修复并复检」。' }}</p>
               </PageAlert>
+              <PageAlert v-else-if="selectedNode.management_capabilities?.kernel_driver_supported === false" tone="warning" title="该内核实现尚未注册运行时驱动">
+                <p>当前节点声明的内核实现为 <code>{{ selectedNode.kernel_impl }}</code>，ZBoard 不会静默回退至 Zero 内核执行安装、升级或配置下发。</p>
+              </PageAlert>
               <PageAlert v-else-if="!selectedNode.control_link_online && effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' && effectiveKernelState.status !== 'not_installed'" tone="info" title="内核当前未运行">
                 <p>内核停止后无法通过反向控制通道唤醒自身；请通过已验证 SSH 执行修复，或在宿主机运行 <code>sudo zboard-zero-manage start</code> 恢复服务。</p>
               </PageAlert>
@@ -237,7 +240,7 @@
                 <div v-if="effectiveKernelState?.desired_version && effectiveKernelState.desired_version !== effectiveKernelState.installed_version"><dt>目标版本</dt><dd>{{ effectiveKernelState.desired_version }}</dd></div>
                 <div><dt>运行状态</dt><dd :class="{ 'node-exception': effectiveKernelState?.service_status && effectiveKernelState.service_status !== 'active' }">{{ serviceLabel(effectiveKernelState?.service_status) }}</dd></div>
                 <div><dt>控制通道</dt><dd :class="{ 'node-exception': effectiveKernelState?.control_status && effectiveKernelState.control_status !== 'healthy' }">{{ controlLabel(effectiveKernelState?.control_status) }}</dd></div>
-                <div><dt>维护通道</dt><dd>{{ selectedNode.maintenance_notify_supported ? '反向控制（免 SSH）' : selectedNode.ssh_verified_at ? 'SSH 已验证' : selectedNode.control_link_online ? '反向控制（旧版内核）' : '未就绪' }}</dd></div>
+                <div><dt>维护通道</dt><dd>{{ selectedNode.management_capabilities?.kernel_driver_supported === false ? '未注册运行时驱动' : selectedNode.maintenance_notify_supported ? '反向控制（免 SSH）' : selectedNode.ssh_verified_at ? 'SSH 已验证' : selectedNode.control_link_online ? '反向控制（旧版内核）' : '未就绪' }}</dd></div>
                 <div v-if="effectiveKernelState?.phase && effectiveKernelState.phase !== 'idle'"><dt>执行阶段</dt><dd>{{ kernelPhaseLabel(effectiveKernelState.phase) }}</dd></div>
                 <div><dt>最后检测</dt><dd><TimeBadge :value="effectiveKernelState?.last_detected_at || selectedNode.control_link_health_updated_at || selectedNode.control_link_connected_at" /></dd></div>
               </dl>

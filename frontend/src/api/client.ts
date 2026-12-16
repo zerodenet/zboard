@@ -399,6 +399,7 @@ export interface AdminNodeListItem {
 		ssh_verified: boolean
 		connector_online: boolean
 		can_wake_stopped_kernel: boolean
+		kernel_driver_supported?: boolean
 		kernel_capabilities: {
 			supports_control_link: boolean
 			supports_maintenance_notify: boolean
