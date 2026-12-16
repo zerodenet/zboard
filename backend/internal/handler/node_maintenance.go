@@ -161,7 +161,7 @@ func (h *handlers) authenticateZeroMaintenanceNode(r *http.Request) (network.Eve
 // binary artifact. Historical/finalized or expired operations are rejected.
 func (h *handlers) loadExecutableMaintenancePlan(ctx context.Context, opID, nodeID uint) (nodeMaintenancePlan, model.NodeOperation, int, string) {
 	var op model.NodeOperation
-	if err := h.db.WithContext(ctx).First(&op, opID).Error; err != nil {
+	if err := h.services.NodeMaintenance.Operation(ctx, opID, &op); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nodeMaintenancePlan{}, model.NodeOperation{}, http.StatusNotFound, "maintenance operation not found"
 		}
@@ -334,7 +334,11 @@ func validateMaintenanceSuccessEvidence(op model.NodeOperation, plan *nodeMainte
 	}
 	expectedBinarySHA := strings.ToLower(strings.TrimSpace(op.DesiredSHA256))
 	if plan != nil && strings.TrimSpace(plan.DesiredSHA256) != "" {
-		expectedBinarySHA = strings.ToLower(strings.TrimSpace(plan.DesiredSHA256))
+		planSHA := strings.ToLower(strings.TrimSpace(plan.DesiredSHA256))
+		if expectedBinarySHA != "" && expectedBinarySHA != planSHA {
+			return errors.New("operation and plan disagree on desired_sha256")
+		}
+		expectedBinarySHA = planSHA
 	}
 	if expectedBinarySHA != "" && strings.ToLower(strings.TrimSpace(report.InstalledSHA256)) != expectedBinarySHA {
 		return fmt.Errorf("actual installed_sha256 %q does not match locked desired_sha256 %q", report.InstalledSHA256, expectedBinarySHA)
@@ -386,7 +390,7 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 	defer unlockOp()
 
 	var op model.NodeOperation
-	if err := h.db.WithContext(r.Context()).First(&op, opID).Error; err != nil {
+	if err := h.services.NodeMaintenance.Operation(r.Context(), opID, &op); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			NotFound(w)
 			return
@@ -607,12 +611,7 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 }
 
 func (h *handlers) updateMaintenancePhase(ctx context.Context, opID, nodeID uint, phase string) error {
-	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.NodeOperation{}).Where("id = ? AND status IN ?", opID, []string{"running", "unknown"}).Update("phase", phase).Error; err != nil {
-			return err
-		}
-		return tx.Model(&model.NodeKernelState{}).Where("node_id = ? AND active_operation_id = ?", nodeID, opID).Update("phase", phase).Error
-	})
+	return h.services.NodeMaintenance.UpdatePhase(ctx, opID, nodeID, phase)
 }
 
 // markMaintenanceUnknown records an uncertain outcome (`unknown`) without
@@ -623,33 +622,7 @@ func (h *handlers) markMaintenanceUnknown(ctx context.Context, op model.NodeOper
 	if reason == "" {
 		reason = "维护结果待核对（ACK 丢失、连接中断或验收未完成），将沿用原操作号持续核对"
 	}
-	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row model.NodeOperation
-		if err := tx.First(&row, op.ID).Error; err != nil {
-			return err
-		}
-		if _, terminal := committedOperationStatus(row); terminal {
-			return nil
-		}
-		if err := tx.Model(&row).Updates(map[string]any{
-			"status": "unknown",
-			"phase":  "outcome_unknown",
-			"error":  reason,
-		}).Error; err != nil {
-			return err
-		}
-		var state model.NodeKernelState
-		if tx.Where("node_id = ?", row.NodeID).First(&state).Error == nil {
-			return tx.Model(&state).Updates(map[string]any{
-				"status":              "unknown",
-				"phase":               "outcome_unknown",
-				"recommended_action":  "reconcile",
-				"last_error":          reason,
-				"active_operation_id": row.ID,
-			}).Error
-		}
-		return nil
-	})
+	return h.services.NodeMaintenance.MarkUnknown(ctx, op, reason)
 }
 
 // checkNodeMaintenanceBlocked enforces the frozen state machine rule that no
@@ -657,35 +630,7 @@ func (h *handlers) markMaintenanceUnknown(ctx context.Context, op model.NodeOper
 // uncertain (`unknown`), or in `rollback_failed` (which requires explicit
 // operator repair & acknowledgment).
 func (h *handlers) checkNodeMaintenanceBlocked(ctx context.Context, nodeID uint) error {
-	var state model.NodeKernelState
-	if err := h.db.WithContext(ctx).Where("node_id = ?", nodeID).First(&state).Error; err == nil {
-		if state.Status == "rollback_failed" {
-			return errors.New("节点上次维护处于 rollback_failed 状态，必须先通过人工检查/SSH 修复并显式确认恢复后，才允许发起新操作")
-		}
-		if state.Status == "unknown" {
-			return errors.New("节点存在结果待核对（unknown）的维护任务，请先核对原操作号结果，禁止自动换号重试")
-		}
-	}
-	var blocking model.NodeOperation
-	err := h.db.WithContext(ctx).
-		Where("node_id = ? AND (status IN ? OR (status = ? AND phase = ?))",
-			nodeID,
-			[]string{"running", "unknown"},
-			"failed", "rollback_failed",
-		).
-		Order("id DESC").First(&blocking).Error
-	if err == nil {
-		if blocking.Status == "failed" && blocking.Phase == "rollback_failed" {
-			// Check if a newer succeeded operation already cleared it.
-			var newer model.NodeOperation
-			if h.db.WithContext(ctx).Where("node_id = ? AND id > ? AND status = ?", nodeID, blocking.ID, "succeeded").First(&newer).Error != nil {
-				return fmt.Errorf("操作 #%d 处于 rollback_failed 状态，需人工修复并确认后才可发起新维护任务", blocking.ID)
-			}
-		} else {
-			return fmt.Errorf("操作 #%d 仍处于 %s 状态，请先核对原操作号，禁止并发或换号重试", blocking.ID, blocking.Status)
-		}
-	}
-	return nil
+	return h.services.NodeMaintenance.CheckBlocked(ctx, nodeID)
 }
 
 // finalizeMaintenanceOperation commits a terminal maintenance state to DB.
@@ -702,158 +647,13 @@ func (h *handlers) finalizeMaintenanceOperation(ctx context.Context, op model.No
 		}
 	}
 
-	err := h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row model.NodeOperation
-		if err := tx.First(&row, op.ID).Error; err != nil {
-			return err
-		}
-		if _, terminal := committedOperationStatus(row); terminal {
-			return nil
-		}
-		var state model.NodeKernelState
-		hasState := tx.Where("node_id = ?", row.NodeID).First(&state).Error == nil
-
-		switch report.Status {
-		case zeroadapter.MaintenanceStatusSucceeded:
-			actualVersion := strings.TrimPrefix(strings.TrimSpace(verifiedProbe.Version), "v")
-			actualBinarySHA := strings.ToLower(strings.TrimSpace(firstNonEmpty(report.InstalledSHA256, verifiedProbe.BinarySHA256)))
-			actualConfigSHA := strings.ToLower(strings.TrimSpace(firstNonEmpty(report.AppliedConfigSHA256, verifiedProbe.ConfigSHA256)))
-			if actualVersion == "" {
-				return errors.New("cannot finalize succeeded without actual installed version")
-			}
-			summary := report.Message
-			if summary == "" {
-				summary = fmt.Sprintf("Zero %s %s verified healthy", actualVersion, row.OperationType)
-			}
-			if err := tx.Model(&row).Updates(map[string]any{
-				"status": "succeeded", "phase": "completed", "result_summary": summary, "error": "", "finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-			stateUpdates := map[string]any{
-				"status":              "healthy",
-				"phase":               "idle",
-				"recommended_action":  "none",
-				"service_status":      "active",
-				"control_status":      "healthy",
-				"installed_version":   actualVersion,
-				"last_detected_at":    now,
-				"last_healthy_at":     now,
-				"last_error":          "",
-				"active_operation_id": nil,
-			}
-			if osVal := firstNonEmpty(report.PlatformOS, verifiedProbe.OperatingSystem); osVal != "" {
-				stateUpdates["platform_os"] = osVal
-			}
-			if archVal := firstNonEmpty(report.Architecture, verifiedProbe.Architecture); archVal != "" {
-				stateUpdates["architecture"] = archVal
-			}
-			if libcVal := firstNonEmpty(report.Libc, verifiedProbe.Libc); libcVal != "" {
-				stateUpdates["libc"] = libcVal
-			}
-			if actualBinarySHA != "" {
-				stateUpdates["installed_sha256"] = actualBinarySHA
-			}
-			if actualConfigSHA != "" {
-				stateUpdates["applied_config_sha256"] = actualConfigSHA
-			}
-			if hasState {
-				if err := tx.Model(&state).Updates(stateUpdates).Error; err != nil {
-					return err
-				}
-			}
-			nodeUpdates := map[string]any{"version": actualVersion}
-			if verifiedProbe.SSHVerified {
-				nodeUpdates["ssh_verified_at"] = now
-			}
-			if err := tx.Model(&model.Node{}).Where("id = ?", row.NodeID).Updates(nodeUpdates).Error; err != nil {
-				return err
-			}
-			return nil
-
-		case zeroadapter.MaintenanceStatusRolledBack:
-			msg := firstNonEmpty(report.Error, report.Message)
-			if msg == "" {
-				msg = "新版本健康检查未通过，节点已自动回滚至原版本并恢复运行"
-			} else {
-				msg = "升级失败并已自动回滚：" + msg
-			}
-			if err := tx.Model(&row).Updates(map[string]any{
-				"status": "failed", "phase": "rolled_back", "error": truncateKernelError(msg), "result_summary": truncateKernelError(msg), "finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-			if hasState {
-				stateUpdates := map[string]any{
-					"status":              "healthy",
-					"phase":               "idle",
-					"recommended_action":  "retry",
-					"service_status":      "active",
-					"control_status":      "healthy",
-					"last_error":          truncateKernelError(msg),
-					"active_operation_id": nil,
-				}
-				if report.InstalledVersion != "" {
-					stateUpdates["installed_version"] = report.InstalledVersion
-				}
-				if report.InstalledSHA256 != "" {
-					stateUpdates["installed_sha256"] = report.InstalledSHA256
-				}
-				if report.AppliedConfigSHA256 != "" {
-					stateUpdates["applied_config_sha256"] = report.AppliedConfigSHA256
-				}
-				if err := tx.Model(&state).Updates(stateUpdates).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-
-		case zeroadapter.MaintenanceStatusRollbackFailed:
-			msg := firstNonEmpty(report.Error, report.Message)
-			if msg == "" {
-				msg = "升级失败且自动回滚未能恢复健康状态，请通过 SSH 或本机执行 zboard-zero-manage rollback 进行人工修复后确认解除锁定"
-			} else {
-				msg = "升级失败且自动回滚失败：" + msg
-			}
-			if err := tx.Model(&row).Updates(map[string]any{
-				"status": "failed", "phase": "rollback_failed", "error": truncateKernelError(msg), "finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-			if hasState {
-				if err := tx.Model(&state).Updates(map[string]any{
-					"status":              "rollback_failed",
-					"phase":               "rollback_failed",
-					"recommended_action":  "manual_review",
-					"last_error":          truncateKernelError(msg),
-					"active_operation_id": nil,
-				}).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-
-		default: // MaintenanceStatusFailed
-			msg := firstNonEmpty(report.Error, report.Message, "节点维护执行失败（替换前中止，旧现场保持不变）")
-			if err := tx.Model(&row).Updates(map[string]any{
-				"status": "failed", "phase": "failed", "error": truncateKernelError(msg), "finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-			if hasState {
-				nextStatus := state.Status
-				if nextStatus == "" || nextStatus == "reconciling" || nextStatus == "unknown" {
-					nextStatus = "failed"
-				}
-				if err := tx.Model(&state).Updates(map[string]any{
-					"status": nextStatus, "phase": "idle", "recommended_action": "retry", "last_error": truncateKernelError(msg), "active_operation_id": nil,
-				}).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	})
+	var live network.KernelProbe
+	if verifiedProbe != nil {
+		live = kernelProbeCapability(*verifiedProbe)
+	}
+	err := h.services.NodeMaintenance.Finalize(ctx, op, network.KernelMaintenanceResult{
+		Status: string(report.Status), Message: report.Message, Error: report.Error, InstalledVersion: report.InstalledVersion, InstalledSHA256: report.InstalledSHA256, AppliedConfigSHA256: report.AppliedConfigSHA256, PlatformOS: report.PlatformOS, Architecture: report.Architecture, Libc: report.Libc,
+	}, live, now)
 	if err == nil && report.Status.IsTerminal() {
 		h.deleteMaintenancePlan(op.ID)
 	}
@@ -1012,7 +812,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	binarySHA = cachedSHA
 	// Lock node_operations.desired_sha256 to the extracted binary SHA-256 (not the .tar.gz archive SHA-256)
 	// so executor receipts and post-restart reconciliation verify the exact executable digest.
-	_ = h.db.WithContext(ctx).Model(&model.NodeOperation{}).Where("id = ?", operation.ID).Update("desired_sha256", binarySHA).Error
+	if err := h.services.NodeMaintenance.PinDigest(ctx, operation.ID, binarySHA); err != nil {
+		return failPreHandoff(err)
+	}
 
 	opAction := network.ClassifyKernelAction(kernelProbeCapability(probe), release.Version, binarySHA, configSHA)
 	if opAction == "manual_review" && action.AllowDowngrade {
@@ -1265,7 +1067,7 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 	if err != nil {
 		return kernelProbe{}, fmt.Errorf("实时健康探测失败：%w", err)
 	}
-	if !health.IsHealthy() || strings.TrimSpace(health.CoreInstanceID) == "" {
+	if health.Healthy == nil || !health.IsHealthy() || strings.TrimSpace(health.CoreInstanceID) == "" {
 		return kernelProbe{}, errors.New("节点控制连接返回非健康状态或缺少 core_instance_id")
 	}
 	session.RecordHealth(health, false)
@@ -1306,6 +1108,17 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 		return kernelProbe{}, fmt.Errorf("新连接实际版本 %q 与锁定目标版本 %q 不一致", liveVer, wantVer)
 	}
 
+	liveSHA := strings.ToLower(strings.TrimSpace(health.BinarySHA256))
+	if !sha256Pattern.MatchString(liveSHA) {
+		return kernelProbe{}, errors.New("在线内核缺少有效的 binary_sha256，无法确认运行制品，请人工核验")
+	}
+	if !strings.EqualFold(liveSHA, report.InstalledSHA256) {
+		return kernelProbe{}, errors.New("在线内核 binary_sha256 与执行器回执不一致")
+	}
+	if h.controlLinkHub().Get(node.ID) != session {
+		return kernelProbe{}, errors.New("核验期间控制连接发生变化，请重新核验")
+	}
+
 	probe := kernelProbe{
 		OperatingSystem: report.PlatformOS,
 		Architecture:    report.Architecture,
@@ -1313,7 +1126,7 @@ func (h *handlers) tryVerifyLivePostActivationEvidence(ctx context.Context, node
 		Systemd:         true,
 		Installed:       true,
 		Version:         liveVer,
-		BinarySHA256:    report.InstalledSHA256,
+		BinarySHA256:    liveSHA,
 		ConfigSHA256:    report.AppliedConfigSHA256,
 		ServiceStatus:   "active",
 		ControlStatus:   "healthy",
@@ -1425,9 +1238,7 @@ func (h *handlers) NodeKernelRollbackAsyncHandler(w http.ResponseWriter, r *http
 	targetOpID := req.TargetOperationID
 	if targetOpID == 0 {
 		var latestOp model.NodeOperation
-		err := h.db.WithContext(r.Context()).
-			Where("node_id = ? AND status = ? AND operation_type IN ?", node.ID, "succeeded", []string{"install", "upgrade", "downgrade", "repair"}).
-			Order("id DESC").First(&latestOp).Error
+		err := h.services.NodeMaintenance.LatestCompleted(r.Context(), node.ID, 0, &latestOp)
 		if err != nil {
 			BadRequest(w, "未找到可回滚的历史内核操作记录。")
 			return
@@ -1526,12 +1337,9 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 		DesiredSHA256:  targetSHA,
 		StartedAt:      &now,
 	}
-	if err := h.db.WithContext(ctx).Create(&op).Error; err != nil {
+	if err := h.services.NodeMaintenance.BeginRollback(ctx, &op); err != nil {
 		return err
 	}
-	_ = h.db.WithContext(ctx).Model(&model.NodeKernelState{}).Where("node_id = ?", node.ID).Updates(map[string]any{
-		"phase": "notifying_maintenance", "active_operation_id": op.ID, "last_error": "",
-	}).Error
 
 	if session := h.controlLinkHub().Get(node.ID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
 		plan := nodeMaintenancePlan{
@@ -1644,13 +1452,11 @@ func (h *handlers) resolveRollbackTargetIdentity(ctx context.Context, nodeID, ta
 	version = strings.TrimPrefix(strings.TrimSpace(req.TargetVersion), "v")
 	sha256Hex = strings.ToLower(strings.TrimSpace(req.TargetSHA256))
 	configSHA256 = strings.ToLower(strings.TrimSpace(req.TargetConfigSHA256))
-	if h.db == nil || nodeID == 0 || targetOpID == 0 {
+	if h.services == nil || nodeID == 0 || targetOpID == 0 {
 		return version, sha256Hex, configSHA256
 	}
 	var prevOp model.NodeOperation
-	err := h.db.WithContext(ctx).
-		Where("node_id = ? AND id < ? AND status = ? AND operation_type IN ?", nodeID, targetOpID, "succeeded", []string{"install", "upgrade", "downgrade", "repair", "rollback"}).
-		Order("id DESC").First(&prevOp).Error
+	err := h.services.NodeMaintenance.LatestCompleted(ctx, nodeID, targetOpID, &prevOp)
 	if err != nil {
 		return version, sha256Hex, configSHA256
 	}
@@ -1698,9 +1504,7 @@ func (h *handlers) NodeMaintenanceReconcileHandler(w http.ResponseWriter, r *htt
 		}
 	}
 	var op model.NodeOperation
-	if err := h.db.WithContext(r.Context()).
-		Where("node_id = ? AND status IN ?", nodeID, []string{"running", "unknown"}).
-		Order("id DESC").First(&op).Error; err != nil {
+	if err := h.services.NodeMaintenance.LatestPending(r.Context(), nodeID, &op); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			OK(w, map[string]any{"reconciled": false, "message": "当前节点没有进行中或待核对的维护操作"})
 			return
@@ -1772,18 +1576,17 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 	// Closed-loop host lock verification: verify that the host's local
 	// `maintenance/v1/receipt.json` is NO LONGER in `rollback_failed` before
 	// unlocking the panel! Never let a panel-only DB update desync from Zero.
-	var blockingOp model.NodeOperation
-	hasBlockingOp := h.db.WithContext(r.Context()).
-		Where("node_id = ? AND status = ? AND phase = ?", node.ID, "failed", "rollback_failed").
-		Order("id DESC").First(&blockingOp).Error == nil
-	if hasBlockingOp {
-		var newerSucceeded model.NodeOperation
-		if h.db.WithContext(r.Context()).Where("node_id = ? AND id > ? AND status = ?", node.ID, blockingOp.ID, "succeeded").First(&newerSucceeded).Error == nil {
-			hasBlockingOp = false
-		}
+	blockingOp, err := h.services.NodeMaintenance.BlockingOperation(r.Context(), node.ID)
+	if err != nil {
+		ServerError(w, err)
+		return
 	}
-	verificationSource := "no_blocking_op"
-	if hasBlockingOp {
+	verificationSource := ""
+	if blockingOp.ID == 0 {
+		writeJSON(w, http.StatusConflict, "缺少需要确认修复的原操作记录", nil)
+		return
+	}
+	{
 		// Fail-closed closed-loop host lock verification:
 		// NEVER unlock `rollback_failed` merely because Zero is online or healthy.
 		// We MUST positively prove via live `maintenance.status` OR verified SSH
@@ -1796,14 +1599,9 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 			snap, stErr := session.Client().MaintenanceStatusContext(statusCtx, opIDStr)
 			statusCancel()
 			if stErr != nil {
-				if zeroadapter.MaintenanceErrorCode(stErr) == zeroadapter.MaintenanceErrNotFound {
-					hostLockVerifiedCleared = true
-					verificationSource = "maintenance.status:not_found"
-				} else {
-					writeJSON(w, http.StatusConflict, fmt.Sprintf("无法确认宿主机已解除操作 #%s 的 rollback_failed 锁定（Zero 返回 %v）；请先在宿主机完成修复并执行 sudo zboard-zero-manage repair-confirm 后重试", opIDStr, stErr), nil)
-					return
-				}
-			} else if !snap.Status.AllowsNextOperation() {
+				writeJSON(w, http.StatusConflict, fmt.Sprintf("无法确认宿主机已解除操作 #%s 的 rollback_failed 锁定（Zero 返回 %v）；请先在宿主机完成修复并执行 sudo zboard-zero-manage repair-confirm 后重试", opIDStr, stErr), nil)
+				return
+			} else if snap.OperationID != opIDStr || snap.Kind != zeroadapter.MaintenanceKindKernelUpdate || snap.Status != zeroadapter.MaintenanceStatusRolledBack {
 				writeJSON(w, http.StatusConflict, fmt.Sprintf("宿主机 Zero 仍报告操作 #%s 处于 %s 锁定状态，后续维护会被内核拒绝（conflict）。请先在宿主机完成实际修复并执行 sudo zboard-zero-manage repair-confirm（或 rollback）解除本机锁定后再确认恢复。", opIDStr, snap.Status), nil)
 				return
 			} else {
@@ -1831,48 +1629,7 @@ func (h *handlers) NodeMaintenanceAcknowledgeRepairHandler(w http.ResponseWriter
 	}
 
 	now := time.Now().UTC()
-	err = h.db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		op := model.NodeOperation{
-			NodeID:         node.ID,
-			OperationType:  "repair",
-			Status:         "succeeded",
-			Phase:          "completed",
-			RequestedBy:    claims.UserID,
-			DesiredVersion: probe.Version,
-			ResultSummary:  fmt.Sprintf("人工修复后已确认 Zero %s 恢复健康并解除 rollback_failed 锁定", probe.Version),
-			StartedAt:      &now,
-			FinishedAt:     &now,
-		}
-		if err := tx.Create(&op).Error; err != nil {
-			return err
-		}
-		updates := map[string]any{
-			"status":              "healthy",
-			"phase":               "idle",
-			"recommended_action":  "none",
-			"installed_version":   probe.Version,
-			"service_status":      "active",
-			"control_status":      "healthy",
-			"last_detected_at":    now,
-			"last_healthy_at":     now,
-			"last_error":          "",
-			"active_operation_id": nil,
-		}
-		if probe.BinarySHA256 != "" {
-			updates["installed_sha256"] = probe.BinarySHA256
-		}
-		if probe.ConfigSHA256 != "" {
-			updates["applied_config_sha256"] = probe.ConfigSHA256
-		}
-		if err := tx.Model(&model.NodeKernelState{}).Where("node_id = ?", node.ID).Updates(updates).Error; err != nil {
-			return err
-		}
-		nodeUpdates := map[string]any{"version": probe.Version}
-		if probe.SSHVerified {
-			nodeUpdates["ssh_verified_at"] = now
-		}
-		return tx.Model(&model.Node{}).Where("id = ?", node.ID).Updates(nodeUpdates).Error
-	})
+	err = h.services.NodeMaintenance.ConfirmRepair(r.Context(), node.ID, claims.UserID, blockingOp.ID, kernelProbeCapability(probe), now)
 	if err != nil {
 		ServerError(w, err)
 		return
@@ -1897,10 +1654,16 @@ func (h *handlers) inspectSSHHostMaintenanceLockCleared(ctx context.Context, nod
 	defer cancel()
 	cmd := `set -e
 dir=/var/lib/zerodenet/maintenance/v1
+[ -f "$dir/handoff.lock" ] && [ ! -L "$dir/handoff.lock" ] || exit 1
+exec 9<"$dir/handoff.lock"
+flock -s -w 3 9
+for file in "$dir/request.json" "$dir/receipt.json"; do
+    [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -c < "$file")" -le 4096 ] || exit 1
+done
 printf 'REQ='
-if [ -r "$dir/request.json" ]; then tr -d '\r\n' < "$dir/request.json"; fi
+tr '\r\n' '  ' < "$dir/request.json"
 printf '\nREC='
-if [ -r "$dir/receipt.json" ]; then tr -d '\r\n' < "$dir/receipt.json"; fi
+tr '\r\n' '  ' < "$dir/receipt.json"
 printf '\n'`
 	out, _, err := h.execSSHCommandWithPrivilegeContext(inspectCtx, node, cmd, true)
 	if err != nil {
@@ -1914,43 +1677,10 @@ printf '\n'`
 			recRaw = strings.TrimSpace(strings.TrimPrefix(line, "REC="))
 		}
 	}
-	if reqRaw == "" && recRaw == "" {
-		return true, "empty_handoff", nil
+	if !zeroadapter.ConfirmsHostRepair(opIDStr, reqRaw, recRaw) {
+		return false, "missing_or_conflicting_repair_evidence", nil
 	}
-	var reqDoc struct {
-		OperationID string `json:"operation_id"`
-		Kind        string `json:"kind"`
-	}
-	if reqRaw != "" {
-		if err := json.Unmarshal([]byte(reqRaw), &reqDoc); err != nil || strings.TrimSpace(reqDoc.OperationID) == "" {
-			return false, "corrupt_request_json", errors.New("宿主机 request.json 损坏")
-		}
-	}
-	if recRaw == "" {
-		return false, fmt.Sprintf("missing_receipt_for_request_%s", reqDoc.OperationID), nil
-	}
-	var recDoc struct {
-		OperationID string `json:"operation_id"`
-		Kind        string `json:"kind"`
-		State       string `json:"state"`
-	}
-	if err := json.Unmarshal([]byte(recRaw), &recDoc); err != nil || strings.TrimSpace(recDoc.OperationID) == "" {
-		return false, "corrupt_receipt_json", errors.New("宿主机 receipt.json 损坏")
-	}
-	state := zeroadapter.MaintenanceStatus(strings.TrimSpace(recDoc.State))
-	if !state.IsValid() || state == zeroadapter.MaintenanceStatusAccepted {
-		return false, "invalid_receipt_state", errors.New("宿主机 receipt.json 状态非法")
-	}
-	if !state.AllowsNextOperation() {
-		return false, fmt.Sprintf("receipt_%s=%s", recDoc.OperationID, state), nil
-	}
-	if reqDoc.OperationID != "" && recDoc.OperationID != reqDoc.OperationID {
-		return false, fmt.Sprintf("receipt_%s_mismatches_request_%s", recDoc.OperationID, reqDoc.OperationID), nil
-	}
-	if opIDStr != "" && recDoc.OperationID == opIDStr && !state.AllowsNextOperation() {
-		return false, fmt.Sprintf("receipt_%s=%s", opIDStr, state), nil
-	}
-	return true, fmt.Sprintf("receipt_%s=%s", recDoc.OperationID, state), nil
+	return true, "receipt_" + opIDStr + "=rolled_back", nil
 }
 
 // nodeMaintenanceJobs returns the periodic recovery job that reconciles
@@ -1971,13 +1701,11 @@ func (h *handlers) nodeMaintenanceJobs() []application.PeriodicJob {
 }
 
 func (h *handlers) reconcilePendingMaintenanceForNode(ctx context.Context, nodeID uint) error {
-	if h.db == nil || nodeID == 0 {
+	if h.services == nil || nodeID == 0 {
 		return nil
 	}
-	var ops []model.NodeOperation
-	if err := h.db.WithContext(ctx).
-		Where("node_id = ? AND status IN ?", nodeID, []string{"running", "unknown"}).
-		Order("id ASC").Limit(5).Find(&ops).Error; err != nil || len(ops) == 0 {
+	ops, err := h.services.NodeMaintenance.Pending(ctx, nodeID, time.Now().UTC())
+	if err != nil || len(ops) == 0 {
 		return err
 	}
 	for _, op := range ops {
@@ -1987,19 +1715,11 @@ func (h *handlers) reconcilePendingMaintenanceForNode(ctx context.Context, nodeI
 }
 
 func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
-	if h.db == nil {
+	if h.services == nil {
 		return nil
 	}
 	now := time.Now().UTC()
-	var ops []model.NodeOperation
-	err := h.db.WithContext(ctx).
-		Where("(status = ? AND phase IN ? AND updated_at < ?) OR status = ?",
-			"running",
-			[]string{"notifying_maintenance", "maintenance_accepted", "maintenance_running", "staging", "verifying", "awaiting_verification"},
-			now.Add(-15*time.Second),
-			"unknown",
-		).
-		Order("id ASC").Limit(20).Find(&ops).Error
+	ops, err := h.services.NodeMaintenance.Pending(ctx, 0, now)
 	if err != nil || len(ops) == 0 {
 		return err
 	}
@@ -2092,12 +1812,9 @@ func (h *handlers) reconcileSingleMaintenanceOperation(ctx context.Context, op m
 		if zeroadapter.MaintenanceErrorCode(pollErr) == zeroadapter.MaintenanceErrNotFound && allowRenotify && planPtr != nil {
 			ack, nErr := session.Client().MaintenanceNotifyContext(ctx, opIDStr, zeroadapter.MaintenanceKindKernelUpdate)
 			if nErr == nil {
-				_ = h.db.WithContext(ctx).Model(&model.NodeOperation{}).Where("id = ?", op.ID).Updates(map[string]any{
-					"status": "running", "phase": "maintenance_accepted", "error": "",
-				}).Error
-				_ = h.db.WithContext(ctx).Model(&model.NodeKernelState{}).Where("node_id = ?", op.NodeID).Updates(map[string]any{
-					"status": "reconciling", "phase": "maintenance_accepted", "active_operation_id": op.ID, "last_error": "",
-				}).Error
+				if err := h.services.NodeMaintenance.Resume(ctx, op); err != nil {
+					return "", err
+				}
 				return string(ack.Status), nil
 			}
 		}

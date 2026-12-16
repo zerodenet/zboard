@@ -73,6 +73,10 @@ func TestExplicitKernelCompletionResumesDeferredPublication(t *testing.T) {
 	if _, err := store.CompleteKernelReconciliation(ctx, op, probe, network.KernelRelease{Version: probe.Version}, probe.BinarySHA256, probe.ConfigSHA256, "confirmed", true, true, "", now); err != nil {
 		t.Fatal(err)
 	}
+	var verified model.Node
+	if err := store.DB.First(&verified, op.NodeID).Error; err != nil || verified.SSHVerifiedAt != nil {
+		t.Fatalf("control-only verification granted SSH evidence: %+v err=%v", verified, err)
+	}
 	var pending model.NodeConfigPublish
 	if err := store.DB.First(&pending, "node_id = ?", node.ID).Error; err != nil {
 		t.Fatal(err)
@@ -95,6 +99,7 @@ func TestKernelReconciliationPersistsFencedLifecycleAndPublication(t *testing.T)
 		t.Fatal(err)
 	}
 	probe := healthyKernelProbe()
+	probe.SSHVerified = true
 	if err := store.RecordKernelProbe(ctx, operation, probe, started.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}

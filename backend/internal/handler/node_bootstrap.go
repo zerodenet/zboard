@@ -23,7 +23,6 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/nodecleanup"
 	"github.com/zerodenet/zboard/backend/internal/nodeinstall"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -100,14 +99,14 @@ func isLoopbackHost(host string) bool {
 // all non-loopback hosts so bootstrap scripts and credentials are never sent
 // over unauthenticated plaintext HTTP or forged origins.
 func (h *handlers) resolveTrustedPanelURL() (string, error) {
-	if h == nil || h.db == nil {
+	if h == nil || h.services == nil {
 		return "", errors.New("站点地址（site_url）未配置")
 	}
-	var installation model.Installation
-	if err := h.db.Select("site_url").First(&installation, 1).Error; err != nil {
+	siteURL, err := h.services.NodeMaintenance.SiteURL(context.Background())
+	if err != nil {
 		return "", errors.New("请先在系统设置中配置有效的 HTTPS 站点地址（site_url）")
 	}
-	raw := strings.TrimRight(strings.TrimSpace(installation.SiteURL), "/")
+	raw := strings.TrimRight(strings.TrimSpace(siteURL), "/")
 	if raw == "" {
 		return "", errors.New("请先在系统设置中配置有效的 HTTPS 站点地址（site_url）")
 	}
@@ -500,36 +499,22 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 	now := time.Now().UTC()
 
 	// 1. Atomically verify and consume one use of the bootstrap token.
-	var (
-		node        model.Node
-		tokenRecord zeroadapter.NodeBootstrapTokenRecord
-	)
-	txErr := h.db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&node, nodeID).Error; err != nil {
-			return err
-		}
+	var tokenRecord zeroadapter.NodeBootstrapTokenRecord
+	node, txErr := h.services.NodeMaintenance.ConsumeBootstrap(r.Context(), nodeID, func(node model.Node) (string, error) {
 		if networkcap.NodeManagementClosed(node.LifecycleStatus) {
-			return errors.New("node is archived or deleting")
+			return "", errors.New("node is archived or deleting")
 		}
 		if err := h.ensureZeroKernelNode(node, "Zero 一键引导兑换"); err != nil {
-			return err
+			return "", err
 		}
 		cfg, _ := zeroadapter.ReadNodeZeroConfig(node.Config)
 		if err := validateBootstrapTokenRecord(cfg.BootstrapToken, rawToken, now); err != nil {
-			return err
+			return "", err
 		}
 		rec := *cfg.BootstrapToken
 		rec.UsedCount++
 		tokenRecord = rec
-		updatedCfg, err := mergeNodeBootstrapTokenConfig(node.Config, &rec, nil)
-		if err != nil {
-			return err
-		}
-		if err := tx.Model(&node).Update("config", updatedCfg).Error; err != nil {
-			return err
-		}
-		node.Config = updatedCfg
-		return nil
+		return mergeNodeBootstrapTokenConfig(node.Config, &rec, nil)
 	})
 	if txErr != nil {
 		Unauthorized(w, txErr.Error())
@@ -576,14 +561,16 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	// 3. Ensure traffic report credential + Connector credential exist and are active.
-	if trafficCred, err := h.prepareNodeTrafficReportCredential(r.Context(), node); err == nil && trafficCred != nil {
-		_ = h.db.WithContext(r.Context()).Model(&model.Node{}).
-			Where("id = ? AND traffic_secret = '' AND traffic_secret_revoked_at IS NULL", node.ID).
-			Updates(map[string]any{
-				"traffic_secret":            trafficCred.Ciphertext,
-				"traffic_secret_prefix":     trafficCred.Prefix,
-				"traffic_secret_revoked_at": nil,
-			}).Error
+	trafficCred, err := h.prepareNodeTrafficReportCredential(r.Context(), node)
+	if err != nil {
+		ServerError(w, err)
+		return
+	}
+	if trafficCred != nil {
+		if err := h.services.NodeMaintenance.EnsureTrafficCredential(r.Context(), node.ID, trafficCred.Ciphertext, trafficCred.Prefix); err != nil {
+			ServerError(w, err)
+			return
+		}
 	}
 	connectorCred, err := h.nodeConnectorCredential(node)
 	if err != nil {
@@ -591,11 +578,7 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if connectorCred.IsNew {
-		if err := h.db.WithContext(r.Context()).Model(&model.Node{}).Where("id = ?", node.ID).Updates(map[string]any{
-			"node_credential":            connectorCred.Encrypted,
-			"node_credential_prefix":     connectorCred.Prefix,
-			"node_credential_revoked_at": nil,
-		}).Error; err != nil {
+		if err := h.services.NodeMaintenance.ActivateConnector(r.Context(), node.ID, connectorCred.Encrypted, connectorCred.Prefix); err != nil {
 			ServerError(w, err)
 			return
 		}
@@ -634,12 +617,10 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		ArtifactURL:    release.ArtifactURL,
 		StartedAt:      &now,
 	}
-	if err := h.db.WithContext(r.Context()).Create(&operation).Error; err != nil {
+	if err := h.services.NodeMaintenance.BeginBootstrap(r.Context(), &operation, kernelProbeCapability(probe), configSHA, now); err != nil {
 		ServerError(w, err)
 		return
 	}
-	_ = h.upsertBootstrapKernelState(r.Context(), node.ID, operation.ID, probe, release.Version, binarySHA, configSHA, now)
-
 	// 6. Persist maintenance plan so artifact download + report callback work identically.
 	plan := nodeMaintenancePlan{
 		OperationID:         operation.ID,
@@ -703,42 +684,4 @@ func (h *handlers) ZeroBootstrapRedeemHandler(w http.ResponseWriter, r *http.Req
 		"enable_bbr":      tokenRecord.EnableBBR,
 		"runtime_config":  json.RawMessage(runtimeConfig),
 	})
-}
-
-func (h *handlers) upsertBootstrapKernelState(ctx context.Context, nodeID, opID uint, probe kernelProbe, desiredVersion, desiredSHA, configSHA string, now time.Time) error {
-	var state model.NodeKernelState
-	err := h.db.WithContext(ctx).Where("node_id = ?", nodeID).First(&state).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		row := model.NodeKernelState{
-			NodeID:              nodeID,
-			Status:              "reconciling",
-			Phase:               "staging",
-			RecommendedAction:   "install",
-			PlatformOS:          probe.OperatingSystem,
-			Architecture:        probe.Architecture,
-			Libc:                probe.Libc,
-			DesiredVersion:      desiredVersion,
-			DesiredSHA256:       desiredSHA,
-			DesiredConfigSHA256: configSHA,
-			ServiceStatus:       "unknown",
-			ControlStatus:       "unknown",
-			ActiveOperationID:   &opID,
-			LastDetectedAt:      &now,
-		}
-		return h.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
-	}
-	if err != nil {
-		return err
-	}
-	return h.db.WithContext(ctx).Model(&state).Updates(map[string]any{
-		"phase":                 "staging",
-		"platform_os":           probe.OperatingSystem,
-		"architecture":          probe.Architecture,
-		"libc":                  probe.Libc,
-		"desired_version":       desiredVersion,
-		"desired_sha256":        desiredSHA,
-		"desired_config_sha256": configSHA,
-		"active_operation_id":   opID,
-		"last_error":            "",
-	}).Error
 }

@@ -102,6 +102,7 @@ type ControlHealth struct {
 	Version        string `json:"-"`
 	CoreInstanceID string `json:"core_instance_id"`
 	EngineBuildID  string `json:"engine_build_id"`
+	BinarySHA256   string `json:"binary_sha256,omitempty"`
 	// ConfigRevision is populated on zero.api.v1 and intentionally omitted on zero.api.v2.
 	ConfigRevision uint64               `json:"config_revision"`
 	Healthy        *bool                `json:"healthy,omitempty"`

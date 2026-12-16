@@ -198,7 +198,7 @@ func TestRollbackEnforcesTargetVersionAndDigests(t *testing.T) {
 	}
 
 	// Connect a fresh mock Zero reporting 0.1.0 (WRONG version for rollback to 0.0.3!).
-	stopWrong, _ := startMockZeroWSClient(t, wsURL, rawKey, fmt.Sprintf("node-%d", node.ID), "0.1.0", "core-after-wrong", true, nil)
+	stopWrong, _ := startMockZeroWSClient(t, wsURL, rawKey, fmt.Sprintf("node-%d", node.ID), "0.1.0", "core-after-wrong", true, nil, sha010)
 	waitOnline("core-after-wrong")
 
 	wrongReport := nodeMaintenanceReport{
@@ -212,7 +212,7 @@ func TestRollbackEnforcesTargetVersionAndDigests(t *testing.T) {
 	stopWrong()
 
 	// Now connect a fresh mock Zero actually running 0.0.3 with matching digests -> MUST PASS!
-	stopRight, _ := startMockZeroWSClient(t, wsURL, rawKey, fmt.Sprintf("node-%d", node.ID), "0.0.3", "core-after-right", true, nil)
+	stopRight, _ := startMockZeroWSClient(t, wsURL, rawKey, fmt.Sprintf("node-%d", node.ID), "0.0.3", "core-after-right", true, nil, sha003)
 	defer stopRight()
 	waitOnline("core-after-right")
 
@@ -404,62 +404,63 @@ func TestRealManageScriptFaultInjectionRecoveryAndValidation(t *testing.T) {
 	// Problem 1: Terminal receipt.json write failure -> NO premature panel
 	// succeeded report, stage retained, retry succeeds with 0 extra restarts!
 	// ------------------------------------------------------------------
-	t.Run("Problem1_ReceiptWriteFailureNoPrematureReportNoDoubleRestart", func(t *testing.T) {
-		var planCalls atomic.Int32
-		var succeededReports atomic.Int32
-		var targetBin []byte
-		var targetSHA string
-		runtimeCfg := []byte(`{"version":"0.0.4"}`)
-		cfgSum := sha256.Sum256(runtimeCfg)
+	for _, fault := range []string{"receipt", "pending", "after_receipt"} {
+		t.Run("TerminalWriteRecovery/"+fault, func(t *testing.T) {
+			var planCalls atomic.Int32
+			var succeededReports atomic.Int32
+			var targetBin []byte
+			var targetSHA string
+			runtimeCfg := []byte(`{"version":"0.0.4"}`)
+			cfgSum := sha256.Sum256(runtimeCfg)
 
-		var srv *httptest.Server
-		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/plan"):
-				planCalls.Add(1)
-				writeEnvKV(w, [][2]string{
-					{"OPERATION_ID", "42"},
-					{"KIND", "kernel_update"},
-					{"ACTION", "upgrade"},
-					{"DESIRED_VERSION", "0.0.4"},
-					{"DESIRED_SHA256", targetSHA},
-					{"CONFIG_SHA256", hex.EncodeToString(cfgSum[:])},
-					{"ARTIFACT_URL", srv.URL + "/api/zero/maintenance/operations/42/artifact"},
-					{"RUNTIME_CONFIG_B64", encodeBase64ForTest(runtimeCfg)},
-				})
-			case strings.HasSuffix(r.URL.Path, "/artifact"):
-				_, _ = w.Write(targetBin)
-			case strings.HasSuffix(r.URL.Path, "/report"):
-				body, _ := io.ReadAll(r.Body)
-				if strings.Contains(string(body), "status=succeeded") {
-					succeededReports.Add(1)
+			var srv *httptest.Server
+			srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/plan"):
+					planCalls.Add(1)
+					writeEnvKV(w, [][2]string{
+						{"OPERATION_ID", "42"},
+						{"KIND", "kernel_update"},
+						{"ACTION", "upgrade"},
+						{"DESIRED_VERSION", "0.0.4"},
+						{"DESIRED_SHA256", targetSHA},
+						{"CONFIG_SHA256", hex.EncodeToString(cfgSum[:])},
+						{"ARTIFACT_URL", srv.URL + "/api/zero/maintenance/operations/42/artifact"},
+						{"RUNTIME_CONFIG_B64", encodeBase64ForTest(runtimeCfg)},
+					})
+				case strings.HasSuffix(r.URL.Path, "/artifact"):
+					_, _ = w.Write(targetBin)
+				case strings.HasSuffix(r.URL.Path, "/report"):
+					body, _ := io.ReadAll(r.Body)
+					if strings.Contains(string(body), "status=succeeded") {
+						succeededReports.Add(1)
+					}
+					w.WriteHeader(http.StatusOK)
+				default:
+					http.NotFound(w, r)
 				}
-				w.WriteHeader(http.StatusOK)
-			default:
-				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			root, rootPOSIX, _, stateDir, run := setupIsolatedHost(t, srv.URL, "node-42", "k-42", makeMockZeroBinary("0.0.3", false))
+			v1Dir := filepath.Join(root, "var", "lib", "zerodenet", "maintenance", "v1")
+			injectFlag := filepath.Join(root, "inject-receipt-fail-once")
+			_ = os.WriteFile(injectFlag, []byte(fault), 0o600)
+
+			// Inject a deterministic fault wrapper for `mv` that fails ONLY when
+			// replacing `receipt.json` with a terminal state (`succeeded`) while
+			// `inject-receipt-fail-once` is present! This cleanly reproduces an
+			// atomic rename failure during terminal receipt persistence on both
+			// Linux and Windows POSIX shells without modifying production code.
+			faultBinDir := filepath.Join(root, "fault-bin")
+			_ = os.MkdirAll(faultBinDir, 0o755)
+			realMV := "/usr/bin/mv"
+			if _, err := os.Stat(`C:\Program Files\Git\usr\bin\mv.exe`); err == nil {
+				realMV = "/c/Program Files/Git/usr/bin/mv"
+			} else if p, err := exec.LookPath("mv"); err == nil {
+				realMV = toPOSIXPath(p)
 			}
-		}))
-		defer srv.Close()
-
-		root, rootPOSIX, _, stateDir, run := setupIsolatedHost(t, srv.URL, "node-42", "k-42", makeMockZeroBinary("0.0.3", false))
-		v1Dir := filepath.Join(root, "var", "lib", "zerodenet", "maintenance", "v1")
-		injectFlag := filepath.Join(root, "inject-receipt-fail-once")
-		_ = os.WriteFile(injectFlag, []byte("1"), 0o600)
-
-		// Inject a deterministic fault wrapper for `mv` that fails ONLY when
-		// replacing `receipt.json` with a terminal state (`succeeded`) while
-		// `inject-receipt-fail-once` is present! This cleanly reproduces an
-		// atomic rename failure during terminal receipt persistence on both
-		// Linux and Windows POSIX shells without modifying production code.
-		faultBinDir := filepath.Join(root, "fault-bin")
-		_ = os.MkdirAll(faultBinDir, 0o755)
-		realMV := "/usr/bin/mv"
-		if _, err := os.Stat(`C:\Program Files\Git\usr\bin\mv.exe`); err == nil {
-			realMV = "/c/Program Files/Git/usr/bin/mv"
-		} else if p, err := exec.LookPath("mv"); err == nil {
-			realMV = toPOSIXPath(p)
-		}
-		mvWrapper := fmt.Sprintf(`#!/bin/sh
+			mvWrapper := fmt.Sprintf(`#!/bin/sh
 flag="%s/inject-receipt-fail-once"
 if [ -f "$flag" ]; then
   last=""
@@ -469,109 +470,133 @@ if [ -f "$flag" ]; then
     last="$a"
   done
   case "$last" in
+    */pending-report.env)
+      if [ "$(cat "$flag")" = pending ]; then
+        rm -f "$flag"
+        exit 1
+      fi
+      ;;
     */receipt.json)
       if [ -r "$prev" ] && grep -q '"state":"succeeded"' "$prev" 2>/dev/null; then
+        mode="$(cat "$flag")"
         rm -f "$flag"
+        if [ "$mode" = after_receipt ]; then
+          # Simulate an ambiguous rename result after the terminal file landed.
+          "%s" "$@" || exit 1
+        fi
         exit 1
       fi
       ;;
   esac
 fi
 exec "%s" "$@"
-`, rootPOSIX, realMV)
-		if err := os.WriteFile(filepath.Join(faultBinDir, "mv"), []byte(mvWrapper), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		runWithFaultMV := func(args ...string) (string, error) {
-			quotedArgs := make([]string, 0, len(args))
-			for _, a := range args {
-				quotedArgs = append(quotedArgs, shellQuote(a))
+`, rootPOSIX, realMV, realMV)
+			if err := os.WriteFile(filepath.Join(faultBinDir, "mv"), []byte(mvWrapper), 0o755); err != nil {
+				t.Fatal(err)
 			}
-			inline := fmt.Sprintf("PATH=%s:\"$PATH\" exec sh %s %s",
-				shellQuote(toPOSIXPath(faultBinDir)),
-				shellQuote(toPOSIXPath(filepath.Join(root, "usr", "local", "sbin", "zboard-zero-manage"))),
-				strings.Join(quotedArgs, " "),
-			)
-			cmd := exec.Command(shPath, "-c", inline)
-			base := os.Environ()
-			filtered := make([]string, 0, len(base)+10)
-			var origPath string
-			for _, kv := range base {
-				if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
-					origPath = kv[5:]
-					continue
+			runWithFaultMV := func(args ...string) (string, error) {
+				quotedArgs := make([]string, 0, len(args))
+				for _, a := range args {
+					quotedArgs = append(quotedArgs, shellQuote(a))
 				}
-				filtered = append(filtered, kv)
+				inline := fmt.Sprintf("PATH=%s:\"$PATH\" exec sh %s %s",
+					shellQuote(toPOSIXPath(faultBinDir)),
+					shellQuote(toPOSIXPath(filepath.Join(root, "usr", "local", "sbin", "zboard-zero-manage"))),
+					strings.Join(quotedArgs, " "),
+				)
+				cmd := exec.Command(shPath, "-c", inline)
+				base := os.Environ()
+				filtered := make([]string, 0, len(base)+10)
+				var origPath string
+				for _, kv := range base {
+					if strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
+						origPath = kv[5:]
+						continue
+					}
+					filtered = append(filtered, kv)
+				}
+				if len(extraPaths) > 0 {
+					origPath = strings.Join(extraPaths, string(os.PathListSeparator)) + string(os.PathListSeparator) + origPath
+				}
+				filtered = append(filtered,
+					"PATH="+origPath,
+					"ZERO_MANAGE_ROOT="+rootPOSIX,
+					"ZERO_SYSTEMCTL_BIN="+toPOSIXPath(filepath.Join(root, "mock-systemctl.sh")),
+					"ZERO_SKIP_ROOT_CHECK=1",
+					"ZERO_SKIP_PLATFORM_CHECK=1",
+					"ZERO_CURL_INSECURE=1",
+					"ZERO_VERIFY_TIMEOUT=2",
+				)
+				cmd.Env = filtered
+				out, err := cmd.CombinedOutput()
+				return string(out), err
 			}
-			if len(extraPaths) > 0 {
-				origPath = strings.Join(extraPaths, string(os.PathListSeparator)) + string(os.PathListSeparator) + origPath
+			_ = run
+
+			targetBin = makeMockZeroBinary("0.0.4", false)
+			sum := sha256.Sum256(targetBin)
+			targetSHA = hex.EncodeToString(sum[:])
+
+			_ = os.WriteFile(filepath.Join(v1Dir, "request.json"), []byte(`{"operation_id":"42","kind":"kernel_update"}`+"\n"), 0o600)
+
+			// Attempt 1: binary switches & restarts once, then terminal receipt write fails!
+			out1, err1 := runWithFaultMV("process-handoff")
+			if err1 == nil {
+				t.Fatalf("expected attempt 1 to fail when receipt.json write is blocked; output:\n%s", out1)
 			}
-			filtered = append(filtered,
-				"PATH="+origPath,
-				"ZERO_MANAGE_ROOT="+rootPOSIX,
-				"ZERO_SYSTEMCTL_BIN="+toPOSIXPath(filepath.Join(root, "mock-systemctl.sh")),
-				"ZERO_SKIP_ROOT_CHECK=1",
-				"ZERO_SKIP_PLATFORM_CHECK=1",
-				"ZERO_CURL_INSECURE=1",
-				"ZERO_VERIFY_TIMEOUT=2",
-			)
-			cmd.Env = filtered
-			out, err := cmd.CombinedOutput()
-			return string(out), err
-		}
-		_ = run
+			if got := countRestarts(stateDir); got != 1 {
+				t.Fatalf("expected exactly 1 restart after attempt 1, got %d", got)
+			}
+			if got := succeededReports.Load(); got != 0 {
+				t.Fatalf("panel MUST NOT receive succeeded before receipt.json is durably persisted (got %d)", got)
+			}
+			rec1, _ := os.ReadFile(filepath.Join(v1Dir, "receipt.json"))
+			wantState := "running"
+			if fault == "after_receipt" {
+				wantState = "succeeded"
+			}
+			if !strings.Contains(string(rec1), `"state":"`+wantState+`"`) {
+				t.Fatalf("expected receipt.json state %s, got: %s", wantState, string(rec1))
+			}
+			stageRecPath := filepath.Join(root, "var", "lib", "zerodenet", "executor", "stage-42.env")
+			pending, err := os.ReadFile(filepath.Join(filepath.Dir(stageRecPath), "pending-report.env"))
+			if fault == "pending" {
+				if !os.IsNotExist(err) {
+					t.Fatal("failed pending write unexpectedly visible")
+				}
+			} else if err != nil || !strings.Contains(string(pending), "INSTALLED_SHA256="+targetSHA) || !strings.Contains(string(pending), "STATUS=succeeded") {
+				t.Fatalf("expected complete write-ahead report, got %s %v", pending, err)
+			}
+			stageRaw, err := os.ReadFile(stageRecPath)
+			if err != nil || !strings.Contains(string(stageRaw), "STAGE=activated") {
+				t.Fatalf("expected stage-42.env to retain STAGE=activated after receipt failure, got err=%v content=%q", err, string(stageRaw))
+			}
 
-		targetBin = makeMockZeroBinary("0.0.4", false)
-		sum := sha256.Sum256(targetBin)
-		targetSHA = hex.EncodeToString(sum[:])
+			// Retry process-handoff (fault flag already consumed -> mv now succeeds!).
+			planCallsBeforeRetry := planCalls.Load()
 
-		_ = os.WriteFile(filepath.Join(v1Dir, "request.json"), []byte(`{"operation_id":"42","kind":"kernel_update"}`+"\n"), 0o600)
-
-		// Attempt 1: binary switches & restarts once, then terminal receipt write fails!
-		out1, err1 := runWithFaultMV("process-handoff")
-		if err1 == nil {
-			t.Fatalf("expected attempt 1 to fail when receipt.json write is blocked; output:\n%s", out1)
-		}
-		if got := countRestarts(stateDir); got != 1 {
-			t.Fatalf("expected exactly 1 restart after attempt 1, got %d", got)
-		}
-		if got := succeededReports.Load(); got != 0 {
-			t.Fatalf("panel MUST NOT receive succeeded before receipt.json is durably persisted (got %d)", got)
-		}
-		rec1, _ := os.ReadFile(filepath.Join(v1Dir, "receipt.json"))
-		if !strings.Contains(string(rec1), `"state":"running"`) {
-			t.Fatalf("expected receipt.json to remain running after write failure, got: %s", string(rec1))
-		}
-		stageRecPath := filepath.Join(root, "var", "lib", "zerodenet", "executor", "stage-42.env")
-		stageRaw, err := os.ReadFile(stageRecPath)
-		if err != nil || !strings.Contains(string(stageRaw), "STAGE=activated") {
-			t.Fatalf("expected stage-42.env to retain STAGE=activated after receipt failure, got err=%v content=%q", err, string(stageRaw))
-		}
-
-		// Retry process-handoff (fault flag already consumed -> mv now succeeds!).
-		planCallsBeforeRetry := planCalls.Load()
-
-		out2, err2 := runWithFaultMV("process-handoff")
-		if err2 != nil {
-			t.Fatalf("expected retry to finalize cleanly without re-switching, got err=%v\n%s", err2, out2)
-		}
-		if got := countRestarts(stateDir); got != 1 {
-			t.Fatalf("duplicate trigger MUST NOT restart Zero a second time (got %d restarts)", got)
-		}
-		if planCalls.Load() != planCallsBeforeRetry {
-			t.Fatalf("retry from STAGE=activated MUST NOT re-fetch remote /plan (before=%d after=%d)", planCallsBeforeRetry, planCalls.Load())
-		}
-		rec2, _ := os.ReadFile(filepath.Join(v1Dir, "receipt.json"))
-		if !strings.Contains(string(rec2), `"state":"succeeded"`) {
-			t.Fatalf("expected receipt.json to become succeeded on retry, got: %s", string(rec2))
-		}
-		if _, statErr := os.Stat(stageRecPath); !os.IsNotExist(statErr) {
-			t.Fatalf("expected stage-42.env to be removed only after succeeded receipt persisted")
-		}
-		if got := succeededReports.Load(); got != 1 {
-			t.Fatalf("expected exactly 1 succeeded report after receipt persisted, got %d", got)
-		}
-	})
+			out2, err2 := runWithFaultMV("process-handoff")
+			if err2 != nil {
+				t.Fatalf("expected retry to finalize cleanly without re-switching, got err=%v\n%s", err2, out2)
+			}
+			if got := countRestarts(stateDir); got != 1 {
+				t.Fatalf("duplicate trigger MUST NOT restart Zero a second time (got %d restarts)", got)
+			}
+			if planCalls.Load() != planCallsBeforeRetry {
+				t.Fatalf("retry from STAGE=activated MUST NOT re-fetch remote /plan (before=%d after=%d)", planCallsBeforeRetry, planCalls.Load())
+			}
+			rec2, _ := os.ReadFile(filepath.Join(v1Dir, "receipt.json"))
+			if !strings.Contains(string(rec2), `"state":"succeeded"`) {
+				t.Fatalf("expected receipt.json to become succeeded on retry, got: %s", string(rec2))
+			}
+			if _, statErr := os.Stat(stageRecPath); !os.IsNotExist(statErr) {
+				t.Fatalf("expected stage-42.env to be removed only after succeeded receipt persisted")
+			}
+			if got := succeededReports.Load(); got != 1 {
+				t.Fatalf("expected exactly 1 succeeded report after receipt persisted, got %d", got)
+			}
+		})
+	}
 
 	// ------------------------------------------------------------------
 	// Problem 2: Offline recovery from STAGE=switched and STAGE=rolling_back
@@ -603,35 +628,41 @@ exec "%s" "$@"
 		}
 
 		// Case B: STAGE=rolling_back + valid backup + panel completely offline!
-		binOld := makeMockZeroBinary("0.0.3", false)
-		binBroken := makeMockZeroBinary("0.0.4", true)
-		rootB, _, _, _, runB := setupIsolatedHost(t, "https://127.0.0.1:1", "node-99", "offline-key", binBroken)
-		v1DirB := filepath.Join(rootB, "var", "lib", "zerodenet", "maintenance", "v1")
-		execDirB := filepath.Join(rootB, "var", "lib", "zerodenet", "executor")
-		backupDirB := filepath.Join(rootB, "var", "lib", "zerodenet", "backups", "43")
-		_ = os.MkdirAll(backupDirB, 0o700)
-		_ = os.WriteFile(filepath.Join(backupDirB, "zero"), binOld, 0o755)
-		_ = os.WriteFile(filepath.Join(backupDirB, "current.json"), []byte(`{"version":"0.0.3"}`), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "old_config_kind"), []byte("file\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "old_link"), []byte("\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "had_bin"), []byte("1\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "had_env"), []byte("0\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "had_service"), []byte("0\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "old_active"), []byte("1\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(backupDirB, "old_enabled"), []byte("1\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(v1DirB, "request.json"), []byte(`{"operation_id":"43","kind":"kernel_update"}`+"\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(v1DirB, "receipt.json"), []byte(`{"operation_id":"43","kind":"kernel_update","state":"running"}`+"\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(execDirB, "stage-43.env"), []byte("STAGE=rolling_back\nACTION=upgrade\n"), 0o600)
+		for _, stage := range []string{"rolling_back", "switching", "switched"} {
+			t.Run(stage, func(t *testing.T) {
+				binOld := makeMockZeroBinary("0.0.3", false)
+				binBroken := makeMockZeroBinary("0.0.4", false)
+				// A healthy process with the wrong build must never confirm the candidate.
+				binBroken = []byte(strings.ReplaceAll(string(binBroken), `"engine_build_id":"0.0.4"`, `"engine_build_id":"0.0.3"`))
+				rootB, _, _, _, runB := setupIsolatedHost(t, "https://127.0.0.1:1", "node-99", "offline-key", binBroken)
+				v1DirB := filepath.Join(rootB, "var", "lib", "zerodenet", "maintenance", "v1")
+				execDirB := filepath.Join(rootB, "var", "lib", "zerodenet", "executor")
+				backupDirB := filepath.Join(rootB, "var", "lib", "zerodenet", "backups", "43")
+				_ = os.MkdirAll(backupDirB, 0o700)
+				_ = os.WriteFile(filepath.Join(backupDirB, "zero"), binOld, 0o755)
+				_ = os.WriteFile(filepath.Join(backupDirB, "current.json"), []byte(`{"version":"0.0.3"}`), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "old_config_kind"), []byte("file\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "old_link"), []byte("\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "had_bin"), []byte("1\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "had_env"), []byte("0\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "had_service"), []byte("0\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "old_active"), []byte("1\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(backupDirB, "old_enabled"), []byte("1\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(v1DirB, "request.json"), []byte(`{"operation_id":"43","kind":"kernel_update"}`+"\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(v1DirB, "receipt.json"), []byte(`{"operation_id":"43","kind":"kernel_update","state":"running"}`+"\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(execDirB, "stage-43.env"), []byte("STAGE="+stage+"\nACTION=upgrade\n"), 0o600)
 
-		// Rollback completes cleanly -> returns non-zero (upgrade rolled back), receipt MUST be `rolled_back` (NEVER `failed`)!
-		_, _ = runB("process-handoff")
-		recB, _ := os.ReadFile(filepath.Join(v1DirB, "receipt.json"))
-		if !strings.Contains(string(recB), `"state":"rolled_back"`) {
-			t.Fatalf("expected offline STAGE=rolling_back recovery to write rolled_back (NEVER failed), got: %s", string(recB))
-		}
-		pendingB, _ := os.ReadFile(filepath.Join(execDirB, "pending-report.env"))
-		if !strings.Contains(string(pendingB), "STATUS=rolled_back") {
-			t.Fatalf("expected pending-report.env to queue STATUS=rolled_back while offline, got: %s", string(pendingB))
+				// Rollback completes cleanly -> returns non-zero (upgrade rolled back), receipt MUST be `rolled_back` (NEVER `failed`)!
+				_, _ = runB("process-handoff")
+				recB, _ := os.ReadFile(filepath.Join(v1DirB, "receipt.json"))
+				if !strings.Contains(string(recB), `"state":"rolled_back"`) {
+					t.Fatalf("expected offline STAGE=rolling_back recovery to write rolled_back (NEVER failed), got: %s", string(recB))
+				}
+				pendingB, _ := os.ReadFile(filepath.Join(execDirB, "pending-report.env"))
+				if !strings.Contains(string(pendingB), "STATUS=rolled_back") {
+					t.Fatalf("expected pending-report.env to queue STATUS=rolled_back while offline, got: %s", string(pendingB))
+				}
+			})
 		}
 	})
 
@@ -672,6 +703,27 @@ exec "%s" "$@"
 		if string(gotAhead) != aheadContent {
 			t.Fatalf("ahead receipt.json (44) MUST NOT be overwritten by op 42; got %q", string(gotAhead))
 		}
+		for _, bad := range []struct{ request, receipt string }{
+			{"42", `{"operation_id":"42","kind":"kernel_update","state":"running",}`},
+			{"42", `{"operation_id":"42","kind":"kernel_update","state":"rollback_failed","state":"running"}`},
+			{"42", `{"operation_id":"42","kind":"kernel_update","state":"running","unknown":true}`},
+			{"18446744073709551614", `{"operation_id":"18446744073709551615","kind":"kernel_update","state":"running"}`},
+			{"18446744073709551616", `{"operation_id":"42","kind":"kernel_update","state":"succeeded"}`},
+		} {
+			if err := os.WriteFile(filepath.Join(v1Dir, "request.json"), []byte(fmt.Sprintf(`{"operation_id":"%s","kind":"kernel_update"}`, bad.request)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			receipt := filepath.Join(v1Dir, "receipt.json")
+			if err := os.WriteFile(receipt, []byte(bad.receipt), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := run("process-handoff"); err == nil {
+				t.Fatalf("accepted corrupt or ahead receipt %s: %s", bad.receipt, out)
+			}
+			if got, err := os.ReadFile(receipt); err != nil || string(got) != bad.receipt {
+				t.Fatalf("receipt modified: %s %v", got, err)
+			}
+		}
 		if planHits.Load() != 0 {
 			t.Fatalf("executor MUST NOT fetch /plan when handoff state is corrupt or ahead (got %d hits)", planHits.Load())
 		}
@@ -691,21 +743,21 @@ exec "%s" "$@"
 			t.Fatalf("repair-confirm MUST fail when request/receipt are missing; err=%v out=%s", errA, outA)
 		}
 
-		// Case B: rollback_failed receipt exists, but zero status returns exit 0 with {"ok":false}!
+		// Case B: rollback_failed receipt exists, but zero health returns exit 0 with {"ok":false}!
 		_ = os.WriteFile(filepath.Join(v1Dir, "request.json"), []byte(`{"operation_id":"42","kind":"kernel_update"}`+"\n"), 0o600)
 		_ = os.WriteFile(filepath.Join(v1Dir, "receipt.json"), []byte(`{"operation_id":"42","kind":"kernel_update","state":"rollback_failed"}`+"\n"), 0o600)
 		unhealthyExitZero := []byte(`#!/bin/sh
 case "$1" in
   build_info) printf 'build_id: 0.0.3\n' ;;
   validate) exit 0 ;;
-  status) printf '{"ok":false,"healthy":false}\n'; exit 0 ;;
+  health) printf '{"ok":false,"healthy":false}\n'; exit 0 ;;
 esac
 exit 0
 `)
 		_ = os.WriteFile(filepath.Join(root, "usr", "local", "bin", "zero"), unhealthyExitZero, 0o755)
 		outB, errB := run("repair-confirm", "42")
 		if errB == nil || strings.Contains(outB, "ZBOARD_REPAIR_CONFIRMED=1") {
-			t.Fatalf("repair-confirm MUST fail when zero status --json reports ok=false despite exit 0; err=%v out=%s", errB, outB)
+			t.Fatalf("repair-confirm MUST fail when zero health --json reports ok=false despite exit 0; err=%v out=%s", errB, outB)
 		}
 
 		// Case C: restore real healthy zero binary -> repair-confirm succeeds, unlocks receipt, writes audit log!

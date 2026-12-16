@@ -48,8 +48,12 @@ func setupTestNativeArtifact(t *testing.T, h *handlers, version string, payload 
 	return hex.EncodeToString(binSum[:])
 }
 
-func startMockZeroWSClient(t *testing.T, wsURL, bearerKey, sourceID, version, coreInstanceID string, maintEnabled bool, notifiedOpCh chan string) (func(), *atomic.Value) {
+func startMockZeroWSClient(t *testing.T, wsURL, bearerKey, sourceID, version, coreInstanceID string, maintEnabled bool, notifiedOpCh chan string, digest ...string) (func(), *atomic.Value) {
 	t.Helper()
+	var sha string
+	if len(digest) > 0 {
+		sha = digest[0]
+	}
 	verVal := &atomic.Value{}
 	verVal.Store(version)
 	headers := http.Header{
@@ -92,6 +96,7 @@ func startMockZeroWSClient(t *testing.T, wsURL, bearerKey, sourceID, version, co
 							"health": map[string]any{
 								"core_instance_id": coreInstanceID,
 								"engine_build_id":  curVer,
+								"binary_sha256":    sha,
 								"healthy":          true,
 							},
 						},
@@ -341,7 +346,7 @@ func TestBootstrapTokenScriptRedeemArtifactAndSelfRegistration(t *testing.T) {
 	wsSrv := httptest.NewServer(http.HandlerFunc(h.ZeroControlLinkWSHandler))
 	defer wsSrv.Close()
 	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/api/zero/control/ws"
-	closeWS, _ := startMockZeroWSClient(t, wsURL, kv["CONNECTOR_KEY"], kv["SOURCE_ID"], "0.0.4", "core-boot-004", true, nil)
+	closeWS, _ := startMockZeroWSClient(t, wsURL, kv["CONNECTOR_KEY"], kv["SOURCE_ID"], "0.0.4", "core-boot-004", true, nil, expectedBinSHA)
 	defer closeWS()
 
 	deadline := time.Now().Add(4 * time.Second)
@@ -507,7 +512,7 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 	// Simulate node stopping v0.0.3, starting new v0.1.0 instance (`core-maint-0.1.0`),
 	// reconnecting reverse WSS, and posting verified succeeded receipt.
 	closeV1()
-	closeV2, _ := startMockZeroWSClient(t, wsURL, rawKey, sourceID, "0.1.0", "core-maint-0.1.0", true, nil)
+	closeV2, _ := startMockZeroWSClient(t, wsURL, rawKey, sourceID, "0.1.0", "core-maint-0.1.0", true, nil, expectedBinSHA)
 	defer closeV2()
 
 	repReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/zero/maintenance/operations/%s/report", opIDStr),
@@ -629,15 +634,15 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 	ackReq.Header.Set("Authorization", "Bearer "+token)
 	ackW := httptest.NewRecorder()
 	h.NodeMaintenanceAcknowledgeRepairHandler(ackW, ackReq)
-	if ackW.Code != http.StatusOK {
-		t.Fatalf("expected 200 for acknowledge-repair with live healthy Zero, got %d %s", ackW.Code, ackW.Body.String())
+	if ackW.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when host receipt is missing, got %d %s", ackW.Code, ackW.Body.String())
 	}
-	var ksCleared model.NodeKernelState
-	if err := h.db.Where("node_id = ?", node.ID).First(&ksCleared).Error; err != nil {
+	var stillLocked model.NodeKernelState
+	if err := h.db.Where("node_id = ?", node.ID).First(&stillLocked).Error; err != nil {
 		t.Fatal(err)
 	}
-	if ksCleared.Status != "healthy" || ksCleared.InstalledVersion != "0.1.0" {
-		t.Fatalf("expected healthy 0.1.0 after acknowledge-repair, got %+v", ksCleared)
+	if stillLocked.Status != "rollback_failed" {
+		t.Fatalf("expected repair lock to survive missing evidence, got %+v", stillLocked)
 	}
 }
 

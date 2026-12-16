@@ -25,6 +25,7 @@ import (
 
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/model"
+	"github.com/zerodenet/zboard/backend/internal/nodeinstall"
 )
 
 func generateTestWSSCerts(t *testing.T, dir string) (tls.Certificate, string) {
@@ -113,7 +114,7 @@ func TestRealZeroBinaryMaintenanceNotifyV1Interop(t *testing.T) {
 	f := newOrderFixture(t)
 	h := f.h
 	workDir := t.TempDir()
-	maintDir := filepath.Join(workDir, "maintenance-v1")
+	maintDir := filepath.Join(workDir, "var", "lib", "zerodenet", "maintenance", "v1")
 	if err := os.MkdirAll(maintDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -348,8 +349,82 @@ func TestRealZeroBinaryMaintenanceNotifyV1Interop(t *testing.T) {
 	if _, err := session.Client().MaintenanceNotifyContext(ctx, "44", zeroadapter.MaintenanceKindKernelUpdate); zeroadapter.MaintenanceErrorCode(err) != zeroadapter.MaintenanceErrConflict {
 		t.Fatalf("expected real zero to still reject op 44 with conflict after binding.json restored, got %v", err)
 	}
-	// Simulate host repair-confirm (`rollback_failed -> rolled_back`), then acknowledge-repair MUST succeed (200 OK)!
-	writeReceipt("42", "rolled_back")
+	{
+		health, err := session.Client().HealthContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrongSHA := strings.Repeat("9", 64)
+		cfgSHA := strings.Repeat("c", 64)
+		liveVer := strings.TrimPrefix(health.EngineBuildID, "v")
+		activationAt := time.Now().UTC().Add(-time.Minute)
+		op := model.NodeOperation{ID: 77, NodeID: node.ID, OperationType: "upgrade", Status: "running", DesiredVersion: liveVer, DesiredSHA256: wrongSHA, StartedAt: &activationAt}
+		plan := &nodeMaintenancePlan{OperationID: 77, NodeID: node.ID, Action: "upgrade", DesiredVersion: liveVer, DesiredSHA256: wrongSHA, ConfigSHA256: cfgSHA, PreviousCoreInstanceID: "previous-instance", ActivationStartedAt: activationAt}
+		report := nodeMaintenanceReport{OperationID: 77, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusSucceeded, InstalledVersion: liveVer, InstalledSHA256: wrongSHA, AppliedConfigSHA256: cfgSHA}
+		_, e := h.tryVerifyLivePostActivationEvidence(ctx, node, op, plan, report)
+		if e == nil || !strings.Contains(e.Error(), "binary_sha256") {
+			t.Fatalf("expected live digest mismatch, got %v", e)
+		}
+		op.DesiredSHA256 = health.BinarySHA256
+		plan.DesiredSHA256 = health.BinarySHA256
+		report.InstalledSHA256 = health.BinarySHA256
+		if probe, err := h.tryVerifyLivePostActivationEvidence(ctx, node, op, plan, report); err != nil || probe.BinarySHA256 != health.BinarySHA256 {
+			t.Fatalf("matching live digest rejected: %+v %v", probe, err)
+		}
+		for _, n := range []string{"request.json", "receipt.json"} {
+			p := filepath.Join(maintDir, n)
+			if e := os.Rename(p, p+".bak"); e != nil {
+				t.Fatal(e)
+			}
+		}
+		_, miss := session.Client().MaintenanceStatusContext(ctx, "42")
+		w0 := callAckRepair()
+		var final model.NodeKernelState
+		if e := h.db.First(&final, "node_id = ?", node.ID).Error; e != nil {
+			t.Fatal(e)
+		}
+		for _, n := range []string{"request.json", "receipt.json"} {
+			p := filepath.Join(maintDir, n)
+			if e := os.Rename(p+".bak", p); e != nil {
+				t.Fatal(e)
+			}
+		}
+		status, e0 := session.Client().MaintenanceStatusContext(ctx, "42")
+		_, next := session.Client().MaintenanceNotifyContext(ctx, "44", zeroadapter.MaintenanceKindKernelUpdate)
+		if zeroadapter.MaintenanceErrorCode(miss) != zeroadapter.MaintenanceErrNotFound || w0.Code != http.StatusConflict || final.Status != "rollback_failed" || e0 != nil || status.Status != zeroadapter.MaintenanceStatusRollbackFailed || zeroadapter.MaintenanceErrorCode(next) != zeroadapter.MaintenanceErrConflict {
+			t.Fatalf("missing evidence must keep both locks: %v %d %s %v %v %v", miss, w0.Code, final.Status, status, e0, next)
+		}
+	}
+	// Exercise the actual host script, local IPC and WSS on the same
+	// process. Only service management is stubbed on POSIX.
+	if runtime.GOOS == "windows" {
+		writeReceipt("42", "rolled_back")
+	} else {
+		absolute, err := filepath.Abs(zeroBin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for dest, source := range map[string]string{"usr/local/bin/zero": absolute, "etc/zerodenet/current.json": cfgPath} {
+			path := filepath.Join(workDir, dest)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(source, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := filepath.Join(workDir, "manage.sh")
+		if err := os.WriteFile(script, nodeinstall.Script, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"start"}, {"repair-confirm", "42"}} {
+			host := exec.Command("sh", append([]string{script}, args...)...)
+			host.Env = append(os.Environ(), "ZERO_MANAGE_ROOT="+workDir, "ZERO_SKIP_ROOT_CHECK=1", "ZERO_SKIP_PLATFORM_CHECK=1", "ZERO_SYSTEMCTL_BIN=/usr/bin/true", "ZERO_CONTROL_SOCKET="+ipcSocket, "ZERO_VERIFY_TIMEOUT=2")
+			if out, err := host.CombinedOutput(); err != nil {
+				t.Fatalf("live host %v: %s %v", args, out, err)
+			}
+		}
+	}
 	if wC := callAckRepair(); wC.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK after real zero receipt unlocked to rolled_back, got %d: %s", wC.Code, wC.Body.String())
 	}

@@ -3708,7 +3708,7 @@ paths:
       tags: [nodes]
       summary: Atomically redeem temporary bootstrap token and receive node runtime bundle
       responses:
-        "200": { description: Bootstrap bundle (JSON or ?format=env) }
+        "200": { description: "Bootstrap bundle (JSON or ?format=env)" }
         "401": { $ref: "#/components/responses/Error" }
   /api/zero/maintenance/operations/{id}/plan:
     get:
@@ -3717,7 +3717,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Maintenance execution plan (JSON or ?format=env) }
+        "200": { description: "Maintenance execution plan (JSON or ?format=env)" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
   /api/zero/maintenance/operations/{id}/artifact:

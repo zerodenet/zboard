@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -213,7 +214,7 @@ func TestKernelReconciliationRollsBackActivationAndCredentialAfterVerificationFa
 	if !errors.Is(err, want) || !materialization.installed || !materialization.rolledBack {
 		t.Fatalf("installed=%t rolled_back=%t err=%v", materialization.installed, materialization.rolledBack, err)
 	}
-	if !repository.trafficCredential || !repository.connectorActive || !repository.connectorRestored || activation.invalidations != 2 || repository.failedPhase != "verifying" {
+	if !slices.Contains(repository.phases, "preparing_connector_credential") || !repository.trafficCredential || !repository.connectorActive || !repository.connectorRestored || activation.invalidations != 2 || repository.failedPhase != "verifying" {
 		t.Fatalf("repository=%+v invalidations=%d", repository, activation.invalidations)
 	}
 }

@@ -12,6 +12,7 @@ type kernelReconciliationRepositoryStub struct {
 	result            KernelReconciliationResult
 	beginRequest      KernelDetectionRequest
 	phase             string
+	phases            []string
 	probeRecorded     bool
 	releaseRecorded   bool
 	action            string
@@ -32,6 +33,7 @@ func (s *kernelReconciliationRepositoryStub) BeginReconciliation(_ context.Conte
 }
 
 func (s *kernelReconciliationRepositoryStub) SetKernelPhase(_ context.Context, operation KernelOperation, phase string) (KernelOperation, error) {
+	s.phases = append(s.phases, phase)
 	s.phase = phase
 	operation.Phase = phase
 	return operation, nil

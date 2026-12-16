@@ -72,7 +72,7 @@ func makeMockZeroBinary(version string, failHealth bool) []byte {
 	return []byte(fmt.Sprintf(`#!/bin/sh
 case "$1" in
   --help|-h|help)
-    printf 'Usage:\n  zero run [--status-listen HOST:PORT] [--control-socket PATH] [--maintenance-dir PATH] [--parent-lifetime-stdin] CONFIG\n'
+    printf 'Usage:\n  zero run [--status-listen HOST:PORT] [--control-socket PATH] [--maintenance-dir PATH] [--parent-lifetime-stdin] CONFIG\n  zero health [--json] [--socket PATH]\n'
     exit 0
     ;;
   run)
@@ -87,6 +87,13 @@ case "$1" in
     [ -r "$2" ] || exit 1
     exit 0
     ;;
+  health)
+    if [ "%s" = "0" ]; then
+      printf '{"healthy":true,"engine_build_id":"%s","core_instance_id":"mock-%s","binary_sha256":"%%s"}\n' "$(sha256sum "$0" | awk '{print $1}')"
+      exit 0
+    fi
+    exit 1
+    ;;
   status)
     printf '%s\n'
     exit %s
@@ -95,7 +102,7 @@ case "$1" in
     exit 0
     ;;
 esac
-`, version, statusOut, statusExit))
+`, version, statusExit, version, version, statusOut, statusExit))
 }
 
 func makeMockSystemctlScript(stateDir string) []byte {
@@ -385,7 +392,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 	}
 	connectorKey := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(zeroEnvRaw)), "ZERO_PANEL_API_KEY="))
 	sourceID := fmt.Sprintf("node-%d", node.ID)
-	closeWS, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003", true, nil)
+	closeWS, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003", true, nil, sha003)
 	defer closeWS()
 
 	// Wait for ZBoard on-connect reconciliation to verify live 0.0.3 and finalize succeeded.
@@ -531,7 +538,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 
 	// Connect new post-activation Zero v0.1.0 WSS -> verifies and finalizes upgrade op!
 	closeWS()
-	closeWS2, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.1.0", "core-e2e-010", true, nil)
+	closeWS2, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.1.0", "core-e2e-010", true, nil, sha010)
 	defer closeWS2()
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -610,7 +617,7 @@ func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
 		t.Fatalf("expected explicit rollback to restore 0.0.3, got %s", ver)
 	}
 	closeWS2()
-	closeWS3, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003-rb", true, nil)
+	closeWS3, _ := startMockZeroWSClient(t, wsURL, connectorKey, sourceID, "0.0.3", "core-e2e-003-rb", true, nil, sha003)
 	defer closeWS3()
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

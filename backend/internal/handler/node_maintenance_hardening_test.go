@@ -228,7 +228,7 @@ func TestMaintenanceRejectsSameCoreInstanceIDReconnect(t *testing.T) {
 	closeOld()
 
 	// 2. Genuinely replaced process (`core-instance-new-2`) connects after activationAt -> MUST PASS!
-	closeNew, _ := startMockZeroWSClient(t, wsURL, rawKey, sourceID, "0.1.0", "core-instance-new-2", true, nil)
+	closeNew, _ := startMockZeroWSClient(t, wsURL, rawKey, sourceID, "0.1.0", "core-instance-new-2", true, nil, binSHA)
 	defer closeNew()
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

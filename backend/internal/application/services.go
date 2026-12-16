@@ -38,6 +38,7 @@ import (
 )
 
 type Services struct {
+	NodeMaintenance                  networkstore.Maintenance
 	RuntimeMonitor                   *platform.RuntimeMonitor
 	nativeBatchSQL                   batchsql.Metrics
 	commerceDiscountQuoter           commerce.DiscountQuoter
@@ -148,6 +149,7 @@ func New(db *gorm.DB, secret string) *Services {
 	s.MessageTemplates = messaging.Templates{Repository: messagingstore.Templates{DB: db}}
 	s.PrincipalCollection = metering.PrincipalCollection{Repository: meteringstore.PrincipalCollection{DB: db}}
 	s.NodeObservations = network.ObservationProjections{Repository: observationstore.Worker{DB: db}}
+	s.NodeMaintenance = networkstore.NewMaintenance(db)
 	s.NodeDeviceLoad = observabilitystore.NodeDeviceLoad{DB: db, EnqueuePublication: networkstore.EnqueuePublication}
 	s.NodeObservationMaterialRetention = network.ObservationMaterialRetention{Repository: observationstore.MaterialRetention{DB: db}}
 	s.DiagnosticMaterialRetention = metering.DiagnosticMaterialRetention{Repository: meteringstore.DiagnosticMaterialRetention{DB: db}}

@@ -1320,8 +1320,10 @@ func (h *handlers) probeNodeKernelViaControlLink(ctx context.Context, node model
 		if probe.Version == "" {
 			probe.Version = node.KernelState.InstalledVersion
 		}
-		probe.BinarySHA256 = node.KernelState.InstalledSHA256
 		probe.ConfigSHA256 = node.KernelState.AppliedConfigSHA256
+	}
+	if digest := strings.ToLower(strings.TrimSpace(health.BinarySHA256)); sha256Pattern.MatchString(digest) {
+		probe.BinarySHA256 = digest
 	}
 	if supported, known := zeroadapter.ProbeDeviceLoadWithClient(probeCtx, client); known {
 		probe.DeviceLoad = supported
