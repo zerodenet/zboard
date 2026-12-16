@@ -603,11 +603,15 @@ func resolveGitHubZeroReleaseAsset(ctx context.Context, client *http.Client, pay
 	}, nil
 }
 
-// resolveGitHubZeroManifestRelease resolves and cryptographically verifies a
-// `release-manifest.json` + `release-manifest.json.minisig` release bundle.
+// resolveGitHubZeroManifestRelease resolves a `release-manifest.json` v1 bundle.
 //
-// Security invariant: if either manifest asset is present OR trustedPubKey is
-// configured, verification MUST succeed and NEVER silently downgrade to `.sha256`.
+// Trust policy:
+//   - When `trustedPubKey` is configured (opt-in publisher pinning), BOTH
+//     `release-manifest.json` and `release-manifest.json.minisig` are required
+//     and verified with Minisign (hard fail on error, never silent downgrade).
+//   - When `trustedPubKey` is empty (default), if `release-manifest.json` is
+//     present it is parsed and both archive/binary SHA-256 digests are enforced
+//     without requiring signature setup (`ManifestVerified: false`).
 func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, payload githubRelease, probe kernelProbe, trustedPubKey string) (zeroRelease, bool, error) {
 	var manifestURL, sigURL string
 	assetMap := make(map[string]struct {
@@ -626,32 +630,43 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 			sigURL = asset.BrowserDownloadURL
 		}
 	}
-	hasManifestAssets := manifestURL != "" || sigURL != ""
 	trustedPubKey = strings.TrimSpace(trustedPubKey)
-	if !hasManifestAssets && trustedPubKey == "" {
+	if manifestURL == "" && trustedPubKey == "" {
 		return zeroRelease{}, false, nil
 	}
-	if manifestURL == "" || sigURL == "" {
-		return zeroRelease{}, true, errors.New("Zero release is missing release-manifest.json or release-manifest.json.minisig; refusing unverified fallback")
-	}
-	if trustedPubKey == "" {
-		return zeroRelease{}, true, errors.New("Zero release includes signed release-manifest.json, but ZBOARD_ZERO_RELEASE_PUBKEY is not configured; refusing unverified fallback")
+	if manifestURL == "" {
+		return zeroRelease{}, true, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but release is missing release-manifest.json; refusing unverified fallback")
 	}
 	rawManifest, err := fetchSmallText(ctx, client, manifestURL, 1<<20)
 	if err != nil {
 		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json: %w", err)
 	}
-	rawSig, err := fetchSmallText(ctx, client, sigURL, 16<<10)
-	if err != nil {
-		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json.minisig: %w", err)
-	}
-	manifest, err := zeroadapter.VerifyAndParseReleaseManifestV1([]byte(rawManifest), []byte(rawSig), trustedPubKey)
-	if err != nil {
-		return zeroRelease{}, true, err
+	var manifest zeroadapter.ReleaseManifestV1
+	manifestVerified := false
+	trustSource := zeroadapter.TrustSourceManifestV1Unverified
+	if trustedPubKey != "" {
+		if sigURL == "" {
+			return zeroRelease{}, true, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but release is missing release-manifest.json.minisig; refusing unverified fallback")
+		}
+		rawSig, err := fetchSmallText(ctx, client, sigURL, 16<<10)
+		if err != nil {
+			return zeroRelease{}, true, fmt.Errorf("download release-manifest.json.minisig: %w", err)
+		}
+		manifest, err = zeroadapter.VerifyAndParseReleaseManifestV1([]byte(rawManifest), []byte(rawSig), trustedPubKey)
+		if err != nil {
+			return zeroRelease{}, true, err
+		}
+		manifestVerified = true
+		trustSource = zeroadapter.TrustSourceMinisignManifestV1
+	} else {
+		manifest, err = zeroadapter.ParseAndValidateReleaseManifestV1([]byte(rawManifest))
+		if err != nil {
+			return zeroRelease{}, true, err
+		}
 	}
 	expectedVersion := strings.TrimPrefix(payload.TagName, "v")
 	if expectedVersion != "" && manifest.Version != expectedVersion {
-		return zeroRelease{}, true, fmt.Errorf("verified release-manifest version %q does not match release tag %q", manifest.Version, payload.TagName)
+		return zeroRelease{}, true, fmt.Errorf("release-manifest version %q does not match release tag %q", manifest.Version, payload.TagName)
 	}
 	preferredABI := "musl"
 	if supportsOfficialZeroArtifact(probe) {
@@ -663,7 +678,7 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 	}
 	art, ok := manifest.SelectArtifact("linux", targetArch, preferredABI)
 	if !ok {
-		return zeroRelease{}, true, fmt.Errorf("%w: verified release-manifest.json has no Linux %s artifact", errKernelPlatformUnsupported, targetArch)
+		return zeroRelease{}, true, fmt.Errorf("%w: release-manifest.json has no Linux %s artifact", errKernelPlatformUnsupported, targetArch)
 	}
 	ghAsset, exists := assetMap[art.Name]
 	if !exists || ghAsset.URL == "" || ghAsset.Size <= 0 || ghAsset.Size > zeroArtifactMaxBytes {
@@ -679,8 +694,8 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 		BinaryName:       art.BinaryName,
 		BinarySHA256:     art.BinarySHA256,
 		GitCommit:        manifest.GitCommit,
-		ManifestVerified: true,
-		TrustSource:      zeroadapter.TrustSourceMinisignManifestV1,
+		ManifestVerified: manifestVerified,
+		TrustSource:      trustSource,
 		ArtifactSize:     ghAsset.Size,
 	}, true, nil
 }
@@ -847,22 +862,37 @@ func resolveLocalNativeZeroReleaseWithKey(artifactDir, version string, probe ker
 		sigPath := filepath.Join(artifactDir, zeroadapter.ReleaseManifestSignatureFilename)
 		_, mErr := os.Lstat(manifestPath)
 		_, sErr := os.Lstat(sigPath)
-		hasManifestFiles := mErr == nil || sErr == nil
-		if hasManifestFiles || strings.TrimSpace(trustedPubKey) != "" {
-			if mErr != nil || sErr != nil {
-				return zeroRelease{}, errors.New("local artifact directory is missing release-manifest.json or release-manifest.json.minisig; refusing unverified fallback")
+		trustedPubKey = strings.TrimSpace(trustedPubKey)
+		if mErr == nil || trustedPubKey != "" {
+			if mErr != nil {
+				return zeroRelease{}, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but local artifact directory is missing release-manifest.json; refusing unverified fallback")
 			}
 			rawManifest, err := os.ReadFile(manifestPath)
 			if err != nil {
 				return zeroRelease{}, fmt.Errorf("read local release-manifest.json: %w", err)
 			}
-			rawSig, err := os.ReadFile(sigPath)
-			if err != nil {
-				return zeroRelease{}, fmt.Errorf("read local release-manifest.json.minisig: %w", err)
-			}
-			manifest, err := zeroadapter.VerifyAndParseReleaseManifestV1(rawManifest, rawSig, trustedPubKey)
-			if err != nil {
-				return zeroRelease{}, err
+			var manifest zeroadapter.ReleaseManifestV1
+			manifestVerified := false
+			trustSource := zeroadapter.TrustSourceManifestV1Unverified
+			if trustedPubKey != "" {
+				if sErr != nil {
+					return zeroRelease{}, errors.New("ZBOARD_ZERO_RELEASE_PUBKEY is configured, but local artifact directory is missing release-manifest.json.minisig; refusing unverified fallback")
+				}
+				rawSig, err := os.ReadFile(sigPath)
+				if err != nil {
+					return zeroRelease{}, fmt.Errorf("read local release-manifest.json.minisig: %w", err)
+				}
+				manifest, err = zeroadapter.VerifyAndParseReleaseManifestV1(rawManifest, rawSig, trustedPubKey)
+				if err != nil {
+					return zeroRelease{}, err
+				}
+				manifestVerified = true
+				trustSource = zeroadapter.TrustSourceMinisignManifestV1
+			} else {
+				manifest, err = zeroadapter.ParseAndValidateReleaseManifestV1(rawManifest)
+				if err != nil {
+					return zeroRelease{}, err
+				}
 			}
 			if manifest.Version != version {
 				return zeroRelease{}, fmt.Errorf("local release-manifest.json version %q does not match configured version %q", manifest.Version, version)
@@ -902,8 +932,8 @@ func resolveLocalNativeZeroReleaseWithKey(artifactDir, version string, probe ker
 				BinaryName:       art.BinaryName,
 				BinarySHA256:     art.BinarySHA256,
 				GitCommit:        manifest.GitCommit,
-				ManifestVerified: true,
-				TrustSource:      zeroadapter.TrustSourceMinisignManifestV1,
+				ManifestVerified: manifestVerified,
+				TrustSource:      trustSource,
 				ArtifactSize:     info.Size(),
 				LocalPath:        archivePath,
 			}, nil

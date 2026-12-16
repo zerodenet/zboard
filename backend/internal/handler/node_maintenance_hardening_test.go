@@ -444,7 +444,18 @@ func TestZeroReleaseManifestMinisignStrictNoDowngrade(t *testing.T) {
 
 	probe := kernelProbe{OperatingSystem: "linux", Architecture: "x86_64", Libc: "musl", Systemd: true}
 
-	// 1. Valid trusted public key -> succeeds with verified manifest & locked binary SHA-256!
+	// 1. Default mode (no trusted pubkey configured): resolves release-manifest.json cleanly
+	// without blocking self-hosted/custom builds, enforces both archive & binary SHA-256,
+	// and accurately reports ManifestVerified=false.
+	unpinnedRel, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, "")
+	if err != nil {
+		t.Fatalf("expected unpinned local manifest resolution to succeed without blocking, got: %v", err)
+	}
+	if unpinnedRel.ManifestVerified || unpinnedRel.TrustSource != zeroadapter.TrustSourceManifestV1Unverified || unpinnedRel.BinarySHA256 != hex.EncodeToString(binSum[:]) {
+		t.Fatalf("unexpected unpinned manifest metadata: %+v", unpinnedRel)
+	}
+
+	// 2. Opt-in strict mode (trusted public key configured): verifies Minisign signature and locks digests.
 	rel, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, pubKey)
 	if err != nil {
 		t.Fatalf("expected signed local manifest resolution to pass, got: %v", err)
@@ -457,14 +468,9 @@ func TestZeroReleaseManifestMinisignStrictNoDowngrade(t *testing.T) {
 		t.Fatalf("downloadZeroBinary failed on verified manifest: sha=%q err=%v", gotSHA, err)
 	}
 
-	// 2. Missing trusted key when manifest exists -> MUST FAIL CLOSED (no silent downgrade to legacy .sha256!).
-	if _, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, ""); err == nil {
-		t.Fatal("expected failure when manifest exists without trusted pubkey (no silent downgrade)")
-	}
-
-	// 3. Tampered manifest -> MUST FAIL CLOSED (no silent downgrade!).
+	// 3. When trusted pubkey IS configured, tampered manifest MUST FAIL CLOSED (no silent downgrade!).
 	_ = os.WriteFile(filepath.Join(dir, zeroadapter.ReleaseManifestFilename), append(manifestJSON, ' '), 0o600)
 	if _, err := resolveLocalNativeZeroReleaseWithKey(dir, version, probe, pubKey); err == nil {
-		t.Fatal("expected failure on tampered manifest (no silent downgrade)")
+		t.Fatal("expected failure on tampered manifest when trusted pubkey is configured (no silent downgrade)")
 	}
 }

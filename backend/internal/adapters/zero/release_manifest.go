@@ -16,9 +16,10 @@ const (
 	ReleaseManifestSignatureFilename = "release-manifest.json.minisig"
 	ReleaseManifestSchemaVersionV1   = 1
 
-	TrustSourceMinisignManifestV1 = "minisign_manifest_v1"
-	TrustSourceLegacySHA256       = "legacy_sha256_unverified_publisher"
-	TrustSourceOfflineUpload      = "offline_operator_upload"
+	TrustSourceMinisignManifestV1     = "minisign_manifest_v1"
+	TrustSourceManifestV1Unverified   = "manifest_v1_unverified_publisher"
+	TrustSourceLegacySHA256           = "legacy_sha256_unverified_publisher"
+	TrustSourceOfflineUpload          = "offline_operator_upload"
 )
 
 var (
