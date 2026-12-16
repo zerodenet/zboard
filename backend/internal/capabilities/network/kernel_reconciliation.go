@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -98,6 +96,12 @@ func (s KernelReconciliation) Reconcile(ctx context.Context, request KernelRecon
 }
 
 func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOperation, prepared PreparedKernelReconciliation, request KernelReconciliationRequest) (KernelReconciliationResult, error) {
+	policy := kernelPolicyFor(prepared)
+	caps := policy.Capabilities()
+	kernelLabel := policy.Implementation()
+	if kernelLabel == KernelImplementationZero {
+		kernelLabel = "Zero"
+	}
 	setPhase := func(phase string) error {
 		next, err := s.State.SetPhase(ctx, *operation, phase)
 		if err == nil {
@@ -115,15 +119,15 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	if err := s.State.RecordProbe(ctx, *operation, probe); err != nil {
 		return KernelReconciliationResult{}, err
 	}
-	if probe.Architecture != "x86_64" || !probe.Systemd {
-		return KernelReconciliationResult{}, fmt.Errorf("%w: automatic installation requires Linux x86_64 with systemd (os=%s arch=%s systemd=%t)", ErrKernelPlatformUnsupported, probe.OperatingSystem, probe.Architecture, probe.Systemd)
+	if err := policy.SupportsPlatform(probe); err != nil {
+		return KernelReconciliationResult{}, err
 	}
 	if err := setPhase("resolving_release"); err != nil {
 		return KernelReconciliationResult{}, err
 	}
 	preparedRelease, err := prepared.ResolveRelease(ctx, probe, request.Version)
 	if err != nil {
-		return KernelReconciliationResult{}, fmt.Errorf("resolve Zero release: %w", err)
+		return KernelReconciliationResult{}, fmt.Errorf("resolve %s release: %w", kernelLabel, err)
 	}
 	if preparedRelease == nil {
 		return KernelReconciliationResult{}, ErrKernelReconciliationUnavailable
@@ -138,16 +142,18 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 		*operation = next
 	}
 
-	if err := setPhase("preparing_connector_credential"); err != nil {
-		return KernelReconciliationResult{}, err
-	}
-	trafficCredential, err := preparedRelease.PrepareTrafficCredential(ctx)
-	if err != nil {
-		return KernelReconciliationResult{}, err
-	}
-	if trafficCredential != nil {
-		if err := s.State.EnsureTrafficCredential(ctx, *operation, *trafficCredential); err != nil {
-			return KernelReconciliationResult{}, fmt.Errorf("persist traffic report credential: %w", err)
+	if caps.SupportsConnector {
+		if err := setPhase("preparing_connector_credential"); err != nil {
+			return KernelReconciliationResult{}, err
+		}
+		trafficCredential, err := preparedRelease.PrepareTrafficCredential(ctx)
+		if err != nil {
+			return KernelReconciliationResult{}, err
+		}
+		if trafficCredential != nil {
+			if err := s.State.EnsureTrafficCredential(ctx, *operation, *trafficCredential); err != nil {
+				return KernelReconciliationResult{}, fmt.Errorf("persist traffic report credential: %w", err)
+			}
 		}
 	}
 	activation, err := preparedRelease.PrepareActivation(ctx)
@@ -159,9 +165,19 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	}
 	configSHA := activation.ConfigSHA256()
 
-	if CompareKernelVersions(probe.Version, release.Version) > 0 && !request.AllowDowngrade {
-		cause := fmt.Errorf("installed Zero %s is newer than selected release %s; set allow_downgrade only after explicit operator confirmation", probe.Version, release.Version)
-		return KernelReconciliationResult{}, s.State.BlockDowngrade(ctx, *operation, probe, release, configSHA, cause)
+	if probe.Installed {
+		switch policy.CompareVersions(probe.Version, release.Version) {
+		case KernelVersionNewer:
+			if !request.AllowDowngrade {
+				cause := fmt.Errorf("installed %s %s is newer than selected release %s; set allow_downgrade only after explicit operator confirmation", kernelLabel, probe.Version, release.Version)
+				return KernelReconciliationResult{}, s.State.BlockDowngrade(ctx, *operation, probe, release, configSHA, cause)
+			}
+		case KernelVersionIncomparable:
+			if !request.AllowDowngrade {
+				cause := fmt.Errorf("installed %s version %q cannot be safely ordered against target %q; set allow_downgrade only after explicit operator confirmation", kernelLabel, probe.Version, release.Version)
+				return KernelReconciliationResult{}, s.State.BlockDowngrade(ctx, *operation, probe, release, configSHA, cause)
+			}
+		}
 	}
 
 	if err := setPhase("downloading"); err != nil {
@@ -175,10 +191,11 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 		return KernelReconciliationResult{}, ErrKernelReconciliationUnavailable
 	}
 	binarySHA := materialization.BinarySHA256()
-	action := ClassifyKernelAction(probe, release.Version, binarySHA, configSHA)
-	// A matching runtime can belong to a previous occupant of this machine.
-	// First initialization must still establish ownership of persistent queues.
-	if action == "none" && activation.ConnectorSnapshot().LastSeenAt == nil {
+	action := policy.ClassifyAction(probe, release.Version, binarySHA, configSHA)
+	// For Connector-managed kernels, a matching runtime can belong to a previous
+	// occupant of this machine; first initialization must still establish ownership
+	// of persistent queues. Non-Connector kernels skip this check.
+	if caps.SupportsConnector && action == "none" && activation.ConnectorSnapshot().LastSeenAt == nil {
 		action = "repair"
 	}
 	if action == "manual_review" && request.AllowDowngrade {
@@ -192,19 +209,21 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	if action == "none" {
 		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), KernelDetectionFinalizeTimeout)
 		defer cancel()
-		return s.State.Complete(finalizeCtx, *operation, probe, release, binarySHA, configSHA, "Zero is already at the desired binary and configuration", false, false, "")
+		return s.State.Complete(finalizeCtx, *operation, probe, release, binarySHA, configSHA, fmt.Sprintf("%s is already at the desired binary and configuration", kernelLabel), false, false, "")
 	}
 
 	if err := setPhase("staging"); err != nil {
 		return KernelReconciliationResult{}, err
 	}
 	credentialActivated := false
-	if credential, ok := activation.ConnectorCredential(); ok {
-		if err := s.State.ActivateConnectorCredential(ctx, *operation, credential); err != nil {
-			return KernelReconciliationResult{}, fmt.Errorf("prepare generated connector credential before Zero startup: %w", err)
+	if caps.SupportsConnector {
+		if credential, ok := activation.ConnectorCredential(); ok {
+			if err := s.State.ActivateConnectorCredential(ctx, *operation, credential); err != nil {
+				return KernelReconciliationResult{}, fmt.Errorf("prepare generated connector credential before %s startup: %w", kernelLabel, err)
+			}
+			activation.InvalidateConnectorCredential()
+			credentialActivated = true
 		}
-		activation.InvalidateConnectorCredential()
-		credentialActivated = true
 	}
 	restoreCredential := func() error {
 		if !credentialActivated {
@@ -227,7 +246,7 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 			return KernelReconciliationResult{}, fmt.Errorf("%w; generated connector credential rollback failed: %v", err, credentialErr)
 		}
 		if credentialActivated {
-			return KernelReconciliationResult{}, fmt.Errorf("%w; the generated connector credential was rolled back because Zero activation did not complete", err)
+			return KernelReconciliationResult{}, fmt.Errorf("%w; the generated connector credential was rolled back because %s activation did not complete", err, kernelLabel)
 		}
 		return KernelReconciliationResult{}, err
 	}
@@ -252,145 +271,36 @@ func (s KernelReconciliation) execute(ctx context.Context, operation *KernelOper
 	if err != nil {
 		return KernelReconciliationResult{}, rollbackAfterActivation(fmt.Errorf("post-install verification failed: %w", err))
 	}
-	if err := setPhase("waiting_connector_event"); err != nil {
-		return KernelReconciliationResult{}, rollbackAfterActivation(err)
-	}
-	connectorEventAt, connectorEventErr := activation.WaitConnector(ctx, activationStartedAt)
-	summary := fmt.Sprintf("Zero %s %s and passed systemd and control-socket health checks", release.Version, action)
-	if connectorEventErr == nil {
-		summary += fmt.Sprintf("; Connector activity observed at %s", connectorEventAt.Format(time.RFC3339))
-	} else {
-		summary += fmt.Sprintf("; Connector activity is not yet observable (%s)", TruncateKernelError(connectorEventErr.Error()))
-	}
+	connectorVerified := false
 	warning := ""
-	if connectorEventErr != nil {
-		warning = TruncateKernelError(connectorEventErr.Error())
+	summary := fmt.Sprintf("%s %s %s and passed health verification", kernelLabel, release.Version, action)
+	if caps.SupportsConnector {
+		if err := setPhase("waiting_connector_event"); err != nil {
+			return KernelReconciliationResult{}, rollbackAfterActivation(err)
+		}
+		connectorEventAt, connectorEventErr := activation.WaitConnector(ctx, activationStartedAt)
+		summary = fmt.Sprintf("%s %s %s and passed systemd and control-socket health checks", kernelLabel, release.Version, action)
+		if connectorEventErr == nil {
+			connectorVerified = true
+			summary += fmt.Sprintf("; Connector activity observed at %s", connectorEventAt.Format(time.RFC3339))
+		} else {
+			summary += fmt.Sprintf("; Connector activity is not yet observable (%s)", TruncateKernelError(connectorEventErr.Error()))
+			warning = TruncateKernelError(connectorEventErr.Error())
+		}
 	}
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), KernelDetectionFinalizeTimeout)
 	defer cancel()
-	result, err := s.State.Complete(finalizeCtx, *operation, verified, release, binarySHA, configSHA, summary, true, connectorEventErr == nil, warning)
+	result, err := s.State.Complete(finalizeCtx, *operation, verified, release, binarySHA, configSHA, summary, true, connectorVerified, warning)
 	if err != nil {
-		return KernelReconciliationResult{}, rollbackAfterActivation(fmt.Errorf("persist successful Zero operation: %w", err))
+		return KernelReconciliationResult{}, rollbackAfterActivation(fmt.Errorf("persist successful %s operation: %w", kernelLabel, err))
 	}
 	return result, nil
 }
 
 func ClassifyKernelAction(probe KernelProbe, desiredVersion, desiredBinarySHA, desiredConfigSHA string) string {
-	if !probe.Installed {
-		return "install"
-	}
-	switch CompareKernelVersions(probe.Version, desiredVersion) {
-	case -1:
-		return "upgrade"
-	case 1:
-		return "manual_review"
-	}
-	if probe.BinarySHA256 != desiredBinarySHA {
-		return "repair"
-	}
-	if probe.ConfigSHA256 != desiredConfigSHA {
-		return "configure"
-	}
-	if probe.ServiceStatus != "active" || probe.ControlStatus != "healthy" {
-		return "repair"
-	}
-	return "none"
+	return PolicyForKernelImplementation(probe.Implementation).ClassifyAction(probe, desiredVersion, desiredBinarySHA, desiredConfigSHA)
 }
 
 func CompareKernelVersions(left, right string) int {
-	// The reviewed native line reset product numbering. Migration from the old
-	// 0.0.4..0.0.16 line to v0.0.3 is not a binary downgrade.
-	oldLine := func(v string) bool {
-		parts := strings.SplitN(strings.TrimPrefix(v, "v"), "-", 2)
-		core := strings.Split(parts[0], ".")
-		if len(core) != 3 || core[0] != "0" || core[1] != "0" {
-			return false
-		}
-		patch, err := strconv.Atoi(core[2])
-		return err == nil && patch >= 4 && patch <= 16
-	}
-	nativeLine := func(v string) bool {
-		return strings.TrimPrefix(v, "v") == "0.0.3" || strings.HasPrefix(strings.TrimPrefix(v, "v"), "0.0.3-")
-	}
-	if oldLine(left) && nativeLine(right) {
-		return -1
-	}
-	if nativeLine(left) && oldLine(right) {
-		return 1
-	}
-
-	type parsedVersion struct {
-		core       [3]int
-		prerelease []string
-	}
-	parse := func(raw string) (parsedVersion, bool) {
-		var result parsedVersion
-		versionParts := strings.SplitN(strings.TrimPrefix(strings.TrimSpace(raw), "v"), "-", 2)
-		parts := strings.Split(versionParts[0], ".")
-		if len(parts) != 3 {
-			return result, false
-		}
-		for index, part := range parts {
-			value, err := strconv.Atoi(part)
-			if err != nil || value < 0 {
-				return result, false
-			}
-			result.core[index] = value
-		}
-		if len(versionParts) == 2 {
-			result.prerelease = strings.Split(versionParts[1], ".")
-		}
-		return result, true
-	}
-	l, lok := parse(left)
-	r, rok := parse(right)
-	if !lok || !rok {
-		return 0
-	}
-	for index := range l.core {
-		if l.core[index] < r.core[index] {
-			return -1
-		}
-		if l.core[index] > r.core[index] {
-			return 1
-		}
-	}
-	if len(l.prerelease) == 0 && len(r.prerelease) == 0 {
-		return 0
-	}
-	if len(l.prerelease) == 0 {
-		return 1
-	}
-	if len(r.prerelease) == 0 {
-		return -1
-	}
-	for index := 0; index < len(l.prerelease) && index < len(r.prerelease); index++ {
-		if l.prerelease[index] == r.prerelease[index] {
-			continue
-		}
-		leftNumber, leftErr := strconv.Atoi(l.prerelease[index])
-		rightNumber, rightErr := strconv.Atoi(r.prerelease[index])
-		switch {
-		case leftErr == nil && rightErr == nil:
-			if leftNumber < rightNumber {
-				return -1
-			}
-			return 1
-		case leftErr == nil:
-			return -1
-		case rightErr == nil:
-			return 1
-		case l.prerelease[index] < r.prerelease[index]:
-			return -1
-		default:
-			return 1
-		}
-	}
-	if len(l.prerelease) < len(r.prerelease) {
-		return -1
-	}
-	if len(l.prerelease) > len(r.prerelease) {
-		return 1
-	}
-	return 0
+	return int(ZeroKernelPolicy{}.CompareVersions(left, right))
 }

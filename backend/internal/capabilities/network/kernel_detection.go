@@ -26,6 +26,7 @@ type KernelDetectionRequest struct {
 }
 
 type KernelProbe struct {
+	Implementation                      string
 	OperatingSystem, Architecture, Libc string
 	Systemd, Installed                  bool
 	Version, BinarySHA256, ConfigSHA256 string
@@ -126,7 +127,8 @@ func (s KernelDetection) Detect(ctx context.Context, request KernelDetectionRequ
 		}
 		return KernelDetectionResult{}, probeErr
 	}
-	assessment := AssessKernelProbe(probe, s.ArtifactAvailable)
+	policy := kernelPolicyFor(s.Executor)
+	assessment := policy.AssessProbe(probe, s.ArtifactAvailable)
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), KernelDetectionFinalizeTimeout)
 	defer cancel()
 	result, err := s.Repository.CompleteDetection(finalizeCtx, operation, probe, assessment, kernelProbeSummary(probe), s.now())
@@ -144,16 +146,7 @@ func (s KernelDetection) now() time.Time {
 }
 
 func AssessKernelProbe(probe KernelProbe, artifactAvailable bool) KernelAssessment {
-	if !probe.Installed {
-		if probe.Architecture != "x86_64" || !probe.Systemd || !artifactAvailable {
-			return KernelAssessment{Status: "unsupported", RecommendedAction: "manual_review"}
-		}
-		return KernelAssessment{Status: "not_installed", RecommendedAction: "install"}
-	}
-	if probe.ServiceStatus == "active" && probe.ControlStatus == "healthy" {
-		return KernelAssessment{Status: "healthy", RecommendedAction: "check_release"}
-	}
-	return KernelAssessment{Status: "degraded", RecommendedAction: "repair"}
+	return PolicyForKernelImplementation(probe.Implementation).AssessProbe(probe, artifactAvailable)
 }
 
 func kernelProbeSummary(probe KernelProbe) string {
