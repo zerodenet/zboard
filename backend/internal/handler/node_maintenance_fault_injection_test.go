@@ -1035,3 +1035,43 @@ func TestMultiKernelEndToEndRuntimeDispatchAndZeroFallbackGuard(t *testing.T) {
 		t.Fatalf("expected 400 rejecting Zero rollback on xray node, got %d: %s", rbW.Code, rbW.Body.String())
 	}
 }
+
+// A reconnect can race the original worker after the HTTP receipt has arrived
+// but before that worker has committed its result. Recovery must not take over
+// until the worker exits, even when a durable terminal receipt already exists.
+func TestMaintenanceReconnectLeavesActiveWorkerInCharge(t *testing.T) {
+	h := newOrderFixture(t).h
+	h.zeroArtifactDir = t.TempDir()
+	node := model.Node{Name: "reconnect", Region: "SG", Address: "192.0.2.8", Config: "{}", IsEnabled: true}
+	if err := h.db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	op := model.NodeOperation{NodeID: node.ID, OperationType: "upgrade", Status: "running", Phase: "maintenance_accepted"}
+	if err := h.db.Create(&op).Error; err != nil {
+		t.Fatal(err)
+	}
+	ch, unsubscribe := h.maintenanceReports().Subscribe(op.ID)
+	report := nodeMaintenanceReport{OperationID: op.ID, NodeID: node.ID, Status: zeroadapter.MaintenanceStatusFailed, Error: "installer failed", ReportedAt: time.Now().UTC()}
+	if err := h.saveMaintenanceReceipt(report); err != nil {
+		t.Fatal(err)
+	}
+	if !h.maintenanceReports().Record(report) || (<-ch).Status != report.Status {
+		t.Fatal("receipt did not reach the active worker")
+	}
+	check := func(want string) {
+		t.Helper()
+		if err := h.reconcilePendingMaintenanceForNode(t.Context(), node.ID); err != nil {
+			t.Fatal(err)
+		}
+		var stored model.NodeOperation
+		if err := h.db.First(&stored, op.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != want {
+			t.Fatalf("after reconnect got %s, want %s", stored.Status, want)
+		}
+	}
+	check("running")
+	unsubscribe()
+	check("failed")
+}

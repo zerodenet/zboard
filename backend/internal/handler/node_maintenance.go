@@ -461,6 +461,13 @@ func (h *handlers) ZeroMaintenanceReportHandler(w http.ResponseWriter, r *http.R
 		// Idempotent replay of the exact same terminal status and evidence:
 		// re-attempt live verification for `succeeded` using preserved evidence.
 		if existingReceipt.Status == zeroadapter.MaintenanceStatusSucceeded {
+			if h.maintenanceReports().HasWaiter(op.ID) {
+				writeJSON(w, http.StatusAccepted, "executor receipt recorded; verification in progress", map[string]any{
+					"accepted": true, "verified": false, "idempotent": true,
+					"operation_id": zeroadapter.CanonicalMaintenanceOperationID(op.ID), "status": "awaiting_verification",
+				})
+				return
+			}
 			var existingPlan *nodeMaintenancePlan
 			if loaded, loadErr := h.loadMaintenancePlan(op.ID); loadErr == nil {
 				existingPlan = &loaded
@@ -688,6 +695,11 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		return err
 	}
 
+	// Own callbacks before notify can arrive, through reconnect verification
+	// and the final database commit. Recovery takes over only after we exit.
+	reports, unsubscribe := h.maintenanceReports().Subscribe(operation.ID)
+	defer unsubscribe()
+
 	failPreHandoff := func(cause error) error {
 		h.deleteMaintenancePlan(operation.ID)
 		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), network.KernelDetectionFinalizeTimeout)
@@ -901,7 +913,7 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		_ = setPhase("maintenance_running")
 	}
 
-	report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, operation.ID, ack)
+	report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, operation.ID, ack, reports)
 	if waitErr != nil {
 		return markUnknown(waitErr)
 	}
@@ -952,13 +964,11 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	return err
 }
 
-func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID uint, initialAck zeroadapter.MaintenanceStatusSnapshot) (nodeMaintenanceReport, error) {
+func (h *handlers) awaitMaintenanceCompletion(ctx context.Context, nodeID, opID uint, initialAck zeroadapter.MaintenanceStatusSnapshot, ch <-chan nodeMaintenanceReport) (nodeMaintenanceReport, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, zeroMaintenanceAwaitTimeout)
 	defer cancel()
 
 	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(opID)
-	ch, unsubscribe := h.maintenanceReports().Subscribe(opID)
-	defer unsubscribe()
 
 	if initialAck.Status.IsTerminal() {
 		if saved, ok := h.loadMaintenanceReceipt(opID); ok && saved.Status == initialAck.Status {
@@ -1349,6 +1359,8 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 	}
 
 	if session := h.controlLinkHub().Get(node.ID); session != nil && h.controlLinkHub().SupportsMaintenanceNotifyFresh(ctx, node.ID) {
+		reports, unsubscribe := h.maintenanceReports().Subscribe(op.ID)
+		defer unsubscribe()
 		plan := nodeMaintenancePlan{
 			OperationID:            op.ID,
 			NodeID:                 node.ID,
@@ -1382,7 +1394,7 @@ func (h *handlers) executeNodeRollbackItem(ctx context.Context, task model.Task,
 			return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, notifyErr)
 		}
 		_ = h.updateMaintenancePhase(ctx, op.ID, node.ID, "maintenance_accepted")
-		report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, op.ID, ack)
+		report, waitErr := h.awaitMaintenanceCompletion(ctx, node.ID, op.ID, ack, reports)
 		if waitErr != nil {
 			_ = h.markMaintenanceUnknown(context.WithoutCancel(ctx), op, waitErr.Error())
 			return fmt.Errorf("%w: %v", errMaintenanceOutcomeUnknown, waitErr)
@@ -1740,6 +1752,9 @@ func (h *handlers) recoverPendingNodeMaintenance(ctx context.Context) error {
 }
 
 func (h *handlers) reconcileSingleMaintenanceOperation(ctx context.Context, op model.NodeOperation, allowRenotify bool) (string, error) {
+	if h.maintenanceReports().HasWaiter(op.ID) {
+		return op.Status, nil
+	}
 	now := time.Now().UTC()
 	opIDStr := zeroadapter.CanonicalMaintenanceOperationID(op.ID)
 	var planPtr *nodeMaintenancePlan

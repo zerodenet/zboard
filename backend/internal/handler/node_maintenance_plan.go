@@ -145,6 +145,12 @@ func (hub *maintenanceReportHub) Latest(opID uint) (nodeMaintenanceReport, bool)
 	return r, ok
 }
 
+func (hub *maintenanceReportHub) HasWaiter(opID uint) bool {
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	return len(hub.waiters[opID]) > 0
+}
+
 func (hub *maintenanceReportHub) Subscribe(opID uint) (<-chan nodeMaintenanceReport, func()) {
 	ch := make(chan nodeMaintenanceReport, 8)
 	hub.mu.Lock()
