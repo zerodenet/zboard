@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,11 +11,7 @@ import (
 	"time"
 
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
-	"github.com/zerodenet/zboard/backend/internal/model"
-	"gorm.io/gorm"
 )
-
-const kernelReleaseProxyConfigKey = "kernel_release_download_proxy"
 
 var (
 	// Test hooks allowing deterministic fault injection without contacting GitHub.
@@ -90,27 +85,15 @@ func (h *handlers) loadKernelReleaseProxyConfig(ctx context.Context) (zeroadapte
 		Mode:           zeroadapter.ReleaseProxyModeDirect,
 		TimeoutSeconds: zeroadapter.DefaultReleaseProxyTimeoutSeconds,
 	}
-	if h == nil || h.db == nil {
+	if h == nil || h.services == nil {
 		return defaultCfg, nil
 	}
-	var row model.SystemConfig
-	if err := h.db.WithContext(ctx).Where("config_key = ?", kernelReleaseProxyConfigKey).First(&row).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return defaultCfg, nil
-		}
+	raw, found, err := h.services.KernelReleaseProxy(h.credentialCipher).Load(ctx)
+	if err != nil {
 		return defaultCfg, err
 	}
-	trimmed := strings.TrimSpace(row.Value)
-	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+	if !found || strings.TrimSpace(raw) == "" {
 		return defaultCfg, nil
-	}
-	raw := trimmed
-	if h.credentialCipher != nil && !strings.HasPrefix(trimmed, "{") {
-		dec, err := h.credentialCipher.Decrypt(trimmed)
-		if err != nil {
-			return defaultCfg, fmt.Errorf("解密发布源代理配置失败: %w", err)
-		}
-		raw = dec
 	}
 	var cfg zeroadapter.ReleaseProxyConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -132,41 +115,11 @@ func (h *handlers) saveKernelReleaseProxyConfig(ctx context.Context, cfg zeroada
 	if err != nil {
 		return zeroadapter.ReleaseProxyConfig{}, err
 	}
-	stored := string(encoded)
-	if h.credentialCipher != nil {
-		enc, err := h.credentialCipher.Encrypt(stored)
-		if err != nil {
-			return zeroadapter.ReleaseProxyConfig{}, err
-		}
-		stored = enc
-	}
-	var row model.SystemConfig
-	err = h.db.WithContext(ctx).Where("config_key = ?", kernelReleaseProxyConfigKey).First(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		row = model.SystemConfig{
-			ConfigKey:   kernelReleaseProxyConfigKey,
-			Name:        "内核发布源下载代理",
-			Value:       stored,
-			ValueType:   "string",
-			Description: "面板服务端拉取 Zero 发布版本、清单、校验文件与安装包时使用的专用 HTTP CONNECT / SOCKS5 出口配置（独立于节点管理连接）。",
-			IsPublic:    false,
-			IsSecret:    true,
-			Revision:    1,
-		}
-		if createErr := h.db.WithContext(ctx).Create(&row).Error; createErr != nil {
-			return zeroadapter.ReleaseProxyConfig{}, createErr
-		}
+	if h == nil || h.services == nil {
 		return normalized, nil
 	}
-	if err != nil {
+	if err := h.services.KernelReleaseProxy(h.credentialCipher).Save(ctx, string(encoded)); err != nil {
 		return zeroadapter.ReleaseProxyConfig{}, err
-	}
-	if updErr := h.db.WithContext(ctx).Model(&row).Updates(map[string]any{
-		"value":     stored,
-		"is_secret": true,
-		"revision":  row.Revision + 1,
-	}).Error; updErr != nil {
-		return zeroadapter.ReleaseProxyConfig{}, updErr
 	}
 	return normalized, nil
 }

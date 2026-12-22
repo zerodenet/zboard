@@ -68,7 +68,7 @@ func (k ReleaseCacheKey) flightKey() string {
 }
 
 type releaseFlight struct {
-	wg        sync.WaitGroup
+	done      chan struct{}
 	binary    []byte
 	binarySHA string
 	err       error
@@ -170,28 +170,22 @@ func (c *VerifiedReleaseCache) FetchOrReuse(
 	}
 	if existing, ok := c.flights[fk]; ok {
 		c.flightsMu.Unlock()
-		done := make(chan struct{})
-		go func() {
-			existing.wg.Wait()
-			close(done)
-		}()
 		select {
 		case <-ctx.Done():
 			return nil, "", false, ctx.Err()
-		case <-done:
+		case <-existing.done:
 			if existing.err != nil {
 				return nil, "", false, existing.err
 			}
 			return append([]byte(nil), existing.binary...), existing.binarySHA, true, nil
 		}
 	}
-	flight := &releaseFlight{}
-	flight.wg.Add(1)
+	flight := &releaseFlight{done: make(chan struct{})}
 	c.flights[fk] = flight
 	c.flightsMu.Unlock()
 
 	defer func() {
-		flight.wg.Done()
+		close(flight.done)
 		c.flightsMu.Lock()
 		delete(c.flights, fk)
 		c.flightsMu.Unlock()

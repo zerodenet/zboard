@@ -186,9 +186,16 @@ func NewReleaseHTTPClient(cfg ReleaseProxyConfig, validateURL func(*url.URL) err
 		},
 	}
 
+	var roundTripper http.RoundTripper = transport
 	switch normalized.Mode {
 	case ReleaseProxyModeDirect:
 		transport.Proxy = nil
+		// Honor custom non-*http.Transport stubs injected via http.DefaultTransport in tests.
+		if http.DefaultTransport != nil {
+			if _, isStd := http.DefaultTransport.(*http.Transport); !isStd {
+				roundTripper = http.DefaultTransport
+			}
+		}
 
 	case ReleaseProxyModeHTTP:
 		proxyURL := &url.URL{
@@ -213,27 +220,11 @@ func NewReleaseHTTPClient(cfg ReleaseProxyConfig, validateURL func(*url.URL) err
 		if err != nil {
 			return nil, fmt.Errorf("初始化 SOCKS5 代理失败: %w", err)
 		}
-		if ctxDialer, ok := socksDialer.(proxy.ContextDialer); ok {
-			transport.DialContext = ctxDialer.DialContext
-		} else {
-			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				type dialRes struct {
-					conn net.Conn
-					err  error
-				}
-				ch := make(chan dialRes, 1)
-				go func() {
-					c, e := socksDialer.Dial(network, addr)
-					ch <- dialRes{conn: c, err: e}
-				}()
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case res := <-ch:
-					return res.conn, res.err
-				}
-			}
+		ctxDialer, ok := socksDialer.(proxy.ContextDialer)
+		if !ok {
+			return nil, errors.New("初始化 SOCKS5 代理失败: 拨号器不支持上下文取消")
 		}
+		transport.DialContext = ctxDialer.DialContext
 	}
 
 	clientTimeout := time.Duration(normalized.TimeoutSeconds)*time.Second + 90*time.Second
@@ -243,7 +234,7 @@ func NewReleaseHTTPClient(cfg ReleaseProxyConfig, validateURL func(*url.URL) err
 
 	return &http.Client{
 		Timeout:   clientTimeout,
-		Transport: transport,
+		Transport: roundTripper,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 6 {
 				return errors.New("发布源重定向次数过多")
@@ -387,14 +378,13 @@ func DoSafeReleaseGet(
 	sleepFn := policy.Sleep
 	if sleepFn == nil {
 		sleepFn = func(c context.Context, d time.Duration) error {
-			timer := time.NewTimer(d)
-			defer timer.Stop()
-			select {
-			case <-c.Done():
+			sleepCtx, sleepCancel := context.WithTimeout(c, d)
+			defer sleepCancel()
+			<-sleepCtx.Done()
+			if c.Err() != nil {
 				return c.Err()
-			case <-timer.C:
-				return nil
 			}
+			return nil
 		}
 	}
 

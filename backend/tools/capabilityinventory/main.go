@@ -84,6 +84,7 @@ var explicitWriteOwners = map[string]string{
 	"h.services.SKUCreation.Create":                                                            "commerce",
 	"h.services.SKUUpdate.Update":                                                              "commerce",
 	"h.services.SettingUpdate(h.credentialCipher).Update":                                      "platform",
+	"h.services.KernelReleaseProxy(h.credentialCipher).Save":                                   "platform",
 	"h.services.SiteSettings.Update":                                                           "platform",
 	"h.services.SSHHostTrust.Pin":                                                              "network",
 	"h.services.SystemConfigDefaults.Reconcile":                                                "platform",

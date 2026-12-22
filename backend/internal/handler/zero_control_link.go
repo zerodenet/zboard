@@ -562,6 +562,13 @@ func (s *zeroControlLinkSession) RoundTrip(ctx context.Context, request map[stri
 		}
 		return rewriteControlResponseID(raw, origID), nil
 	case <-s.closed:
+		select {
+		case raw, ok := <-replyCh:
+			if ok {
+				return rewriteControlResponseID(raw, origID), nil
+			}
+		default:
+		}
 		return nil, zeroadapter.ErrControlTransport
 	case <-ctx.Done():
 		return nil, ctx.Err()
