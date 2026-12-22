@@ -30,7 +30,7 @@ frontend/.nuxt
 /deploy/docker/files/
 
 # Workstation-local agent history and intranet operations.
-/AGENTS.md
+/AGENTS.local.md
 /CHANGELOG.md
 /PROJECT_MEMORY.md
 /scripts/sync-intranet.ps1

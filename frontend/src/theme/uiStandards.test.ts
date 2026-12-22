@@ -80,3 +80,62 @@ it('keeps the shared console typography within the same weight scale', () => {
   }
   expect(violations).toEqual([])
 })
+
+type TemplateNode = NonNullable<import('vue/compiler-sfc').SFCTemplateBlock['ast']>['children'][number]
+type TemplateElement = Extract<TemplateNode, { tag: string }>
+
+function attribute(node: TemplateElement, name: string) {
+  for (const prop of node.props) {
+    if ('arg' in prop) {
+      if (prop.name !== 'bind' || !prop.arg || !('content' in prop.arg) || !prop.arg.isStatic || prop.arg.content !== name) continue
+      // Only reject known empty bindings. Component tests cover computed names.
+      const expression = prop.exp?.loc.source.trim() ?? name
+      return /^(?:false|null|undefined|'\s*'|"\s*")$/.test(expression) ? undefined : expression
+    } else if (prop.name === name) {
+      return prop.value?.content.trim() ?? ''
+    }
+  }
+}
+
+function hasName(node: TemplateElement) {
+  return Boolean(attribute(node, 'aria-label') || attribute(node, 'aria-labelledby'))
+}
+
+function unnamedIconButtons(source: string): number[] {
+  const { descriptor, errors } = parse(source)
+  if (errors.length) throw errors[0]
+  const lines: number[] = []
+  function visit(node: TemplateNode) {
+    if (!('tag' in node)) return
+    if (node.tag === 'UiButton' || node.tag === 'ui-button') {
+      const icon = attribute(node, 'icon')
+      // With as-child the link itself can supply the accessible name.
+      const namedLink = attribute(node, 'as-child') !== undefined && node.children.some(child =>
+        'tag' in child && ['a', 'RouterLink', 'router-link'].includes(child.tag) && hasName(child))
+      if (icon !== undefined && !hasName(node) && !namedLink) lines.push(node.loc.start.line)
+    }
+    node.children.forEach(visit)
+  }
+  descriptor.template?.ast?.children.forEach(visit)
+  return lines
+}
+
+it('requires explicit accessible names on icon buttons across the console', () => {
+  const violations = vueFiles(root).flatMap(file =>
+    unnamedIconButtons(readFileSync(file, 'utf8')).map(line =>
+      `${file.slice(root.length + 1)}:${line} UiButton icon needs aria-label or aria-labelledby. A title alone is insufficient.`))
+  expect(violations).toEqual([])
+})
+
+it('checks nested icon controls and accepts labelled links rendered as the button', () => {
+  expect(unnamedIconButtons(`<template>
+    <div><UiButton icon title="刷新" /></div>
+    <ui-button :icon="compact" aria-label=" " />
+    <UiButton icon :aria-label="''" />
+    <UiButton icon :as-child="false"><a aria-label="打开" /></UiButton>
+    <UiButton :icon="false">保存</UiButton>
+    <UiButton icon :aria-label="label" />
+    <UiButton icon as-child><RouterLink aria-labelledby="label" to="/" /></UiButton>
+    <UiButton>保存</UiButton>
+  </template>`)).toEqual([2, 3, 4, 5])
+})

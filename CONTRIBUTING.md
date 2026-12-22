@@ -1,5 +1,13 @@
 # Contributing
 
+## Working with coding agents
+
+Start with [AGENTS.md](AGENTS.md) and the guidance for the affected area
+([backend](backend/AGENTS.md), [frontend](frontend/AGENTS.md)). These files
+are shared repository policy. Keep personal notes in the ignored
+`AGENTS.local.md`. If you have an old private root `AGENTS.md`, move it
+aside before updating your checkout. Never publish local operational history.
+
 ## Development setup
 
 Follow [development guide](https://docs.zerodenet.org/projects/zboard/contributing/development) for the pinned toolchain,
