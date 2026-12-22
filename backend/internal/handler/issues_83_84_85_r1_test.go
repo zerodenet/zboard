@@ -208,7 +208,7 @@ func TestIssue84PendingAndLegacyManagementExitAreNotReportedAsActiveProxy(t *tes
 	}
 
 	// Desired != applied, capability unknown, existing online session: must be pending.
-	view := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalog, buildNodePublishStatus(node))
+	view := h.buildManagementConnectionsView(t.Context(), node, cfg, linkStatus, poolCatalog, h.nodePublishStatus(t.Context(), node))
 	reverse := managementChannelByKey(view, "reverse_control")
 	if reverse == nil {
 		t.Fatal("reverse_control channel missing")
@@ -228,28 +228,55 @@ func TestIssue84PendingAndLegacyManagementExitAreNotReportedAsActiveProxy(t *tes
 	connectedAt := time.Now().UTC()
 	node.KernelState.DesiredConfigSHA256 = strings.Repeat("a", 64)
 	node.KernelState.AppliedConfigSHA256 = strings.Repeat("a", 64)
-	node.KernelState.LastHealthyAt = &appliedAt
+	// A heartbeat is not a publication. Only a matching successful
+	// deployment before this session can prove the exit was applied.
+	heartbeat := connectedAt.Add(time.Minute)
+	node.KernelState.LastHealthyAt = &heartbeat
+	if err := h.db.Omit("KernelState").Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
 	h.controlLinkHub().SetDetourCapability(node.ID, binarySHA, true)
 	linkStatus.ConnectedAt = &connectedAt
-	confirmedView := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalog, buildNodePublishStatus(node))
+	assertPending := func() {
+		t.Helper()
+		view := h.buildManagementConnectionsView(t.Context(), node, cfg, linkStatus, poolCatalog, h.nodePublishStatus(t.Context(), node))
+		if actual := managementChannelByKey(view, "reverse_control"); actual == nil || actual.EffectiveExitState != "pending_confirmation" {
+			t.Fatalf("expected pending confirmation, got %+v", actual)
+		}
+	}
+	assertPending()
+	deployment := model.ProtocolDeployment{NodeID: node.ID, Status: "succeeded", DesiredConfigSHA256: node.KernelState.DesiredConfigSHA256, AppliedConfigSHA256: node.KernelState.AppliedConfigSHA256, FinishedAt: &appliedAt}
+	if err := h.db.Create(&deployment).Error; err != nil {
+		t.Fatal(err)
+	}
+	confirmedView := h.buildManagementConnectionsView(t.Context(), node, cfg, linkStatus, poolCatalog, h.nodePublishStatus(t.Context(), node))
 	confirmed := managementChannelByKey(confirmedView, "reverse_control")
 	if confirmed.EffectiveExitState != "fixed_proxy" || !strings.HasPrefix(confirmed.EffectiveExit, "固定代理 ·") {
 		t.Fatalf("expected confirmed fixed proxy, got %q (%s)", confirmed.EffectiveExitState, confirmed.EffectiveExit)
 	}
 
 	// An existing session predating the applied config is still pending.
-	predating := appliedAt.Add(-10 * time.Minute)
+	linkStatus.ConnectedAt = nil
+	assertPending()
+	predating := appliedAt.Add(-time.Second)
 	linkStatus.ConnectedAt = &predating
-	oldSessionView := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalog, buildNodePublishStatus(node))
+	oldSessionView := h.buildManagementConnectionsView(t.Context(), node, cfg, linkStatus, poolCatalog, h.nodePublishStatus(t.Context(), node))
 	oldSession := managementChannelByKey(oldSessionView, "reverse_control")
 	if oldSession.EffectiveExitState != "pending_confirmation" {
 		t.Fatalf("session predating apply must be pending, got %q (%s)", oldSession.EffectiveExitState, oldSession.EffectiveExit)
 	}
 
+	// A reload after a second save must not reuse the previous deployment.
+	linkStatus.ConnectedAt = &connectedAt
+	if err := h.db.Create(&model.NodeConfigPublish{NodeID: node.ID, NextAttemptAt: now, LeaseUntil: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertPending()
+
 	// Legacy kernel rejects detour: effective exit must be direct compatibility, not proxy.
 	h.controlLinkHub().SetDetourCapability(node.ID, binarySHA, false)
 	linkStatus.ConnectedAt = &connectedAt
-	legacyView := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalog, buildNodePublishStatus(node))
+	legacyView := h.buildManagementConnectionsView(t.Context(), node, cfg, linkStatus, poolCatalog, h.nodePublishStatus(t.Context(), node))
 	legacy := managementChannelByKey(legacyView, "reverse_control")
 	if legacy.EffectiveExitState != "legacy_direct" || !strings.Contains(legacy.EffectiveExit, "旧版兼容方式直连") {
 		t.Fatalf("expected legacy_direct compatibility, got %q (%s)", legacy.EffectiveExitState, legacy.EffectiveExit)
@@ -474,5 +501,26 @@ func TestIssue85ReleaseProxyPasswordInheritsOnlyForSameIdentity(t *testing.T) {
 	changedIdentity := applyReleaseProxyPasswordInheritance(existing, zeroadapter.ReleaseProxyConfig{Mode: "socks5", Scheme: "socks5h", Address: "127.0.0.1:1081", Username: "u"}, false, false)
 	if changedIdentity.Password != "" {
 		t.Fatalf("changed identity test candidate must not inherit password, got %q", changedIdentity.Password)
+	}
+}
+
+func TestIssue84WebhookUsesEventReceiptsNotControlHeartbeats(t *testing.T) {
+	h, _, node := setupIssue83RouteFixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	node.ConnectorLastSeenAt = &now
+	read := func() *managementConnectionChannel {
+		_, view := h.buildNodePolicyAndManagementView(ctx, 1, node, zeroadapter.NodeZeroConfig{}, false)
+		return managementChannelByKey(view, "event_webhook")
+	}
+	if ch := read(); ch == nil || ch.LastSuccessAt != nil || (ch.Online != nil && *ch.Online) {
+		t.Fatalf("heartbeat mistaken for event delivery: %+v", ch)
+	}
+	event := zeroEventEnvelope{EventType: "engine.started", EventID: "start", Sequence: 1, CoreInstanceID: "node-core"}
+	if err := h.observeFairUseEventCoverage(node.ID, event, now); err != nil {
+		t.Fatal(err)
+	}
+	if ch := read(); ch == nil || ch.LastSuccessAt == nil || !ch.LastSuccessAt.Equal(now) || ch.Online == nil || !*ch.Online {
+		t.Fatalf("accepted event not displayed: %+v", ch)
 	}
 }

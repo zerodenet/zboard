@@ -19,3 +19,7 @@ func (s *Services) TouchControlLink(ctx context.Context, nodeID uint, at time.Ti
 func (s *Services) HasPendingNodePublication(ctx context.Context, nodeID uint) (bool, error) {
 	return networkstore.ConnectorActivity{DB: s.Identity.db}.HasPendingNodePublication(ctx, nodeID)
 }
+
+func (s *Services) ConfirmedPublicationTime(ctx context.Context, nodeID uint, digest string) (*time.Time, error) {
+	return networkstore.ConnectorActivity{DB: s.Identity.db}.ConfirmedPublicationTime(ctx, nodeID, digest)
+}

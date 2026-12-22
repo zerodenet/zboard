@@ -19,7 +19,7 @@
         <template #meta>
           <div class="overview-badges">
             <StatusBadge :tone="effectiveSummary?.evidence_mode === 'live_control_link' ? 'success' : 'warning'" data-testid="route-evidence-badge">
-              {{ effectiveSummary?.evidence_mode === 'live_control_link' ? '在线配置核验' : '配置预览（节点未在线）' }}
+              {{ effectiveSummary?.evidence_mode === 'live_control_link' ? '配置预览（管理连接在线）' : '配置预览（节点未在线）' }}
             </StatusBadge>
             <StatusBadge v-if="publishStatus" :tone="publishStatusTone" data-testid="route-publish-status">
               {{ publishStatus.label }}

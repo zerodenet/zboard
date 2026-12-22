@@ -147,16 +147,16 @@ func (h *handlers) buildNodePolicyAndManagementView(
 	}
 	if linkStatus.Online {
 		summary.EvidenceMode = "live_control_link"
-		summary.EvidenceNote = "节点反向控制在线，以下结合当前已保存配置与在线运行状态展示。"
+		summary.EvidenceNote = "以下按已保存的配置展示分流。管理连接在线，实际流量走向请查看连接记录。"
 	} else {
 		summary.EvidenceMode = "config_preview"
-		summary.EvidenceNote = "当前拿不到节点在线运行证据，以下为基于面板配置的生效预览。"
+		summary.EvidenceNote = "尚未确认节点在线，以下仅预览面板已保存的配置。"
 	}
 
 	// Publish status from kernel state / node status. When a save just queued a
 	// new configuration, never report the previous "applied" state as if the
 	// new management exit were already live.
-	publishStatus := buildNodePublishStatus(node)
+	publishStatus := h.nodePublishStatus(ctx, node)
 	if forcePublishQueued && publishStatus.State != "failed" {
 		publishStatus.State = "queued"
 		publishStatus.Label = "已保存并进入发布队列"
@@ -295,11 +295,27 @@ func (h *handlers) buildNodePolicyAndManagementView(
 	}
 
 	// Build management connections view (#84).
-	mgmt := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalogByID, publishStatus)
+	mgmt := h.buildManagementConnectionsView(ctx, node, cfg, linkStatus, poolCatalogByID, publishStatus)
 	return summary, mgmt
 }
 
+func (h *handlers) webhookReceipt(ctx context.Context, nodeID uint) (*time.Time, bool, string) {
+	at, err := h.services.LastNodeEventReceipt(ctx, nodeID)
+	if err != nil {
+		return nil, false, "暂时无法读取事件接收记录，请稍后重试。"
+	}
+	if at == nil {
+		return nil, false, "暂无带序号的事件接收记录。管理连接在线不能证明事件已送达。"
+	}
+	age := time.Since(*at)
+	if age < 0 || age > nodeOnlineWindow {
+		return at, false, "近期未收到带序号的事件，请核对节点的事件投递记录。"
+	}
+	return at, true, "面板近期已收到节点事件。事件独立直连，不受反向控制代理影响。"
+}
+
 func (h *handlers) buildManagementConnectionsView(
+	ctx context.Context,
 	node model.Node,
 	cfg zeroadapter.NodeZeroConfig,
 	linkStatus zeroControlLinkStatus,
@@ -351,9 +367,9 @@ func (h *handlers) buildManagementConnectionsView(
 			case "not_online":
 				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，节点当前未在线，尚未取得新管理链路生效证据", exitLabel)
 			case "capability_unknown":
-				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，但内核 detour 能力尚未确认，暂不视为已生效", exitLabel)
+				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，但尚未确认节点内核是否支持代理", exitLabel)
 			default:
-				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，但尚未确认新管理链路生效；当前在线会话仅证明原链路可达，发布重连并验证前不视为已生效", exitLabel)
+				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置。当前在线会话仅证明原链路可达", exitLabel)
 			}
 		}
 	} else if (publishStatus.State == "queued" || publishStatus.State == "reconciling") && linkStatus.Online {
@@ -383,14 +399,13 @@ func (h *handlers) buildManagementConnectionsView(
 		reversePhase = linkStatus.ControlLink.Phase
 		reverseLastErr = zeroadapter.SanitizeDiagnosticError(linkStatus.ControlLink.LastError)
 	}
-	reverseNote := "由节点 Zero 内核主动拨号连接面板（api.control.connect）。支持单独指定代理池或策略组，不会改动用户业务分流，也不接管宿主机流量。"
+	reverseNote := "节点主动连接面板。切换此出口不影响用户流量或 SSH 救援。"
 	if detourKnown && !detourSupported {
-		reverseNote = "当前节点运行的 Zero 内核暂不支持 api.control.connect.detour，已保持旧版直连行为；升级内核后即可启用代理出口。"
+		reverseNote = "当前内核仅支持直连。升级内核后可为管理连接选择代理。"
 	} else if effectiveExitState == "pending_confirmation" {
-		reverseNote = "配置、现有在线会话探活与新管理出口生效是三件事：现有会话只证明原链路可达，尚未证明新配置的管理出口连通；请发布生效并重连确认后再视为已生效，独立 SSH 恢复通道不受影响。"
+		reverseNote = "请在配置发布、节点重新连接后再检查出口。SSH 救援不受影响。"
 	}
 
-	webhookOnline := node.ConnectorLastSeenAt != nil && time.Since(*node.ConnectorLastSeenAt) <= nodeOnlineWindow
 	sshReady := node.SSHVerifiedAt != nil && strings.TrimSpace(node.SSHHostKeyFingerprint) != ""
 	sshSummary := "未配置或尚未验证 SSH 主机指纹"
 	if sshReady {
@@ -404,6 +419,7 @@ func (h *handlers) buildManagementConnectionsView(
 		maintNote = "建议验证独立 SSH/SCP 救援通道，或升级至支持 maintenance.notify.v1 的 Zero 内核，确保调整代理出口失联时仍可恢复。"
 	}
 
+	webhookAt, webhookRecent, webhookNote := h.webhookReceipt(ctx, node.ID)
 	channels := []managementConnectionChannel{
 		{
 			Channel:            "reverse_control",
@@ -429,9 +445,9 @@ func (h *handlers) buildManagementConnectionsView(
 			DetourSupport:  "unsupported",
 			DetourPolicy:   zeroadapter.ControlLinkDetourPolicyDirect,
 			EffectiveExit:  "直连（独立拨号路径，不受反向控制代理影响）",
-			Online:         &webhookOnline,
-			LastSuccessAt:  node.ConnectorLastSeenAt,
-			Note:           "Zero 当前的 Webhook 事件投递与反向控制为独立拨号路径；切换反向控制代理出口不会改变事件上报路径，也不会展示为已全部代理。",
+			Online:         &webhookRecent,
+			LastSuccessAt:  webhookAt,
+			Note:           webhookNote,
 		},
 		{
 			Channel:        "maintenance_download",
@@ -528,8 +544,10 @@ func evaluateFixedProxyConfirmation(
 	if !linkStatus.Online {
 		return false, "not_online"
 	}
-	if publishStatus.LastPublishedAt != nil && linkStatus.ConnectedAt != nil &&
-		linkStatus.ConnectedAt.Before(publishStatus.LastPublishedAt.Add(-2*time.Second)) {
+	if publishStatus.LastPublishedAt == nil || linkStatus.ConnectedAt == nil {
+		return false, "missing_timestamps"
+	}
+	if linkStatus.ConnectedAt.Before(*publishStatus.LastPublishedAt) {
 		return false, "session_predates_apply"
 	}
 	return true, ""
@@ -558,12 +576,19 @@ func managementExitConfirmationPendingDetail(reason string, publishStatus routeP
 	}
 }
 
-func buildNodePublishStatus(node model.Node) routePolicyPublishStatus {
+func (h *handlers) nodePublishStatus(ctx context.Context, node model.Node) routePolicyPublishStatus {
 	if !node.IsEnabled || networkcap.NodeManagementClosed(node.LifecycleStatus) {
 		return routePolicyPublishStatus{
 			State: "disabled",
 			Label: "节点已停用或处于关闭状态，仅保存配置不自动发布",
 		}
+	}
+	pending, err := h.services.HasPendingNodePublication(ctx, node.ID)
+	if err != nil {
+		return routePolicyPublishStatus{State: "idle", Label: "暂时无法核对发布队列"}
+	}
+	if pending && (node.KernelState == nil || node.KernelState.Status == "healthy") {
+		return routePolicyPublishStatus{State: "queued", Label: "已保存，等待发布完成"}
 	}
 	if node.KernelState == nil {
 		return routePolicyPublishStatus{
@@ -578,7 +603,6 @@ func buildNodePublishStatus(node model.Node) routePolicyPublishStatus {
 		return routePolicyPublishStatus{
 			State:               "reconciling",
 			Label:               "配置发布/核对中",
-			LastPublishedAt:     ks.LastHealthyAt,
 			LastError:           lastErr,
 			AppliedConfigSHA256: ks.AppliedConfigSHA256,
 			DesiredConfigSHA256: ks.DesiredConfigSHA256,
@@ -587,7 +611,6 @@ func buildNodePublishStatus(node model.Node) routePolicyPublishStatus {
 		return routePolicyPublishStatus{
 			State:               "failed",
 			Label:               "最近一次发布或运行异常",
-			LastPublishedAt:     ks.LastHealthyAt,
 			LastError:           lastErr,
 			AppliedConfigSHA256: ks.AppliedConfigSHA256,
 			DesiredConfigSHA256: ks.DesiredConfigSHA256,
@@ -597,15 +620,21 @@ func buildNodePublishStatus(node model.Node) routePolicyPublishStatus {
 			return routePolicyPublishStatus{
 				State:               "queued",
 				Label:               "配置已变更，等待发布生效",
-				LastPublishedAt:     ks.LastHealthyAt,
 				AppliedConfigSHA256: ks.AppliedConfigSHA256,
 				DesiredConfigSHA256: ks.DesiredConfigSHA256,
 			}
 		}
+		if ks.DesiredConfigSHA256 == "" || ks.AppliedConfigSHA256 == "" {
+			return routePolicyPublishStatus{State: "idle", Label: "配置生效情况待确认"}
+		}
+		published, err := h.services.ConfirmedPublicationTime(ctx, node.ID, ks.AppliedConfigSHA256)
+		if err != nil || published == nil {
+			return routePolicyPublishStatus{State: "idle", Label: "尚未核实配置发布记录"}
+		}
 		return routePolicyPublishStatus{
+			LastPublishedAt:     published,
 			State:               "applied",
 			Label:               "已生效",
-			LastPublishedAt:     ks.LastHealthyAt,
 			AppliedConfigSHA256: ks.AppliedConfigSHA256,
 			DesiredConfigSHA256: ks.DesiredConfigSHA256,
 		}
@@ -1207,7 +1236,13 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 			mergedConfig, _ := mergeNodeZeroConfig(node.Config, candidateCL, nil, true, false)
 			now := time.Now().UTC()
 			snap, sErr := h.services.RuntimeConfigurationSource().Load(r.Context(), node.ID, now, h.runtimeCredentialProtocols())
-			if sErr == nil {
+			if sErr != nil {
+				overallOK = false
+				steps = append(steps, managementConnectionTestStep{
+					Key: "config_validation", Label: "配置与代理池独立加载检查", Status: "error",
+					Detail: "无法读取节点配置，暂时无法验证所选出口，请稍后重试。",
+				})
+			} else {
 				snap.NodeConfig = mergedConfig
 				if candidateCL != nil && candidateCL.DetourProxyPoolID != nil && *candidateCL.DetourProxyPoolID > 0 {
 					if poolRec, pErr := h.services.ProxyPoolQueries.Get(r.Context(), claims.UserID, *candidateCL.DetourProxyPoolID); pErr == nil {
@@ -1251,7 +1286,7 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 
 		// Step 2: Live node kernel capability & transport check.
 		linkStatus := h.controlLinkHub().Status(node.ID)
-		publishStatus := buildNodePublishStatus(node)
+		publishStatus := h.nodePublishStatus(r.Context(), node)
 		detourKnown, detourOK := false, false
 		if node.KernelState != nil && node.KernelState.InstalledSHA256 != "" {
 			detourOK, detourKnown = h.controlLinkHub().DetourCapability(node.ID, node.KernelState.InstalledSHA256)
@@ -1329,6 +1364,9 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 		// must never be reported as proof that the candidate proxy works.
 		if candidateCL != nil && candidateCL.EffectiveDetourPolicy() == zeroadapter.ControlLinkDetourPolicyFixedProxy {
 			confirmed, reason := evaluateFixedProxyConfirmation(node, candidateCL, cfg.ControlLink, linkStatus, detourKnown, detourOK, publishStatus)
+			if confirmed && !overallOK {
+				confirmed, reason = false, "probe_failed"
+			}
 			if confirmed {
 				steps = append(steps, managementConnectionTestStep{
 					Key:    "new_link_confirmation",
@@ -1373,22 +1411,17 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 		}
 
 	case "event_webhook":
-		online := node.ConnectorLastSeenAt != nil && time.Since(*node.ConnectorLastSeenAt) <= nodeOnlineWindow
-		overallOK = online
-		detail := "尚未收到节点 Webhook 事件上报。"
-		if node.ConnectorLastSeenAt != nil {
-			detail = fmt.Sprintf("最近一次事件上报时间：%s。Webhook 投递独立直连面板，不经过反向控制代理出口。", node.ConnectorLastSeenAt.UTC().Format(time.RFC3339))
+		at, recent, detail := h.webhookReceipt(r.Context(), node.ID)
+		overallOK = recent
+		status := "warning"
+		if recent {
+			status = "ok"
+		}
+		if at != nil {
+			detail += " 最近接收时间：" + at.UTC().Format(time.RFC3339)
 		}
 		steps = append(steps, managementConnectionTestStep{
-			Key:   "webhook_status",
-			Label: "节点 Webhook 事件上报路径",
-			Status: func() string {
-				if online {
-					return "ok"
-				}
-				return "warning"
-			}(),
-			Detail: detail,
+			Key: "webhook_status", Label: "节点 Webhook 事件上报路径", Status: status, Detail: detail,
 		})
 
 	case "ssh_rescue":

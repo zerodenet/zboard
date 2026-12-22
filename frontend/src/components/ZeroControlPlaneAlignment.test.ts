@@ -513,6 +513,7 @@ describe('Zero control-plane alignment UI components', () => {
 
     await wrapper.get('[data-testid="preview-node-policy"]').trigger('click')
     await flushPromises()
+    expect(wrapper.get('[data-testid="route-evidence-badge"]').text()).toBe('配置预览（管理连接在线）')
     const affected = wrapper.get('[data-testid="preview-affected-inbounds"]').text()
     expect(affected).toContain('VLESS 协议服务 #1（0.0.0.0:443）')
     expect(affected).toContain('VLESS 协议服务 #2（0.0.0.0:8443）')

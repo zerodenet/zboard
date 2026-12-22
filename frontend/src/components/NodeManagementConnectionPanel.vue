@@ -6,7 +6,7 @@
     <div v-if="loading" class="muted">正在加载节点管理连接配置与通道状态…</div>
 
     <template v-else>
-      <UiSection title="管理连接总览（按真实发起端区分）" variant="outlined">
+      <UiSection title="管理连接总览" variant="outlined">
         <div class="channel-grid" data-testid="management-channels-grid">
           <article v-for="ch in channels" :key="ch.channel" class="channel-card" :data-testid="`mgmt-channel-${ch.channel}`">
             <header class="channel-head">
@@ -30,7 +30,7 @@
                 <dd><TimeBadge :value="ch.last_success_at" /></dd>
               </div>
               <div v-if="ch.last_error">
-                <dt>最近失败原因（已脱敏）</dt>
+                <dt>最近失败原因</dt>
                 <dd class="error-inline">{{ ch.last_error }}</dd>
               </div>
             </dl>
@@ -321,7 +321,7 @@ function channelBadgeLabel(ch: ManagementConnectionChannel): string {
     }
   }
   if (ch.channel === 'event_webhook') {
-    return ch.online ? '在线 · 独立直连' : '独立直连（暂不支持代理）'
+    return ch.online ? '近期已收到事件' : '投递待确认'
   }
   return ch.detour_support === 'panel_managed' ? '面板与独立通道管理' : '已配置'
 }

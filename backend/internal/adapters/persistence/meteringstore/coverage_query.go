@@ -1,6 +1,7 @@
 package meteringstore
 
 import (
+	"context"
 	"fmt"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
@@ -96,4 +97,15 @@ func loadCoverage(db *gorm.DB, subscriptionID uint, windowSeconds int, now time.
 		summary.Reason = "all_active_credential_nodes_continuous"
 	}
 	return summary, nil
+}
+
+// LastNodeEventReceipt is the receive time of an accepted sequenced event.
+// Reverse control heartbeats never update the event coverage record.
+func LastNodeEventReceipt(ctx context.Context, db *gorm.DB, nodeID uint) (*time.Time, error) {
+	var row CoverageRecord
+	err := db.WithContext(ctx).Select("last_received_at").Where("node_id = ?", nodeID).Limit(1).Find(&row).Error
+	if err != nil || row.LastReceivedAt.IsZero() {
+		return nil, err
+	}
+	return &row.LastReceivedAt, nil
 }

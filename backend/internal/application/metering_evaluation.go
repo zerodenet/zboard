@@ -22,3 +22,7 @@ func (s *Services) ObserveFairUseCoverage(ctx context.Context, event metering.No
 func ProjectFairUseCoverage(tx *gorm.DB, events []metering.NodeCoverageEvent) error {
 	return meteringstore.ProjectCoverageBatch(tx, events)
 }
+
+func (s *Services) LastNodeEventReceipt(ctx context.Context, nodeID uint) (*time.Time, error) {
+	return meteringstore.LastNodeEventReceipt(ctx, s.Identity.db, nodeID)
+}

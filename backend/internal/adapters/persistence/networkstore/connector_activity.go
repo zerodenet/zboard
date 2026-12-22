@@ -98,3 +98,13 @@ func (s ConnectorActivity) HasPendingNodePublication(ctx context.Context, nodeID
 	}
 	return count > 0, nil
 }
+
+// ConfirmedPublicationTime excludes heartbeats, SSH checks and deployments of
+// other configurations, all of which can be newer than the active connection.
+func (s ConnectorActivity) ConfirmedPublicationTime(ctx context.Context, nodeID uint, digest string) (*time.Time, error) {
+	var deployment model.ProtocolDeployment
+	err := s.DB.WithContext(ctx).Select("finished_at").
+		Where("node_id = ? AND status = ? AND desired_config_sha256 = ? AND applied_config_sha256 = ?", nodeID, "succeeded", digest, digest).
+		Order("id DESC").Limit(1).Find(&deployment).Error
+	return deployment.FinishedAt, err
+}
