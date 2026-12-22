@@ -35,7 +35,7 @@ function actionControlCount(source: string): number {
 describe('administration table row actions', () => {
   // Account pages expose their frequent actions directly; this contract
   // governs administration tables and the shared components they consume.
-  const files = sourceRoots.flatMap(vueFiles).filter(file => !file.includes('/views/account/'))
+  const files = sourceRoots.flatMap(vueFiles).filter(file => !file.replace(/\\/g, '/').includes('/views/account/'))
 
   it('routes every multi-action table cell through the shared RowActions component', () => {
     const violations: string[] = []
@@ -54,7 +54,7 @@ describe('administration table row actions', () => {
 
   it('does not reintroduce wrapping page-local action groups', () => {
     const violations = files
-      .filter(file => !file.endsWith('/RowActions.vue'))
+      .filter(file => !file.replace(/\\/g, '/').endsWith('/RowActions.vue'))
       .filter(file => actionCellBodies(readFileSync(file, 'utf8')).some(body => /inline-actions|action-buttons|table-actions/.test(body)))
       .map(file => file.replace(`${process.cwd()}/`, ''))
 

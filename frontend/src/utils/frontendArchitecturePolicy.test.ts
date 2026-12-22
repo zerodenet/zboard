@@ -206,7 +206,7 @@ describe('frontend architecture policy', () => {
   it('prevents private native controls and tables from bypassing shared contracts', () => {
     const violations = [...vueFiles(viewsRoot), ...vueFiles(componentsRoot)].flatMap(path => {
       const source = readFileSync(path, 'utf8')
-      const file = relative(sourceRoot, path)
+      const file = relative(sourceRoot, path).replace(/\\/g, '/')
       const issues: string[] = []
       const isSharedControl = ['components/UiInput.vue', 'components/UiTextarea.vue', 'components/UiNumberInput.vue', 'components/UiFileUpload.vue'].includes(file) || file.startsWith('components/ui/')
       if (/<(?:input|textarea|select)\b/.test(source) && !isSharedControl) issues.push(`${file}: native form control`)
