@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -822,20 +823,12 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 	// Compute effective rule order (custom -> system -> default).
 	summary, _ := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, proposedCfg, false)
 	order := 1
-	affectedInbounds := map[string]bool{}
-	allInboundsAffected := false
+	affectedInbounds, allInboundsAffected := changedRouteInbounds(existingCfg.RoutePolicy, proposedCfg.RoutePolicy)
 	if proposedCfg.RoutePolicy != nil {
 		for i, rule := range proposedCfg.RoutePolicy.Rules {
 			name := strings.TrimSpace(rule.Name)
 			if name == "" {
 				name = fmt.Sprintf("自定义规则 #%d", i+1)
-			}
-			if tags, restricted := inboundConstraintFromRouteCondition(rule.Condition); restricted {
-				for tag := range tags {
-					affectedInbounds[tag] = true
-				}
-			} else {
-				allInboundsAffected = true
 			}
 			resp.EffectiveRuleOrder = append(resp.EffectiveRuleOrder, routePolicyPreviewRule{
 				Order:     order,
@@ -880,6 +873,40 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 	resp.ImpactScope.AffectedInbounds = append(resp.ImpactScope.AffectedInbounds, affectedTags...)
 
 	OK(w, resp)
+}
+
+// A rule can stop matching an inbound when it is changed, moved or deleted.
+// Compare both sides in evaluation order, but render only the proposed rules.
+func changedRouteInbounds(before, after *zeroadapter.NodeRoutePolicy) (map[string]bool, bool) {
+	if before == nil {
+		before = &zeroadapter.NodeRoutePolicy{}
+	}
+	if after == nil {
+		after = &zeroadapter.NodeRoutePolicy{}
+	}
+	affected := map[string]bool{}
+	if before.DNSDefaultServer != after.DNSDefaultServer || before.ASNDatabase != after.ASNDatabase ||
+		!reflect.DeepEqual(before.DNSServers, after.DNSServers) || !reflect.DeepEqual(before.DNSDispatch, after.DNSDispatch) {
+		return affected, true
+	}
+	for i := 0; i < max(len(before.Rules), len(after.Rules)); i++ {
+		if i < len(before.Rules) && i < len(after.Rules) && reflect.DeepEqual(before.Rules[i], after.Rules[i]) {
+			continue
+		}
+		for _, policy := range []*zeroadapter.NodeRoutePolicy{before, after} {
+			if i >= len(policy.Rules) {
+				continue
+			}
+			tags, restricted := inboundConstraintFromRouteCondition(policy.Rules[i].Condition)
+			if !restricted {
+				return affected, true
+			}
+			for tag := range tags {
+				affected[tag] = true
+			}
+		}
+	}
+	return affected, false
 }
 
 // inboundConstraintFromRouteCondition reports whether a rule condition can

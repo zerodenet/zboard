@@ -186,6 +186,22 @@ func TestIssue83And84RoutePolicyIsolationPreviewAndManagementConnections(t *test
 		t.Fatalf("route-only update unexpectedly altered control_link: %+v", parsedCfg.ControlLink)
 	}
 
+	// Removing a saved domain rule can change routing for every active inbound.
+	remove := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/route-policy/preview", node.ID),
+		strings.NewReader(`{"route_policy":{"rules":[],"dns_dispatch":[]}}`))
+	remove.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.NodeRoutePolicyPreviewHandler(rec, remove)
+	var removal struct {
+		Data routePolicyPreviewResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &removal); err != nil || rec.Code != http.StatusOK || !removal.Data.Valid {
+		t.Fatalf("preview removal failed: %d %v %s", rec.Code, err, rec.Body.String())
+	}
+	if tags := removal.Data.ImpactScope.AffectedInbounds; len(tags) != 1 || tags[0] != fmt.Sprintf("endpoint-%d", ep.ID) {
+		t.Fatalf("deleting the saved rule should affect the active inbound, got %v", tags)
+	}
+
 	// 4. Updating ONLY control_link with fixed_proxy detour_proxy_pool_id preserves route_policy!
 	clOnlyPut := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/nodes/%d/route-policy", node.ID), bytes.NewBufferString(fmt.Sprintf(`{
 		"control_link": {
@@ -430,5 +446,24 @@ func TestIssue85UnreadableProxyDoesNotOverwriteOrProbeDirectly(t *testing.T) {
 	}
 	if raw, found, err := store.Load(context.Background()); err != nil || !found || raw != broken {
 		t.Error("unreadable configuration overwritten")
+	}
+}
+
+func TestIssue83ImpactedInboundsCompareSavedAndProposedRules(t *testing.T) {
+	policy := func(tag string) *zeroadapter.NodeRoutePolicy {
+		return &zeroadapter.NodeRoutePolicy{Rules: []zeroadapter.NodeRouteRule{{
+			Condition: map[string]any{"type": "inbound", "values": []string{tag}},
+		}}}
+	}
+	before, after := policy("endpoint-1"), policy("endpoint-2")
+	if tags, all := changedRouteInbounds(before, policy("endpoint-1")); all || len(tags) != 0 {
+		t.Fatalf("unchanged policy reported impact: %v all=%v", tags, all)
+	}
+	if tags, all := changedRouteInbounds(before, after); all || len(tags) != 2 || !tags["endpoint-1"] || !tags["endpoint-2"] {
+		t.Fatalf("moved rule must include both inbounds: %v all=%v", tags, all)
+	}
+	after.ASNDatabase = "/example/asn.mmdb"
+	if _, all := changedRouteInbounds(before, after); !all {
+		t.Fatal("shared ASN database change must include all inbounds")
 	}
 }
