@@ -24,6 +24,8 @@ const button = defineComponent({ template: '<button><slot /></button>' })
 const modal = defineComponent({ props: ['open'], template: '<section v-if="open"><slot /><slot name="footer" :request-close="() => {}" /></section>' })
 let view: VueWrapper | undefined, captured = ''
 beforeEach(() => {
+  // Check restoration before the independent 450 ms live preview debounce fires.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks(); sessionStorage.clear(); clearReauthenticationDrafts(); captured = ''
   state.app = { token: 'verified', user: { id: 1 }, isAdmin: true, reauthRequired: false, sessionEpoch: 0 }
   vi.mocked(fetchNavigation).mockResolvedValue({ revision: 1, nodes: [], page_available: true })
@@ -33,7 +35,7 @@ beforeEach(() => {
   vi.mocked(fetchManagedRuleSetContent).mockImplementation(async () => content() as any)
   vi.mocked(fetchManagedRuleSetsPage).mockImplementation(async () => ({ items: [rule()], total: 1 }) as any)
 })
-afterEach(() => { view?.unmount(); view = undefined; clearReauthenticationDrafts() })
+afterEach(() => { view?.unmount(); view = undefined; clearReauthenticationDrafts(); vi.useRealTimers() })
 async function open(kind: 'template' | 'rule', path?: string) {
   const base = kind === 'template' ? '/admin/subscription-templates' : '/admin/subscription-templates/rule-sets'
   const component = kind === 'template' ? SubscriptionTemplates : SubscriptionRuleSets

@@ -116,6 +116,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import type { AdminNodeListItem } from '../api/client'
 import { formatExactDateTime } from '../utils/format'
 import {
+  compareZeroVersions,
   compactZeroBuildTag,
   compactZeroVersion,
   normalizeFullZeroVersion,
@@ -154,12 +155,6 @@ const runningInfo = computed(() => {
     return {
       version: normalizeFullZeroVersion(props.node.version),
       source: '节点心跳上报',
-    }
-  }
-  if (props.node.kernel_state?.service_status === 'active' && props.node.kernel_state?.installed_version && props.node.kernel_state?.last_detected_at) {
-    return {
-      version: normalizeFullZeroVersion(props.node.kernel_state.installed_version),
-      source: '最近一次检测确认运行',
     }
   }
   return { version: '', source: '' }
@@ -234,19 +229,16 @@ interface AnomalyInfo {
 
 const anomaly = computed<AnomalyInfo | null>(() => {
   const state = props.node.kernel_state
-  const status = state?.status || (props.node.control_link_online ? 'healthy' : 'unknown')
+  const status = state?.status || 'unknown'
   if (status === 'healthy') return null
 
   const phase = state?.phase || 'idle'
-  const phaseLabel = phaseLabels[phase] || phase
+  const phaseLabel = phaseLabels[phase] || '阶段待核对'
   const occurredAt = state?.updated_at || state?.last_detected_at || null
   const occurredText = occurredAt ? formatExactDateTime(occurredAt) : '未知（尚未产生检测记录）'
   const sanitizedError = sanitizeKernelError(state?.last_error)
-  const stillRunningOld = Boolean(
-    props.node.control_link_online ||
-    props.node.connector_online ||
-    state?.service_status === 'active',
-  )
+  const down = state?.service_status === 'inactive' || state?.service_status === 'failed'
+  const active = state?.service_status === 'active'
 
   if (status === 'rollback_failed') {
     return {
@@ -257,7 +249,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
       phaseLabel,
       occurredText,
       reason: sanitizedError || '升级失败且自动回滚未能确认恢复健康，已锁定该节点的后续维护操作。',
-      impact: stillRunningOld ? '节点可能仍处于不稳定或降级状态，新升级与配置发布已暂停。' : '当前服务可能不可用，且新的升级与配置下发已暂停。',
+      impact: '服务恢复情况待核对，新升级与配置发布已暂停。',
       nextStep: '请登录宿主机确认 Zero 运行状态并执行 sudo zboard-zero-manage repair-confirm，再在内核页点击「确认已修复并复检」。',
     }
   }
@@ -271,42 +263,35 @@ const anomaly = computed<AnomalyInfo | null>(() => {
       phaseLabel,
       occurredText,
       reason: sanitizedError || '维护通知确认或验收连接中断，尚缺最终执行回执。',
-      impact: stillRunningOld ? '节点当前仍有连接活动，但在核对完成前不会重复派发新任务。' : '无法确认当前服务是否已恢复，后续维护已暂停。',
+      impact: '无法确认当前服务是否已恢复，后续维护已暂停。',
       nextStep: '进入「内核」分区点击「核对维护结果」，按原操作号复核宿主机实际状态。',
     }
   }
 
-  if (status === 'failed') {
-    if (stillRunningOld) {
-      return {
-        shortLabel: '升级失败·旧版运行',
-        headline: '上次升级失败，旧版本仍运行',
-        tone: 'warning',
-        icon: 'alert',
-        phaseLabel,
-        occurredText,
-        reason: sanitizedError || '目标版本切换或验收未通过，已保留或回退至旧版本继续运行。',
-        impact: '旧版本内核仍在正常承载流量，当前业务未中断，但目标版本尚未生效。',
-        nextStep: '查看脱敏错误与操作记录排查原因后，可在「内核」分区重试升级或检查下载源连通性。',
-      }
-    }
+  if (status === 'failed' && !down) {
+    const running = runningVersion.value
+    const target = desiredVersion.value
+    const older = active && compareZeroVersions(running, target) < 0
+    const versionNote = !running ? '运行版本未知。'
+      : !target ? '未记录目标版本。'
+      : running === target ? '上报的运行版本与目标版本一致。'
+      : '上报的运行版本与目标版本不同。'
     return {
-      shortLabel: '当前服务不可用',
-      headline: '内核操作失败，当前服务不可用',
-      tone: 'danger',
+      shortLabel: older ? '升级失败·旧版运行' : '操作失败·待核对',
+      headline: older ? '上次升级失败，旧版本仍运行' : '内核操作失败，运行情况待核对',
+      tone: 'warning',
       icon: 'alert',
       phaseLabel,
       occurredText,
-      reason: sanitizedError || '安装或升级失败，且未检测到运行中的 Zero 服务。',
-      impact: '该节点当前无法正常承载协议流量，需要尽快恢复。',
-      nextStep: props.node.ssh_verified_at
-        ? '请前往「内核」分区执行修复/回滚，或运行快速诊断。'
-        : '当前未验证 SSH 且反向控制离线，请在宿主机运行 sudo zboard-zero-manage start 或重新验证 SSH 后修复。',
+      reason: sanitizedError || '上次内核操作未通过检查，请查看操作记录。',
+      impact: older
+        ? '目标版本未生效，旧版本能否正常转发流量仍需验证。'
+        : versionNote + (active ? '检测到服务正在运行。' : '服务状态待核对。') + '尚未确认业务流量能否正常转发。',
+      nextStep: '在「内核」中点击「检测内核」，核对运行版本和服务状态，再测试受影响的线路。',
     }
   }
 
-  if (status === 'degraded') {
-    const down = state?.service_status === 'inactive' || state?.service_status === 'failed'
+  if (status === 'degraded' || (status === 'failed' && down)) {
     return {
       shortLabel: down ? '当前服务不可用' : '运行异常',
       headline: down ? '当前服务不可用' : 'Zero 内核运行异常',
@@ -345,7 +330,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
       phaseLabel,
       occurredText,
       reason: sanitizedError || '节点拒绝或未能应用最新下发的协议/路由配置。',
-      impact: stillRunningOld ? '节点通常仍保留旧配置运行，但最新修改尚未生效。' : '节点服务可能未按预期监听，需立即检查。',
+      impact: '请核对实际生效的配置和监听端口，确认哪些线路受影响。',
       nextStep: '查看操作记录中的错误详情并修正配置后重新发布。',
     }
   }

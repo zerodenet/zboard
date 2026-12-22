@@ -165,6 +165,7 @@ describe('Issue #81: node list version, connection status, anomaly and heartbeat
     await flushPromises()
     const dialogText = document.body.querySelector('.info-popover-panel')?.textContent || ''
     expect(dialogText).toContain('上次升级失败，旧版本仍运行')
+    expect(dialogText).not.toContain('业务未中断')
     expect(dialogText).not.toContain('deadbeef')
     expect(dialogText).not.toContain('eyJhbGciOiJIUzI1NiJ9')
 
@@ -206,10 +207,54 @@ describe('Issue #81: node list version, connection status, anomaly and heartbeat
     expect(wUnknown.text()).toContain('维护待核对')
   })
 
+  it.each([
+    ['unknown', true, '0.0.3-dev.202612191457', '与目标版本一致'],
+    ['unknown', false, '', '运行版本未知'],
+    ['active', false, '', '运行版本未知'],
+    ['unknown', true, '0.0.3-dev.202612180100', '服务状态待核对'],
+    ['inactive', false, '', '当前服务不可用'],
+    ['failed', false, '', '当前服务不可用'],
+  ] as const)('reports failed verification using service %s and heartbeat %s / %s', async (service, online, version, expected) => {
+    const node = makeNode({
+      control_link_online: false, connector_online: online, version,
+      kernel_state: {
+        ...makeNode().kernel_state!, status: 'failed', phase: 'verifying',
+        service_status: service, desired_version: '0.0.3-dev.202612191457',
+        last_error: 'verification failed {"token":"secretJSON"} password="secret Phrase" https://operator:secretURL@host.test/file?sig=signatureValue',
+      },
+    })
+    const wrapper = track(mount(NodeVersionCell, {
+      attachTo: document.body,
+      props: { node, operationLogTo: '/admin/operation-logs' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    }))
+    await wrapper.get('.kernel-anomaly-pill').trigger('click')
+    await flushPromises()
+    const detail = document.body.querySelector('.info-popover-panel')?.textContent
+    expect(detail).toContain(expected)
+    expect(detail).toContain('verification failed')
+    expect(detail).not.toMatch(/旧版|未中断|secret|Phrase|operator|signatureValue/)
+    if (service === 'unknown' || service === 'active') {
+      expect(wrapper.text()).toContain('待核对')
+      expect(detail).toContain('检测内核')
+      expect(detail).not.toContain('服务不可用')
+    }
+  })
+
+  it.each([
+    '{"token":"hideMe","password":"some hideMe, value"}',
+    "password='quoted hideMe!'",
+    'https://hideMe:hideMe@example.com/download',
+    'Authorization: Bearer hideMe',
+  ])('removes credentials from %s', (value) => {
+    expect(sanitizeKernelError(value)).not.toContain('hideMe')
+  })
+
   it('explains reporting online without control link, SSH unconfigured/unverified/verified caveats', async () => {
     const node = makeNode({
       connector_online: true,
       control_link_online: false,
+      control_link_phase: 'internal_phase_sample',
       ssh_configured: true,
       ssh_verified_at: undefined,
     })
@@ -225,6 +270,7 @@ describe('Issue #81: node list version, connection status, anomaly and heartbeat
     await buttons[1].trigger('click')
     await flushPromises()
     expect(document.body.querySelector('.info-popover-panel')?.textContent).toContain('不代表节点离线')
+    expect(document.body.querySelector('.info-popover-panel')?.textContent).not.toContain('internal_phase_sample')
     await buttons[1].trigger('keydown', { key: 'Escape' })
     await flushPromises()
 

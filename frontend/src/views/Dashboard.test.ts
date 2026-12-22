@@ -61,13 +61,15 @@ function deferred<T>() { let resolve!: (value:T)=>void; const promise=new Promis
 let view:VueWrapper|undefined
 beforeEach(()=>{
  vi.resetAllMocks()
+ // A slow render must not count a background poll as a manual refresh.
+ vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
  vi.mocked(fetchDashboardStatistics).mockResolvedValue({...structuredClone(facts), traffic: facts.service})
  vi.mocked(fetchDashboardCurrent).mockResolvedValue({...structuredClone(facts), active_subscriptions: facts.business.active_subscriptions})
  vi.mocked(fetchDashboardTrend).mockResolvedValue({period:facts.period,trend:[],as_of:facts.as_of,currency:"CNY",mixed_currency:false})
  vi.mocked(fetchDashboardTrafficRankings).mockResolvedValue({period:facts.period,nodes:[{id:1,name:'Node HK',traffic_bytes:1000,previous_traffic_bytes:500}],users:[{id:2,name:'test@example.test',traffic_bytes:2000,previous_traffic_bytes:0}],as_of:facts.as_of})
  vi.mocked(fetchProtocolDeployments).mockResolvedValue({items:[]} as any)
 })
-afterEach(()=>{view?.unmount();view=undefined;document.body.innerHTML=''})
+afterEach(()=>{view?.unmount();view=undefined;vi.useRealTimers();document.body.innerHTML=''})
 async function open() {
  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)*',component:{template:'<div />'}}]});await router.push('/admin');await router.isReady()
  view=mount(Dashboard,{attachTo:document.body,global:{plugins:[router],components:{UiSection,UiMetricStrip,PageRefreshButton}}});await flushPromises();return view
@@ -222,18 +224,15 @@ it('keeps service status on statistics failure and retries only the failed secti
  expect(fetchDashboardCurrent).toHaveBeenCalledOnce()
 })
 it('polls current state while history is stalled and stops on unmount', async () => {
- vi.useFakeTimers()
- try {
-  vi.mocked(fetchDashboardStatistics).mockReturnValue(new Promise(() => {}))
-  vi.mocked(fetchDashboardTrend).mockReturnValue(new Promise(() => {}))
-  await open()
-  await vi.advanceTimersByTimeAsync(3_001)
-  expect(fetchDashboardCurrent).toHaveBeenCalledTimes(2)
-  expect(fetchDashboardStatistics).toHaveBeenCalledOnce()
-  view!.unmount(); view=undefined
-  await vi.advanceTimersByTimeAsync(30_000)
-  expect(fetchDashboardCurrent).toHaveBeenCalledTimes(2)
- } finally { vi.useRealTimers() }
+ vi.mocked(fetchDashboardStatistics).mockReturnValue(new Promise(() => {}))
+ vi.mocked(fetchDashboardTrend).mockReturnValue(new Promise(() => {}))
+ await open()
+ await vi.advanceTimersByTimeAsync(3_001)
+ expect(fetchDashboardCurrent).toHaveBeenCalledTimes(2)
+ expect(fetchDashboardStatistics).toHaveBeenCalledOnce()
+ view!.unmount(); view=undefined
+ await vi.advanceTimersByTimeAsync(30_000)
+ expect(fetchDashboardCurrent).toHaveBeenCalledTimes(2)
 })
 
 it('renders independent trend amounts and currency while business statistics are pending', async () => {

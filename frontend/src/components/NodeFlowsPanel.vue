@@ -1,6 +1,6 @@
 <template>
   <section class="node-flows-panel">
-    <PageAlert v-if="error" tone="danger" title="流观测读取失败">{{ error }}</PageAlert>
+    <PageAlert v-if="error" tone="danger" title="读取连接记录失败">{{ error }}</PageAlert>
     <TransientFeedback :success="message" success-title="设备策略已更新" />
     <PageAlert v-if="snapshot?.partial" tone="warning" title="部分实时查询失败">当前列表可能不完整，请刷新后重试。</PageAlert>
     <PageAlert v-else-if="snapshot?.source === 'event_cache'" tone="warning" title="实时连接不可用">当前仅显示控制面事件缓存，列表为空时仍可能有活跃连接。</PageAlert>
@@ -65,7 +65,7 @@
       ]"
     />
 
-    <div v-if="loading && !snapshot" class="muted">正在从节点读取流观测与设备视图…</div>
+    <div v-if="loading && !snapshot" class="muted">正在读取节点的连接和设备…</div>
 
     <template v-else-if="viewTab === 'devices'">
       <DataTable v-if="snapshot?.devices.length" caption="按来源 MAC 聚合的局域网设备流量与策略视图" :row-count="snapshot.devices.length" :min-width="0">
@@ -97,7 +97,7 @@
             <td>
               <div v-if="device.policy_actions.length" class="policy-tags">
                 <StatusBadge v-for="action in device.policy_actions" :key="action" :tone="action === 'reject' ? 'danger' : action === 'direct' ? 'success' : 'info'">
-                  {{ action }}
+                  {{ outboundName(action) }}
                 </StatusBadge>
               </div>
               <span v-else class="muted">默认规则</span>
@@ -149,7 +149,7 @@
                       <RouterLink
                         v-if="resolvedIdentity(flow).user_id"
                         class="flow-entity-link"
-                        :to="{ path: '/admin/users', query: { q: resolvedIdentity(flow).account_alias || String(resolvedIdentity(flow).user_id) } }"
+                        :to="{ path: '/admin/users', query: { user: String(resolvedIdentity(flow).user_id) } }"
                       >{{ resolvedIdentity(flow).account_alias || `账号 #${resolvedIdentity(flow).user_id}` }}</RouterLink>
                       <strong v-else>{{ resolvedIdentity(flow).account_alias || resolvedIdentity(flow).label }}</strong>
                       <StatusBadge v-if="resolvedIdentity(flow).credential_state === 'rotated'" tone="warning">已轮换凭据</StatusBadge>
@@ -160,7 +160,7 @@
                       <RouterLink
                         v-if="resolvedIdentity(flow).subscription_id"
                         class="flow-sub-link"
-                        :to="{ path: '/admin/subscriptions', query: { q: String(resolvedIdentity(flow).subscription_id) } }"
+                        :to="{ path: '/admin/subscriptions', query: { subscription: String(resolvedIdentity(flow).subscription_id) } }"
                       >订阅 #{{ resolvedIdentity(flow).subscription_id }}</RouterLink>
                       <span v-if="resolvedIdentity(flow).plan_name" class="muted">{{ resolvedIdentity(flow).plan_name }}</span>
                     </div>
@@ -349,11 +349,10 @@ const inboundFilterOptions = computed(() => {
   for (const flow of all) {
     const tag = flow.inbound_tag?.trim()
     if (!tag || seen.has(tag)) continue
-    const label = flow.route?.rule_name ? `${flow.route.rule_name} (${tag})` : tag
-    seen.set(tag, label)
+    seen.set(tag, routeTitle(flow))
   }
   if (inboundFilter.value && !seen.has(inboundFilter.value)) {
-    seen.set(inboundFilter.value, inboundFilter.value)
+    seen.set(inboundFilter.value, inboundName(inboundFilter.value))
   }
   return [
     { label: '全部入站 / 线路', value: '' },
@@ -362,15 +361,7 @@ const inboundFilterOptions = computed(() => {
 })
 
 function matchesLocalFilters(flow: FlowRecord): boolean {
-  const inNeedle = inboundFilter.value.trim().toLowerCase()
-  if (inNeedle) {
-    const tag = (flow.inbound_tag || '').toLowerCase()
-    const rule = (flow.route?.rule_name || '').toLowerCase()
-    const label = (flow.route?.label || '').toLowerCase()
-    if (tag !== inNeedle && !tag.includes(inNeedle) && !rule.includes(inNeedle) && !label.includes(inNeedle)) {
-      return false
-    }
-  }
+  if (inboundFilter.value && flow.inbound_tag?.trim() !== inboundFilter.value) return false
   const subRaw = subscriptionFilter.value.trim()
   if (subRaw) {
     const subID = resolvedIdentity(flow).subscription_id
@@ -414,8 +405,8 @@ const sourceTone = computed<'success' | 'info' | 'neutral'>(() => {
 
 const sourceLabel = computed(() => {
   if (snapshot.value?.source === 'control_link') return '实时来源：反向控制通道'
-  if (snapshot.value?.source === 'ssh_control_socket') return '实时来源：SSH 控制套接字'
-  return '来源：控制面事件流缓存'
+  if (snapshot.value?.source === 'ssh_control_socket') return '实时来源：SSH 查询'
+  return '来源：面板缓存'
 })
 
 function resolvedIdentity(flow: FlowRecord): FlowIdentity {
@@ -425,7 +416,7 @@ function resolvedIdentity(flow: FlowRecord): FlowIdentity {
     return {
       status: 'unauthenticated_forward',
       label: '仅转发，本机未认证用户',
-      reason: '该连接经由四层端口转发或入口转发进入，当前节点不解析用户凭据；最终用户认证发生在落地节点。',
+      reason: '该连接经由四层端口转发或入口转发进入，当前节点只做转发，用户可能在落地节点认证。',
     }
   }
   if (!flow.auth?.principal_key && !flow.auth?.principal && !flow.auth?.user) {
@@ -452,9 +443,9 @@ function identityTone(status: FlowIdentityStatus): 'info' | 'warning' | 'danger'
 function identityShortHint(identity: FlowIdentity): string {
   switch (identity.status) {
     case 'unauthenticated_forward':
-      return '用户认证发生在落地节点'
+      return '用户可能在落地节点认证'
     case 'kernel_unreported':
-      return '未上报认证凭据字段'
+      return '无法确认是哪位用户'
     case 'credential_unmatched':
       return '未匹配到本机订阅凭据'
     case 'ambiguous':
@@ -467,10 +458,27 @@ function identityShortHint(identity: FlowIdentity): string {
   }
 }
 
+function inboundName(tag?: string): string {
+  const match = /^(port-forward|entry|endpoint)-(\d+)$/.exec(tag || '')
+  if (!match) return tag ? '其他入站' : '入站未上报'
+  const name = match[1] === 'port-forward' ? '端口转发' : match[1] === 'entry' ? '转发入口' : '协议服务'
+  return name + ' #' + match[2]
+}
+
 function routeTitle(flow: FlowRecord): string {
-  if (flow.route?.rule_name) return flow.route.rule_name
-  if (flow.route?.label) return flow.route.label
-  return flow.inbound_tag || '未知入站'
+  const route = flow.route
+  if (route?.rule_name) return route.rule_name
+  if (route?.label && route.label !== flow.inbound_tag && route.kind !== 'unknown') return route.label
+  return inboundName(flow.inbound_tag)
+}
+
+function outboundName(value?: string): string {
+  switch (value) {
+    case 'direct': return '直连'
+    case 'reject': return '拒绝'
+    case 'proxy': return '代理'
+    default: return value ? '其他（见详情）' : '未上报'
+  }
 }
 
 function routeSubtitle(flow: FlowRecord): string {
@@ -480,7 +488,7 @@ function routeSubtitle(flow: FlowRecord): string {
   const targetPort = flow.route?.target_port || flow.destination?.port
   if (targetHost) parts.push(`→ ${formatEndpoint(targetHost, targetPort)}`)
   const outbound = flow.route?.outbound_label || flow.outbound_tag || flow.rule_action
-  if (outbound) parts.push(`出站 ${outbound}`)
+  parts.push('出站 ' + outboundName(outbound))
   return parts.join(' · ')
 }
 
@@ -491,7 +499,7 @@ function flowStateLabel(state?: string): string {
     closed: '已关闭',
     completed: '已完成',
   }
-  return map[state || ''] || state || '未知'
+  return map[state || ''] || '未知'
 }
 
 function flowStateTone(state?: string): 'success' | 'info' | 'neutral' {

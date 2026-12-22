@@ -59,10 +59,6 @@
               <dt>最近确认</dt>
               <dd class="mono">{{ controlLinkConfirmedText }}</dd>
             </div>
-            <div v-if="node.control_link_phase">
-              <dt>链路阶段</dt>
-              <dd class="mono">{{ node.control_link_phase }}</dd>
-            </div>
           </dl>
           <p class="signal-impact">{{ controlLinkImpact }}</p>
           <div class="signal-actions">
@@ -135,10 +131,10 @@ const connectorConfirmedText = computed(() =>
 )
 const connectorImpact = computed(() => {
   if (props.node.connector_online && !props.node.control_link_online) {
-    return '节点仍在正常上报心跳与流量；即使反向控制通道未建立，节点上报依然有效，不代表节点离线。'
+    return '已收到节点心跳。反向控制尚未建立，不代表节点离线。'
   }
   if (props.node.connector_online) {
-    return '节点心跳与流量上报正常。'
+    return '已收到节点心跳。实际流量请查看连接记录。'
   }
   if (props.node.connector_last_seen_at) {
     return '已超过在线窗口未收到节点上报；若反向控制仍在线可排查上报通道，否则请检查节点网络或服务状态。'
@@ -151,16 +147,16 @@ const controlLinkConfirmedAt = computed(
   () => props.node.control_link_health_updated_at || props.node.control_link_connected_at || null,
 )
 const controlLinkConfirmedText = computed(() =>
-  controlLinkConfirmedAt.value ? formatExactDateTime(controlLinkConfirmedAt.value) : '暂无活跃会话',
+  controlLinkConfirmedAt.value ? formatExactDateTime(controlLinkConfirmedAt.value) : '暂无确认时间',
 )
 const controlLinkImpact = computed(() => {
   if (props.node.control_link_online) {
     return props.node.maintenance_notify_supported
-      ? '免 SSH 实时管控、流观测、配置热下发与内核升级均已就绪。'
-      : '免 SSH 实时管控、流观测与配置下发已就绪；当前内核版本暂不支持免 SSH 升级，升级需通过 SSH 或一键安装命令。'
+      ? '可通过此通道查看连接、下发配置和发起内核升级。'
+      : '可通过此通道查看连接和下发配置。升级内核需使用 SSH 或安装命令。'
   }
   if (props.node.connector_online) {
-    return '反向控制未建立，但节点上报仍在线，不代表节点离线；当前无法执行免 SSH 实时观测和热管控。'
+    return '反向控制未建立，不代表节点离线。仍能收到节点上报，暂时无法通过此通道查看实时连接或下发配置。'
   }
   return '反向控制通道未建立，无法通过长连接下发配置或执行实时诊断；可等待节点重连或使用 SSH 排查。'
 })

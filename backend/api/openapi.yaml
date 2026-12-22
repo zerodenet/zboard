@@ -3307,7 +3307,7 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: mac, in: query, schema: { type: string } }
         - { name: inbound, in: query, schema: { type: string }, description: Filter flows by inbound tag or route rule name. }
-        - { name: user, in: query, schema: { type: string }, description: Filter flows by resolved account alias, user ID, or subscription ID. }
+        - { name: user, in: query, schema: { type: string }, description: "Filter flows by resolved account alias, user ID, or subscription ID." }
         - { name: subscription_id, in: query, schema: { type: integer, minimum: 1 }, description: Filter flows by resolved subscription ID. }
       responses:
         "200":

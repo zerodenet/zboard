@@ -136,7 +136,7 @@ func (e *nodeFlowEnricher) enrichOne(flow zeroadapter.FlowRecord) nodeFlowItem {
 
 func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRoute {
 	tag := strings.TrimSpace(flow.InboundTag)
-	outbound := firstNonEmpty(flow.OutboundTag, flow.RuleAction, "direct")
+	outbound := firstNonEmpty(flow.OutboundTag, flow.RuleAction)
 
 	if pfID, ok := networkcap.ParsePortForwardTag(tag); ok {
 		ruleID := pfID
@@ -251,7 +251,7 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 			RuleName:      fmt.Sprintf("协议服务 #%d", epID),
 			OutboundLabel: outbound,
 		}
-		if ep, found := e.EndpointsByID[epID]; found {
+		if ep, found := e.EndpointsByID[epID]; found && ep.NodeID == e.nodeID {
 			route.RuleName = ep.Name
 			route.Protocol = ep.Protocol
 			route.ListenAddress = ep.ListenAddress
@@ -291,7 +291,7 @@ func (e *nodeFlowEnricher) resolveIdentity(flow zeroadapter.FlowRecord) nodeFlow
 		return nodeFlowIdentity{
 			Status: "unauthenticated_forward",
 			Label:  "仅转发，本机未认证用户",
-			Reason: "该连接经由四层端口转发或入口转发进入，当前节点不解析用户凭据；最终用户认证发生在落地节点。",
+			Reason: "该连接经由四层端口转发或入口转发进入，当前节点只做转发，用户可能在落地节点认证。",
 		}
 	}
 
@@ -305,18 +305,16 @@ func (e *nodeFlowEnricher) resolveIdentity(flow zeroadapter.FlowRecord) nodeFlow
 	}
 
 	hint := redactFlowToken(rawToken)
-	candidates := e.matchCredentials(rawToken, tag)
+	flowTime := flowObservedTime(flow)
+	candidates := narrowCredentialsByEndpointAndTime(e.matchCredentials(rawToken, tag), tag, flowTime)
 	if len(candidates) == 0 {
 		return nodeFlowIdentity{
 			Status:         "credential_unmatched",
 			Label:          "凭据未匹配",
-			Reason:         "内核上报了认证标识，但未在当前节点匹配到面板订阅凭据（可能已清理、轮换前未建索引，或为节点本地静态账号）。",
+			Reason:         "未找到与本节点、入站和连接时间相符的订阅凭据。可能是本地账号，或历史凭据已清理。",
 			IdentifierHint: hint,
 		}
 	}
-
-	flowTime := flowObservedTime(flow)
-	candidates = narrowCredentialsByEndpointAndTime(candidates, tag, flowTime)
 
 	type ownerKey struct {
 		userID uint
@@ -416,40 +414,32 @@ func (e *nodeFlowEnricher) matchCredentials(rawToken, inboundTag string) []model
 }
 
 func narrowCredentialsByEndpointAndTime(candidates []model.ProtocolCredential, inboundTag string, flowTime time.Time) []model.ProtocolCredential {
-	if len(candidates) <= 1 {
-		return candidates
-	}
-	if epID, managed := metering.IngressEndpoint(inboundTag); managed {
-		byEndpoint := make([]model.ProtocolCredential, 0, len(candidates))
-		for _, cand := range candidates {
-			if cand.ProtocolEndpointID == epID {
-				byEndpoint = append(byEndpoint, cand)
-			}
-		}
-		if len(byEndpoint) > 0 {
-			candidates = byEndpoint
-		}
-	}
-	if len(candidates) <= 1 || flowTime.IsZero() {
-		return candidates
-	}
+	// One identifier can be reused across inbounds or credential rotations.
+	// Never fall back to an owner contradicted by the observed connection.
 	const skew = 5 * time.Minute
-	byTime := make([]model.ProtocolCredential, 0, len(candidates))
+	matches := make([]model.ProtocolCredential, 0, len(candidates))
 	for _, cand := range candidates {
-		if !cand.CreatedAt.IsZero() && flowTime.Add(skew).Before(cand.CreatedAt) {
+		if metering.ValidateCredentialIngress(inboundTag, cand.ProtocolEndpointID) != nil {
 			continue
 		}
-		if cand.RevokedAt != nil && flowTime.After(cand.RevokedAt.Add(skew)) {
-			if cand.CompatibilityUntil == nil || flowTime.After(cand.CompatibilityUntil.Add(skew)) {
+		if !flowTime.IsZero() {
+			if !cand.CreatedAt.IsZero() && flowTime.Add(skew).Before(cand.CreatedAt) {
+				continue
+			}
+			if !cand.ExpiresAt.IsZero() && flowTime.After(cand.ExpiresAt.Add(skew)) {
+				continue
+			}
+			if cand.CompatibilityUntil != nil && flowTime.After(cand.CompatibilityUntil.Add(skew)) {
+				continue
+			}
+			if cand.RevokedAt != nil && flowTime.After(cand.RevokedAt.Add(skew)) &&
+				(cand.CompatibilityUntil == nil || (cand.CompatibilityStartedAt != nil && flowTime.Add(skew).Before(*cand.CompatibilityStartedAt))) {
 				continue
 			}
 		}
-		byTime = append(byTime, cand)
+		matches = append(matches, cand)
 	}
-	if len(byTime) > 0 {
-		return byTime
-	}
-	return candidates
+	return matches
 }
 
 func classifyMatchedCredentials(creds []model.ProtocolCredential, flowTime time.Time, subHasActive bool) (credState, status, reason string) {

@@ -108,7 +108,7 @@ const sampleSnapshot: NodeFlowsSnapshot = {
       identity: {
         status: 'unauthenticated_forward',
         label: '仅转发，本机未认证用户',
-        reason: '该连接经由四层端口转发进入，用户认证发生在落地节点。',
+        reason: '该连接经由四层端口转发进入，用户可能在落地节点认证。',
       },
       route: {
         kind: 'port_forward',
@@ -152,6 +152,21 @@ const sampleSnapshot: NodeFlowsSnapshot = {
 }
 
 describe('Issue #82: NodeFlowsPanel user/route/source distinction and expandable details', () => {
+  it('explains forwarding on older nodes without assuming a direct outbound', async () => {
+    fetchNodeFlowsMock.mockResolvedValue({
+      ...sampleSnapshot, source: 'control_link', partial: false, recent_flows: [],
+      active_flows: [{ flow_id: 'legacy', inbound_tag: 'port-forward-8', state: 'active' }],
+    })
+    wrapper = mount(NodeFlowsPanel, { props: { nodeId: 2 }, global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('实时来源：反向控制通道')
+    expect(text).toContain('仅转发，本机未认证用户')
+    expect(text).toContain('端口转发 #8')
+    expect(text).toContain('出站 未上报')
+    expect(text).not.toMatch(/port-forward-8|直连/)
+  })
+
   it('separates two authenticated users on the same source IP from forwarding traffic, shows landing jump, and tucks process/MAC into expandable details', async () => {
     fetchNodeFlowsMock.mockResolvedValue(sampleSnapshot)
 
@@ -169,14 +184,20 @@ describe('Issue #82: NodeFlowsPanel user/route/source distinction and expandable
     await flushPromises()
 
     const text = wrapper.text()
-    expect(text).toContain('来源：控制面事件流缓存')
+    expect(text).toContain('来源：面板缓存')
     expect(text).toContain('部分实时查询失败')
     expect(text).toContain('采集于')
+    expect(text).toContain('出站 直连')
+    expect(text).not.toMatch(/endpoint-10|port-forward-3|direct/)
     expect(text).toContain('Alice')
     expect(text).toContain('订阅 #11')
     expect(text).toContain('Bob')
     expect(text).toContain('已轮换凭据')
     expect(text).toContain('仅转发，本机未认证用户')
+    expect(text).toContain('用户可能在落地节点认证')
+    const targets = wrapper.findAll('a[data-to]').map(link => JSON.parse(link.attributes('data-to')!))
+    expect(targets).toContainEqual({ path: '/admin/users', query: { user: '101' } })
+    expect(targets).toContainEqual({ path: '/admin/subscriptions', query: { subscription: '11' } })
     expect(text).toContain('查看落地节点「日本落地」')
     expect(text).toContain('来源地址匹配节点「香港入口」')
     expect(text).toContain('内核未上报身份')

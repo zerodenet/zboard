@@ -110,6 +110,15 @@ func TestNodePageKernelVersionFilterAndFailurePreservation(t *testing.T) {
 	}
 }
 
+func TestNodeFlowsRouteRequiresLocalEndpointAndReportedOutbound(t *testing.T) {
+	e := nodeFlowEnricher{nodeID: 1}
+	e.EndpointsByID = map[uint]model.ProtocolEndpoint{7: {NodeID: 2, Name: "another node"}}
+	route := e.resolveRoute(zeroadapter.FlowRecord{InboundTag: "endpoint-7"})
+	if !route.RuleMissing || route.RuleName == "another node" || route.OutboundLabel != "" {
+		t.Fatalf("unexpected route for foreign endpoint or missing outbound: %+v", route)
+	}
+}
+
 func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *testing.T) {
 	f := newOrderFixture(t)
 	h := f.h
@@ -186,13 +195,14 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 	bobSecret := "bob-super-secret-uuid-2222"
 	aliceOldSecret := "alice-rotated-old-secret-3333"
 	ambiguousSecret := "shared-ambiguous-secret-4444"
-	revokedAt := time.Now().UTC().Add(-10 * time.Minute)
+	now := time.Now().UTC()
+	revokedAt := now.Add(-10 * time.Minute)
 
 	// Simulate rotation: create Alice's old credential first, revoke it (clearing current_scope), then create her new active credential.
 	oldCred := model.ProtocolCredential{
 		NodeID: landingNode.ID, UserID: userA.ID, SubscriptionID: subA.ID, ProtocolEndpointID: landingEp.ID,
 		CredentialID: "cred-a-old", PrincipalKey: aliceOldSecret, RetiredPrincipalHash: entitlements.RetiredPrincipalHash(landingNode.ID, aliceOldSecret),
-		Status: "revoked", RevokedAt: &revokedAt,
+		Status: "revoked", RevokedAt: &revokedAt, CreatedAt: now.Add(-time.Hour),
 	}
 	if err := h.db.Create(&oldCred).Error; err != nil {
 		t.Fatal(err)
@@ -369,6 +379,20 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 	}
 	if len(filteredResp.Data.ActiveFlows) != 1 || filteredResp.Data.ActiveFlows[0].FlowID != "f-alice" {
 		t.Fatalf("expected only f-alice in filtered active flows, got %+v", filteredResp.Data.ActiveFlows)
+	}
+
+	// A single matching identifier cannot override contradictory endpoint or time evidence.
+	beforeCreation := now.Add(-24 * time.Hour).UnixMilli()
+	wrongEndpoint, tooEarly, afterRevocation := landingFlows[0], landingFlows[0], landingFlows[2]
+	wrongEndpoint.InboundTag = fmt.Sprintf("endpoint-%d", landingEpAlt.ID)
+	tooEarly.StartedAtUnixMS = &beforeCreation
+	afterRevocation.StartedAtUnixMS = &nowMS
+	conflicts, _ := enrichNodeFlows(t.Context(), h.services, landingNode, true, []zeroadapter.FlowRecord{wrongEndpoint, tooEarly, afterRevocation}, nil)
+	for i, name := range []string{"wrong endpoint", "before creation", "after revocation"} {
+		identity := conflicts[i].Identity
+		if identity.Status != "credential_unmatched" || identity.UserID != nil || identity.SubscriptionID != nil || identity.AccountAlias != "" || identity.PlanName != "" {
+			t.Errorf("%s: unexpected attribution %+v", name, identity)
+		}
 	}
 
 	// 6. Unauthorized viewer must never receive user/subscription identity.

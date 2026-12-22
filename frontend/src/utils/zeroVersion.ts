@@ -52,9 +52,15 @@ export function sanitizeKernelError(value?: string | null): string {
   if (!raw) return ''
   let sanitized = raw
   sanitized = sanitized.replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, '[密钥已脱敏]')
-  sanitized = sanitized.replace(/(https?:\/\/[^\s"'<>?#]+)\?([^\s"'<>#]+)/gi, '$1?[参数已脱敏]')
-  sanitized = sanitized.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [凭据已脱敏]')
-  sanitized = sanitized.replace(/\b(authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|signature|sig|credential|cookie)\s*([:=])\s*([^\s,;'"}\]]+)/gi, '$1$2[已脱敏]')
+  sanitized = sanitized.replace(/\b[a-z][\w+.-]*:\/\/[^\s"'<>]+/gi, url =>
+    url.includes('@') || /[?#]/.test(url) ? '[链接已脱敏]' : url,
+  )
+  sanitized = sanitized.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [凭据已脱敏]')
+  // Match the entire quoted value, including spaces, escaped quotes and truncated logs.
+  sanitized = sanitized.replace(
+    /\b(authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|signature|sig|credential|cookie)["']?\s*([:=])\s*(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;'"}\]]+)/gi,
+    '$1$2[已脱敏]',
+  )
   sanitized = sanitized.replace(/\bsp1:[^\s,;'"}\]]+/gi, '[凭据已脱敏]')
   return sanitized.replace(/\s+/g, ' ').trim()
 }
