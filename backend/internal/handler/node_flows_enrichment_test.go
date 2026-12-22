@@ -372,7 +372,7 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 	}
 
 	// 6. Unauthorized viewer must never receive user/subscription identity.
-	unauthActive, _ := enrichNodeFlows(t.Context(), h.db, landingNode, false, []zeroadapter.FlowRecord{landingFlows[0]}, nil)
+	unauthActive, _ := enrichNodeFlows(t.Context(), h.services, landingNode, false, []zeroadapter.FlowRecord{landingFlows[0]}, nil)
 	if len(unauthActive) != 1 || unauthActive[0].Identity.Status != "unauthorized" || unauthActive[0].Identity.UserID != nil || unauthActive[0].Identity.AccountAlias != "" {
 		t.Fatalf("expected unauthorized identity redaction, got %+v", unauthActive[0].Identity)
 	}
@@ -395,7 +395,7 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 			Source: &zeroadapter.FlowSource{IP: "203.0.113.88", Port: 60003},
 		},
 	}
-	enrichedEntry, _ := enrichNodeFlows(t.Context(), h.db, entryNode, true, entryFlows, nil)
+	enrichedEntry, _ := enrichNodeFlows(t.Context(), h.services, entryNode, true, entryFlows, nil)
 	if enrichedEntry[0].Identity.Status != "unauthenticated_forward" || enrichedEntry[0].Identity.UserID != nil {
 		t.Fatalf("port-forward must never attribute to a user, got %+v", enrichedEntry[0].Identity)
 	}

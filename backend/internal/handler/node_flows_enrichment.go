@@ -4,19 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
+	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/flowstore"
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
+	"github.com/zerodenet/zboard/backend/internal/application"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/entitlements"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
 	networkcap "github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
-	"gorm.io/gorm"
 )
 
 type nodeFlowIdentity struct {
@@ -88,55 +87,24 @@ func (item *nodeFlowItem) UnmarshalJSON(data []byte) error {
 type nodeFlowEnricher struct {
 	nodeID          uint
 	canViewIdentity bool
-	nodesByID       map[uint]flowNodeRef
-	nodesByAddr     map[string][]flowNodeRef
-	portForwards    map[uint]model.PortForward
-	forwardEntries  map[uint]model.ProtocolEndpoint
-	legacyEntries   map[uint]model.NetworkEntry
-	endpointsByID   map[uint]model.ProtocolEndpoint
-	credsByID       map[uint]model.ProtocolCredential
-	credsByToken    map[string][]model.ProtocolCredential
-	usersByID       map[uint]model.User
-	subsByID        map[uint]model.Subscription
-	plansByID       map[uint]model.Plan
-	subsWithActive  map[uint]bool
-}
-
-type flowNodeRef struct {
-	ID              uint
-	Name            string
-	Address         string
-	SSHHost         string
-	LifecycleStatus string
+	flowstore.Facts
 }
 
 func canViewFlowAccountIdentity(claims authClaims) bool {
 	return claims.IsAdmin && claims.UserID > 0
 }
 
-func enrichNodeFlows(ctx context.Context, db *gorm.DB, node model.Node, canViewIdentity bool, active, recent []zeroadapter.FlowRecord) ([]nodeFlowItem, []nodeFlowItem) {
-	enricher := &nodeFlowEnricher{
+func enrichNodeFlows(ctx context.Context, services *application.Services, node model.Node, canViewIdentity bool, active, recent []zeroadapter.FlowRecord) ([]nodeFlowItem, []nodeFlowItem) {
+	keys := make([]flowstore.Key, 0, len(active)+len(recent))
+	for _, batch := range [][]zeroadapter.FlowRecord{active, recent} {
+		for _, flow := range batch {
+			keys = append(keys, flowstore.Key{InboundTag: flow.InboundTag, AuthToken: extractRawFlowAuthToken(flow.Auth)})
+		}
+	}
+	enricher := nodeFlowEnricher{
 		nodeID:          node.ID,
 		canViewIdentity: canViewIdentity,
-		nodesByID:       make(map[uint]flowNodeRef),
-		nodesByAddr:     make(map[string][]flowNodeRef),
-		portForwards:    make(map[uint]model.PortForward),
-		forwardEntries:  make(map[uint]model.ProtocolEndpoint),
-		legacyEntries:   make(map[uint]model.NetworkEntry),
-		endpointsByID:   make(map[uint]model.ProtocolEndpoint),
-		credsByID:       make(map[uint]model.ProtocolCredential),
-		credsByToken:    make(map[string][]model.ProtocolCredential),
-		usersByID:       make(map[uint]model.User),
-		subsByID:        make(map[uint]model.Subscription),
-		plansByID:       make(map[uint]model.Plan),
-		subsWithActive:  make(map[uint]bool),
-	}
-
-	allFlows := make([]zeroadapter.FlowRecord, 0, len(active)+len(recent))
-	allFlows = append(allFlows, active...)
-	allFlows = append(allFlows, recent...)
-	if db != nil && len(allFlows) > 0 {
-		enricher.loadBatch(ctx, db, allFlows)
+		Facts:           services.NodeFlowFacts(ctx, node.ID, canViewIdentity, keys),
 	}
 
 	outActive := make([]nodeFlowItem, 0, len(active))
@@ -148,224 +116,6 @@ func enrichNodeFlows(ctx context.Context, db *gorm.DB, node model.Node, canViewI
 		outRecent = append(outRecent, enricher.enrichOne(flow))
 	}
 	return outActive, outRecent
-}
-
-func (e *nodeFlowEnricher) loadBatch(ctx context.Context, db *gorm.DB, flows []zeroadapter.FlowRecord) {
-	// 1. Load active/non-archived nodes once for source IP and landing node matching.
-	var nodeRows []flowNodeRef
-	_ = db.WithContext(ctx).Table("nodes").
-		Select("id, name, address, ssh_host, lifecycle_status").
-		Where("lifecycle_status <> ?", "archived").
-		Scan(&nodeRows).Error
-	for _, row := range nodeRows {
-		e.nodesByID[row.ID] = row
-		seenAddr := map[string]struct{}{}
-		for _, candidate := range []string{row.Address, row.SSHHost} {
-			if norm := normalizeFlowHostKey(candidate); norm != "" {
-				if _, dup := seenAddr[norm]; !dup {
-					seenAddr[norm] = struct{}{}
-					e.nodesByAddr[norm] = append(e.nodesByAddr[norm], row)
-				}
-			}
-		}
-	}
-
-	// 2. Collect inbound rule IDs and raw auth identifiers across all flows.
-	pfIDSet := map[uint]struct{}{}
-	entryIDSet := map[uint]struct{}{}
-	endpointIDSet := map[uint]struct{}{}
-	sp1CredIDSet := map[uint]struct{}{}
-	legacyTokenSet := map[string]struct{}{}
-	legacyDigestToTokens := map[string][]string{}
-
-	for _, flow := range flows {
-		tag := strings.TrimSpace(flow.InboundTag)
-		if id, ok := networkcap.ParsePortForwardTag(tag); ok {
-			pfIDSet[id] = struct{}{}
-		} else if id, ok := networkcap.ParseNetworkEntryTag(tag); ok {
-			entryIDSet[id] = struct{}{}
-		} else if id, ok := metering.IngressEndpoint(tag); ok {
-			endpointIDSet[id] = struct{}{}
-		}
-		if networkcap.IsTunnelForwardTag(tag) {
-			continue
-		}
-		rawToken := extractRawFlowAuthToken(flow.Auth)
-		if rawToken == "" {
-			continue
-		}
-		if strings.HasPrefix(rawToken, "sp1:") {
-			if binding, err := entitlements.ParseCredentialBinding(rawToken); err == nil && binding.NodeID == e.nodeID && binding.CredentialID != 0 {
-				sp1CredIDSet[binding.CredentialID] = struct{}{}
-			}
-			continue
-		}
-		if _, seen := legacyTokenSet[rawToken]; !seen {
-			legacyTokenSet[rawToken] = struct{}{}
-			digest := entitlements.RetiredPrincipalHash(e.nodeID, rawToken)
-			legacyDigestToTokens[digest] = append(legacyDigestToTokens[digest], rawToken)
-		}
-	}
-
-	// 3. Batch load port forwards.
-	if len(pfIDSet) > 0 {
-		var pfs []model.PortForward
-		_ = db.WithContext(ctx).Where("id IN ?", uintSetKeys(pfIDSet)).Find(&pfs).Error
-		for _, pf := range pfs {
-			e.portForwards[pf.ID] = pf
-		}
-	}
-
-	// 4. Batch load network entries (both unified protocol_endpoints forward rows and legacy network_entries).
-	if len(entryIDSet) > 0 {
-		entryIDs := uintSetKeys(entryIDSet)
-		var forwardEps []model.ProtocolEndpoint
-		_ = db.WithContext(ctx).Unscoped().
-			Where("service_kind = ? AND (id IN ? OR legacy_entry_id IN ?)", "forward", entryIDs, entryIDs).
-			Find(&forwardEps).Error
-		for _, ep := range forwardEps {
-			e.forwardEntries[ep.ID] = ep
-			if ep.LegacyEntryID != nil && *ep.LegacyEntryID != 0 {
-				e.forwardEntries[*ep.LegacyEntryID] = ep
-			}
-			if ep.ParentProtocolID != nil && *ep.ParentProtocolID != 0 {
-				endpointIDSet[*ep.ParentProtocolID] = struct{}{}
-			}
-		}
-		var legacy []model.NetworkEntry
-		_ = db.WithContext(ctx).Where("id IN ?", entryIDs).Find(&legacy).Error
-		for _, entry := range legacy {
-			e.legacyEntries[entry.ID] = entry
-			if entry.EndpointID != 0 {
-				endpointIDSet[entry.EndpointID] = struct{}{}
-			}
-		}
-	}
-
-	// 5. Batch load protocol endpoints (inbounds + landing endpoints).
-	if len(endpointIDSet) > 0 {
-		var eps []model.ProtocolEndpoint
-		_ = db.WithContext(ctx).Unscoped().Where("id IN ?", uintSetKeys(endpointIDSet)).Find(&eps).Error
-		missingNodeIDs := map[uint]struct{}{}
-		for _, ep := range eps {
-			e.endpointsByID[ep.ID] = ep
-			if ep.NodeID != 0 {
-				if _, ok := e.nodesByID[ep.NodeID]; !ok {
-					missingNodeIDs[ep.NodeID] = struct{}{}
-				}
-			}
-		}
-		if len(missingNodeIDs) > 0 {
-			var extraNodes []flowNodeRef
-			_ = db.WithContext(ctx).Table("nodes").
-				Select("id, name, address, ssh_host, lifecycle_status").
-				Where("id IN ?", uintSetKeys(missingNodeIDs)).
-				Scan(&extraNodes).Error
-			for _, row := range extraNodes {
-				e.nodesByID[row.ID] = row
-			}
-		}
-	}
-
-	// 6. Batch load credentials (sp1 roots + node-scoped legacy/rotated/digest matches).
-	userIDSet := map[uint]struct{}{}
-	subIDSet := map[uint]struct{}{}
-	recordCredUsers := func(c model.ProtocolCredential) {
-		if c.UserID != 0 {
-			userIDSet[c.UserID] = struct{}{}
-		}
-		if c.SubscriptionID != 0 {
-			subIDSet[c.SubscriptionID] = struct{}{}
-		}
-	}
-
-	if len(sp1CredIDSet) > 0 {
-		var roots []model.ProtocolCredential
-		_ = db.WithContext(ctx).Where("id IN ?", uintSetKeys(sp1CredIDSet)).Find(&roots).Error
-		for _, root := range roots {
-			e.credsByID[root.ID] = root
-			recordCredUsers(root)
-		}
-	}
-
-	if len(legacyTokenSet) > 0 {
-		tokens := make([]string, 0, len(legacyTokenSet))
-		for token := range legacyTokenSet {
-			tokens = append(tokens, token)
-		}
-		digests := make([]string, 0, len(legacyDigestToTokens))
-		for digest := range legacyDigestToTokens {
-			digests = append(digests, digest)
-		}
-		var rows []model.ProtocolCredential
-		_ = db.WithContext(ctx).
-			Where("node_id = ? AND (principal_key IN ? OR principal_digest IN ? OR secret_principal_digest IN ? OR retired_principal_hash IN ?)",
-				e.nodeID, tokens, digests, digests, digests).
-			Find(&rows).Error
-		for _, row := range rows {
-			recordCredUsers(row)
-			matchedTokens := map[string]struct{}{}
-			if _, ok := legacyTokenSet[row.PrincipalKey]; ok {
-				matchedTokens[row.PrincipalKey] = struct{}{}
-			}
-			for _, digest := range []string{row.PrincipalDigest, row.SecretPrincipalDigest, row.RetiredPrincipalHash} {
-				if digest == "" {
-					continue
-				}
-				for _, tok := range legacyDigestToTokens[digest] {
-					matchedTokens[tok] = struct{}{}
-				}
-			}
-			for tok := range matchedTokens {
-				e.credsByToken[tok] = append(e.credsByToken[tok], row)
-			}
-		}
-	}
-
-	// 7. Batch load users, subscriptions, plans, and active-credential presence (for rotation status).
-	if e.canViewIdentity && len(userIDSet) > 0 {
-		var users []model.User
-		_ = db.WithContext(ctx).Unscoped().
-			Select("id, account_name, email, status").
-			Where("id IN ?", uintSetKeys(userIDSet)).
-			Find(&users).Error
-		for _, user := range users {
-			e.usersByID[user.ID] = user
-		}
-	}
-	if e.canViewIdentity && len(subIDSet) > 0 {
-		subIDs := uintSetKeys(subIDSet)
-		var subs []model.Subscription
-		_ = db.WithContext(ctx).
-			Select("id, user_id, plan_id, status").
-			Where("id IN ?", subIDs).
-			Find(&subs).Error
-		planIDSet := map[uint]struct{}{}
-		for _, sub := range subs {
-			e.subsByID[sub.ID] = sub
-			if sub.PlanID != 0 {
-				planIDSet[sub.PlanID] = struct{}{}
-			}
-		}
-		if len(planIDSet) > 0 {
-			var plans []model.Plan
-			_ = db.WithContext(ctx).
-				Select("id, name").
-				Where("id IN ?", uintSetKeys(planIDSet)).
-				Find(&plans).Error
-			for _, plan := range plans {
-				e.plansByID[plan.ID] = plan
-			}
-		}
-		var activeSubIDs []uint
-		_ = db.WithContext(ctx).Model(&model.ProtocolCredential{}).
-			Distinct("subscription_id").
-			Where("subscription_id IN ? AND revoked_at IS NULL AND status = ?", subIDs, "active").
-			Pluck("subscription_id", &activeSubIDs).Error
-		for _, sid := range activeSubIDs {
-			e.subsWithActive[sid] = true
-		}
-	}
 }
 
 func (e *nodeFlowEnricher) enrichOne(flow zeroadapter.FlowRecord) nodeFlowItem {
@@ -397,7 +147,7 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 			RuleName:      fmt.Sprintf("端口转发 #%d", pfID),
 			OutboundLabel: outbound,
 		}
-		pf, found := e.portForwards[pfID]
+		pf, found := e.PortForwards[pfID]
 		if !found || pf.NodeID != e.nodeID {
 			route.RuleMissing = true
 			route.Label = fmt.Sprintf("端口转发 #%d（规则已变更或删除）", pfID)
@@ -413,8 +163,8 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 		route.TargetPort = pf.TargetPort
 		route.Label = fmt.Sprintf("端口转发 #%d · :%d → %s:%d", pf.ID, pf.Port, pf.TargetAddress, pf.TargetPort)
 
-		if targetKey := normalizeFlowHostKey(pf.TargetAddress); targetKey != "" {
-			matches := e.nodesByAddr[targetKey]
+		if targetKey := flowstore.NormalizeFlowHostKey(pf.TargetAddress); targetKey != "" {
+			matches := e.NodesByAddr[targetKey]
 			if len(matches) == 1 && matches[0].ID != e.nodeID {
 				nodeID := matches[0].ID
 				route.LandingNodeID = &nodeID
@@ -438,7 +188,7 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 			OutboundLabel: outbound,
 		}
 		var parentEndpointID uint
-		if ep, found := e.forwardEntries[entryID]; found && ep.NodeID == e.nodeID {
+		if ep, found := e.ForwardEntries[entryID]; found && ep.NodeID == e.nodeID {
 			if strings.TrimSpace(ep.Name) != "" {
 				route.RuleName = ep.Name
 			}
@@ -447,7 +197,7 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 			if ep.ParentProtocolID != nil {
 				parentEndpointID = *ep.ParentProtocolID
 			}
-		} else if entry, found := e.legacyEntries[entryID]; found && entry.NodeID == e.nodeID {
+		} else if entry, found := e.LegacyEntries[entryID]; found && entry.NodeID == e.nodeID {
 			if strings.TrimSpace(entry.Name) != "" {
 				route.RuleName = entry.Name
 			}
@@ -461,14 +211,14 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 		}
 
 		if parentEndpointID != 0 {
-			if landingEp, ok := e.endpointsByID[parentEndpointID]; ok {
+			if landingEp, ok := e.EndpointsByID[parentEndpointID]; ok {
 				epID := landingEp.ID
 				route.LandingEndpointID = &epID
 				route.LandingEndpoint = landingEp.Name
 				route.Protocol = landingEp.Protocol
 				route.TargetAddress = landingEp.Address
 				route.TargetPort = landingEp.Port
-				if landingNode, ok := e.nodesByID[landingEp.NodeID]; ok && landingNode.LifecycleStatus != "archived" {
+				if landingNode, ok := e.NodesByID[landingEp.NodeID]; ok && landingNode.LifecycleStatus != "archived" {
 					nodeID := landingNode.ID
 					route.LandingNodeID = &nodeID
 					route.LandingNodeName = landingNode.Name
@@ -501,7 +251,7 @@ func (e *nodeFlowEnricher) resolveRoute(flow zeroadapter.FlowRecord) nodeFlowRou
 			RuleName:      fmt.Sprintf("协议服务 #%d", epID),
 			OutboundLabel: outbound,
 		}
-		if ep, found := e.endpointsByID[epID]; found {
+		if ep, found := e.EndpointsByID[epID]; found {
 			route.RuleName = ep.Name
 			route.Protocol = ep.Protocol
 			route.ListenAddress = ep.ListenAddress
@@ -607,17 +357,17 @@ func (e *nodeFlowEnricher) resolveIdentity(flow zeroadapter.FlowRecord) nodeFlow
 	userID := owner.userID
 	subID := owner.subID
 	alias := fmt.Sprintf("账号 #%d", userID)
-	if user, ok := e.usersByID[userID]; ok {
+	if user, ok := e.UsersByID[userID]; ok {
 		alias = firstNonEmpty(user.AccountName, user.Email, alias)
 	}
 	planName := ""
-	if sub, ok := e.subsByID[subID]; ok {
-		if plan, ok := e.plansByID[sub.PlanID]; ok {
+	if sub, ok := e.SubsByID[subID]; ok {
+		if plan, ok := e.PlansByID[sub.PlanID]; ok {
 			planName = plan.Name
 		}
 	}
 
-	credState, status, reason := classifyMatchedCredentials(ownerCreds, flowTime, e.subsWithActive[subID])
+	credState, status, reason := classifyMatchedCredentials(ownerCreds, flowTime, e.SubsWithActive[subID])
 	label := alias
 	if subID != 0 {
 		label = fmt.Sprintf("%s · 订阅 #%d", alias, subID)
@@ -650,7 +400,7 @@ func (e *nodeFlowEnricher) matchCredentials(rawToken, inboundTag string) []model
 		if epID, managed := metering.IngressEndpoint(inboundTag); managed && epID != binding.EndpointID {
 			return nil
 		}
-		root, ok := e.credsByID[binding.CredentialID]
+		root, ok := e.CredsByID[binding.CredentialID]
 		if !ok || root.MaterialVersion != entitlements.CredentialMaterialVersion {
 			return nil
 		}
@@ -662,7 +412,7 @@ func (e *nodeFlowEnricher) matchCredentials(rawToken, inboundTag string) []model
 		bound.ProtocolEndpointID = binding.EndpointID
 		return []model.ProtocolCredential{bound}
 	}
-	return e.credsByToken[rawToken]
+	return e.CredsByToken[rawToken]
 }
 
 func narrowCredentialsByEndpointAndTime(candidates []model.ProtocolCredential, inboundTag string, flowTime time.Time) []model.ProtocolCredential {
@@ -737,11 +487,11 @@ func (e *nodeFlowEnricher) resolveSourceMatch(source *zeroadapter.FlowSource) *n
 	if source == nil || strings.TrimSpace(source.IP) == "" {
 		return nil
 	}
-	key := normalizeFlowHostKey(source.IP)
+	key := flowstore.NormalizeFlowHostKey(source.IP)
 	if key == "" {
 		return nil
 	}
-	matches := e.nodesByAddr[key]
+	matches := e.NodesByAddr[key]
 	if len(matches) == 0 {
 		return nil
 	}
@@ -804,21 +554,6 @@ func redactFlowToken(raw string) string {
 	return string(runes[:6]) + "…" + string(runes[len(runes)-4:])
 }
 
-func normalizeFlowHostKey(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(trimmed); err == nil {
-		trimmed = host
-	}
-	trimmed = strings.TrimSuffix(strings.Trim(trimmed, "[]"), ".")
-	if addr, err := netip.ParseAddr(trimmed); err == nil {
-		return addr.Unmap().String()
-	}
-	return strings.ToLower(trimmed)
-}
-
 func flowObservedTime(flow zeroadapter.FlowRecord) time.Time {
 	for _, ts := range []*int64{flow.StartedAtUnixMS, flow.UpdatedAtUnixMS, flow.ClosedAtUnixMS} {
 		if ts != nil && *ts > 0 {
@@ -864,14 +599,6 @@ func filterEnrichedFlows(flows []nodeFlowItem, inboundFilter, userFilter string,
 			}
 		}
 		out = append(out, flow)
-	}
-	return out
-}
-
-func uintSetKeys(m map[uint]struct{}) []uint {
-	out := make([]uint, 0, len(m))
-	for k := range m {
-		out = append(out, k)
 	}
 	return out
 }

@@ -394,7 +394,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodeCfg, _ := zeroadapter.ParseAndValidateNodeZeroConfig(node.Config)
-	enrichedActive, enrichedRecent := enrichNodeFlows(r.Context(), h.db, node, canViewFlowAccountIdentity(actor), activeFlows, recentFlows)
+	enrichedActive, enrichedRecent := enrichNodeFlows(r.Context(), h.services, node, canViewFlowAccountIdentity(actor), activeFlows, recentFlows)
 	enrichedActive = filterEnrichedFlows(enrichedActive, inboundFilter, userFilter, subscriptionFilter)
 	enrichedRecent = filterEnrichedFlows(enrichedRecent, inboundFilter, userFilter, subscriptionFilter)
 
