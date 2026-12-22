@@ -142,6 +142,12 @@ describe('Zero control-plane alignment UI components', () => {
     const wrapper = mount(NodeFlowsPanel, { attachTo: document.body, props: { nodeId: 9 } })
     await flushPromises()
 
+    const devicesTab = wrapper.findAll('[role="tab"]').find(tab => tab.text().includes('局域网设备'))
+    expect(devicesTab).toBeTruthy()
+    await devicesTab!.trigger('mousedown', { button: 0 })
+    await devicesTab!.trigger('click')
+    await flushPromises()
+
     expect(wrapper.text()).toContain('aa:bb:cc:dd:ee:01')
     expect(wrapper.text()).toContain('UID: 1000')
 

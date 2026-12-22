@@ -65,12 +65,14 @@ func (r *FlowRecord) UnmarshalJSON(data []byte) error {
 		Inbound  endpoint `json:"inbound"`
 		Outbound endpoint `json:"outbound"`
 		Target   *struct {
-			Host       string `json:"host"`
-			Port       uint16 `json:"port"`
-			ResolvedIP string `json:"resolved_ip"`
+			Host        string `json:"host"`
+			Port        uint16 `json:"port"`
+			ResolvedIP  string `json:"resolved_ip"`
+			SniffedHost string `json:"sniffed_host"`
 		} `json:"target"`
 		Route struct {
 			Action string `json:"action"`
+			Target string `json:"target"`
 		} `json:"route"`
 		Path struct {
 			Outbound endpoint `json:"outbound"`
@@ -92,18 +94,38 @@ func (r *FlowRecord) UnmarshalJSON(data []byte) error {
 		r.OutboundTag = wire.Path.Outbound.Tag
 	} else if wire.Outbound.Tag != "" {
 		r.OutboundTag = wire.Outbound.Tag
+	} else if r.OutboundTag == "" && wire.Route.Target != "" {
+		r.OutboundTag = wire.Route.Target
 	}
 	if wire.Route.Action != "" {
 		r.RuleAction = wire.Route.Action
 	}
 	if t := wire.Target; t != nil {
 		dst := &FlowDestination{Host: t.Host, Port: t.Port, IP: t.ResolvedIP}
-		if _, err := netip.ParseAddr(t.Host); err != nil {
+		if t.SniffedHost != "" {
+			dst.Domain = t.SniffedHost
+		} else if _, err := netip.ParseAddr(t.Host); err != nil {
 			dst.Domain = t.Host
 		} else if dst.IP == "" {
 			dst.IP = t.Host
 		}
 		r.Destination = dst
+	}
+	if r.Auth != nil && len(r.Auth.Attributes) > 0 {
+		if r.Auth.User == "" {
+			if user := r.Auth.Attributes["user"]; user != "" {
+				r.Auth.User = user
+			} else if username := r.Auth.Attributes["username"]; username != "" {
+				r.Auth.User = username
+			}
+		}
+		if r.Auth.Principal == "" {
+			if principal := r.Auth.Attributes["principal"]; principal != "" {
+				r.Auth.Principal = principal
+			} else if subject := r.Auth.Attributes["subject"]; subject != "" {
+				r.Auth.Principal = subject
+			}
+		}
 	}
 	if wire.Timing.Start != nil {
 		r.StartedAtUnixMS = wire.Timing.Start

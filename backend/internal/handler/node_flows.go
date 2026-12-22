@@ -256,19 +256,22 @@ type nodeLANDeviceSummary struct {
 }
 
 type nodeFlowsResponse struct {
-	Partial     bool                     `json:"partial,omitempty"`
-	NodeID      uint                     `json:"node_id"`
-	Source      string                   `json:"source"`
-	ActiveFlows []zeroadapter.FlowRecord `json:"active_flows"`
-	RecentFlows []zeroadapter.FlowRecord `json:"recent_flows"`
-	Devices     []nodeLANDeviceSummary   `json:"devices"`
+	Partial     bool                   `json:"partial,omitempty"`
+	NodeID      uint                   `json:"node_id"`
+	Source      string                 `json:"source"`
+	CapturedAt  time.Time              `json:"captured_at"`
+	ActiveFlows []nodeFlowItem         `json:"active_flows"`
+	RecentFlows []nodeFlowItem         `json:"recent_flows"`
+	Devices     []nodeLANDeviceSummary `json:"devices"`
 }
 
 // NodeFlowsHandler returns live/recent flows (including `source.mac` and
-// `source.process_uid`) and aggregates a MAC-dimension LAN device view with
-// current `source_mac` route policy status.
+// `source.process_uid`), batch-resolved user/subscription & forwarding route
+// metadata, and a MAC-dimension LAN device view with current `source_mac`
+// route policy status.
 func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.requireAdmin(w, r); err != nil {
+	actor, err := h.requireAdmin(w, r)
+	if err != nil {
 		return
 	}
 	nodeID, err := parsePathID(r.URL.Path, "/api/v1/nodes/")
@@ -302,6 +305,17 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		macFilter = norm
+	}
+	inboundFilter := strings.TrimSpace(r.URL.Query().Get("inbound"))
+	userFilter := strings.TrimSpace(r.URL.Query().Get("user"))
+	var subscriptionFilter uint
+	if rawSub := strings.TrimSpace(r.URL.Query().Get("subscription_id")); rawSub != "" {
+		parsed, err := strconv.ParseUint(rawSub, 10, strconv.IntSize)
+		if err != nil || parsed == 0 {
+			BadRequest(w, "subscription_id 必须是正整数")
+			return
+		}
+		subscriptionFilter = uint(parsed)
 	}
 
 	var activeFlows, recentFlows []zeroadapter.FlowRecord
@@ -380,14 +394,27 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodeCfg, _ := zeroadapter.ParseAndValidateNodeZeroConfig(node.Config)
-	devices := aggregateLANDevices(activeFlows, recentFlows, nodeCfg.RoutePolicy)
+	enrichedActive, enrichedRecent := enrichNodeFlows(r.Context(), h.db, node, canViewFlowAccountIdentity(actor), activeFlows, recentFlows)
+	enrichedActive = filterEnrichedFlows(enrichedActive, inboundFilter, userFilter, subscriptionFilter)
+	enrichedRecent = filterEnrichedFlows(enrichedRecent, inboundFilter, userFilter, subscriptionFilter)
+
+	redactedActive := make([]zeroadapter.FlowRecord, 0, len(enrichedActive))
+	for _, item := range enrichedActive {
+		redactedActive = append(redactedActive, item.FlowRecord)
+	}
+	redactedRecent := make([]zeroadapter.FlowRecord, 0, len(enrichedRecent))
+	for _, item := range enrichedRecent {
+		redactedRecent = append(redactedRecent, item.FlowRecord)
+	}
+	devices := aggregateLANDevices(redactedActive, redactedRecent, nodeCfg.RoutePolicy)
 
 	OK(w, nodeFlowsResponse{
 		NodeID:      node.ID,
 		Source:      source,
+		CapturedAt:  time.Now().UTC(),
 		Partial:     partial,
-		ActiveFlows: activeFlows,
-		RecentFlows: recentFlows,
+		ActiveFlows: enrichedActive,
+		RecentFlows: enrichedRecent,
 		Devices:     devices,
 	})
 }

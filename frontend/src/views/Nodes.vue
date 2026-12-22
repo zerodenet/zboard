@@ -15,8 +15,9 @@
 
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing" :density="density" show-density @update:density="setDensity">
       <template #filters>
-        <WorkbenchFilterBar :active="Boolean(filters.q || filters.lifecycle || filters.connector)" :active-count="[filters.q, filters.lifecycle, filters.connector].filter(Boolean).length" :loading="loading" @clear="resetFilters">
+        <WorkbenchFilterBar :active="Boolean(filters.q || filters.lifecycle || filters.connector || filters.kernelVersion)" :active-count="[filters.q, filters.lifecycle, filters.connector, filters.kernelVersion].filter(Boolean).length" :loading="loading" @clear="resetFilters">
           <WorkbenchFilterInput v-model="filters.q" label="搜索" placeholder="名称、区域或地址" @apply="applyFilters" />
+          <WorkbenchFilterInput v-model="filters.kernelVersion" label="内核版本" placeholder="完整构建号，如 v0.0.3-dev.20261219" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.lifecycle" label="服务器状态" :options="lifecycleFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.connector" label="连接状态" :options="connectorFilterOptions" @apply="applyFilters" />
         </WorkbenchFilterBar>
@@ -58,39 +59,20 @@
               </td>
               <td data-column-priority="3"><TableText :value="node.region" /></td>
               <td>
-                <div class="node-signal-strip" :aria-label="nodeSignalAriaLabel(node)">
-                  <span
-                    class="node-signal-icon"
-                    :class="node.connector_online ? 'is-success' : node.connector_last_seen_at ? 'is-warning' : 'is-muted'"
-                    :title="`节点连接：${node.connector_online ? '在线' : node.connector_last_seen_at ? '离线' : '未连接'}`"
-                  ><UiIcon :name="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'" /></span>
-                  <span
-                    class="node-signal-icon"
-                    :class="node.control_link_online ? 'is-success' : 'is-muted'"
-                    :title="node.control_link_online ? `反向控制通道：在线${node.control_link_phase ? `（${node.control_link_phase}）` : ''} · 免 SSH 实时管控` : '反向控制通道：未建立'"
-                  ><UiIcon name="link" /></span>
-                  <span
-                    class="node-signal-icon"
-                    :class="node.ssh_verified_at ? 'is-success' : node.ssh_configured ? 'is-warning' : 'is-muted'"
-                    :title="`SSH 通道：${node.ssh_verified_at ? '已验证' : node.ssh_configured ? '待验证' : '未配置'}`"
-                  ><UiIcon name="key" /></span>
-                </div>
+                <NodeConnectionStrip :node="node" @open-detail="selectNode(node, $event)" />
               </td>
               <td data-column-priority="2">
-                <div class="kernel-list-cell">
-                  <span
-                    v-if="node.kernel_state?.status && node.kernel_state.status !== 'healthy'"
-                    class="node-kernel-dot"
-                    :class="`is-${kernelListTone(node.kernel_state.status)}`"
-                    :title="`Zero 内核：${kernelListLabel(node.kernel_state.status)}`"
-                  ><UiIcon :name="node.kernel_state.status === 'publishing' || node.kernel_state.status === 'reconciling' ? 'clock' : node.kernel_state.status === 'unknown' ? 'minus' : 'alert'" /></span>
-                  <span v-if="node.kernel_state?.installed_version" class="mono kernel-list-version" :title="node.kernel_state.installed_version">{{ compactZeroVersion(node.kernel_state.installed_version) }}</span>
-                  <span v-else class="muted">—</span>
-                </div>
+                <NodeVersionCell
+                  :node="node"
+                  :operation-log-to="adminContextLink('/admin/operation-logs', { source: 'node_kernel', node_id: String(node.id) })"
+                  @filter-version="filterByKernelVersion"
+                  @open-kernel="selectNode(node, 'kernel')"
+                  @open-diagnostics="openQuickDiagnostics(node)"
+                />
               </td>
               <td class="numeric-column" data-column-priority="3"><UiButton variant="ghost" size="sm" type="button" :aria-label="`查看 ${node.name} 的协议服务`" :disabled="detailLoadingID === node.id" @click="selectNode(node, 'protocols')">{{ formatNumber(node.enabled_protocol_count) }}<UiIcon name="chevron" /></UiButton></td>
               <td class="numeric-column" data-column-priority="2"><span :aria-label="node.traffic_usage ? undefined : '暂无流量采样'">{{ node.traffic_usage ? formatBytes(node.traffic_usage.used_bytes) : '—' }}</span></td>
-              <td data-column-priority="3"><TimeBadge :value="node.connector_last_seen_at" /></td>
+              <td data-column-priority="3"><TimeBadge :value="node.connector_last_seen_at" kind="heartbeat" /></td>
               <td class="table-action-column">
                 <RowActions :label="`${node.name} 更多操作`" :trigger-key="`node-actions-${node.id}`">
                   <template #primary>
@@ -120,7 +102,7 @@
             </tr>
           </tbody>
       </DataTable>
-      <EmptyState v-else-if="!initialLoading && !error" icon="nodes" :title="filters.q || filters.lifecycle || filters.connector ? '没有匹配节点' : '还没有 VPS'" :description="filters.q || filters.lifecycle || filters.connector ? '调整或清除筛选条件后重试。' : '先登记主机资产，协议和套餐可以稍后配置。'" />
+      <EmptyState v-else-if="!initialLoading && !error" icon="nodes" :title="filters.q || filters.lifecycle || filters.connector || filters.kernelVersion ? '没有匹配节点' : '还没有 VPS'" :description="filters.q || filters.lifecycle || filters.connector || filters.kernelVersion ? '调整或清除筛选条件后重试。' : '先登记主机资产，协议和套餐可以稍后配置。'" />
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
@@ -163,7 +145,7 @@
             <template #actions><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />创建协议服务</RouterLink></UiButton></template>
           </PageAlert>
           <StatusOverviewItem icon="activity" label="节点连接" :description="selectedNode.connector_last_seen_at ? '最近事件' : '尚未连接'" :tone="selectedNode.connector_online ? 'success' : selectedNode.connector_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接'">
-            <template #description><template v-if="selectedNode.connector_last_seen_at">最近事件 <TimeBadge :value="selectedNode.connector_last_seen_at" mode="relative" /></template><template v-else>尚未收到节点上报</template></template>
+            <template #description><template v-if="selectedNode.connector_last_seen_at">最近事件 <TimeBadge :value="selectedNode.connector_last_seen_at" kind="heartbeat" /></template><template v-else>尚未收到节点上报</template></template>
           </StatusOverviewItem>
           <NodeCounterObservation :observation="selectedNode.observation" />
           <dl class="node-traffic-fact">
@@ -508,6 +490,8 @@ import TableSkeleton from '../components/TableSkeleton.vue'
 import DetailDrawer from '../components/DetailDrawer.vue'
 import ProtocolMultiplierCell from '../components/ProtocolMultiplierCell.vue'
 import NodeRuntimeDiagnosticsModal from '../components/NodeRuntimeDiagnosticsModal.vue'
+import NodeConnectionStrip from '../components/NodeConnectionStrip.vue'
+import NodeVersionCell from '../components/NodeVersionCell.vue'
 import NodeFlowsPanel from '../components/NodeFlowsPanel.vue'
 import NodeRoutePolicyPanel from '../components/NodeRoutePolicyPanel.vue'
 import { DEFAULT_CONTROL_LINK_TIMEOUT_MS, type ControlLinkSubscription } from '../utils/zeroRoutePolicy'
@@ -559,6 +543,7 @@ const initialPage = Math.max(1, Number(route.query.page) || 1)
 const offset = ref((initialPage - 1) * limit.value)
 const filters = reactive({
   q: typeof route.query.q === 'string' ? route.query.q : '',
+  kernelVersion: typeof route.query.kernel_version === 'string' ? route.query.kernel_version : '',
   lifecycle: typeof route.query.lifecycle === 'string' ? route.query.lifecycle : '',
   connector: typeof route.query.connector === 'string' ? route.query.connector : '',
 })
@@ -774,6 +759,7 @@ const { items: nodes, total, loading, initialLoading, refreshing, error, load: r
     offset: offset.value,
     limit: limit.value,
     q: filters.q || undefined,
+    kernelVersion: filters.kernelVersion || undefined,
     lifecycleStatus: filters.lifecycle === 'retired' ? undefined : filters.lifecycle || undefined,
  enabled: filters.lifecycle === 'retired' ? false : undefined,
     connectorOnline: filters.connector ? filters.connector === 'online' : undefined,
@@ -806,7 +792,14 @@ const effectiveKernelState = computed<NodeKernelState | null>(() => {
   const base = kernelState.value || selectedNode.value?.kernel_state || null
   const node = selectedNode.value
   if (!node?.control_link_online) return base
-  if (base && (base.status === 'reconciling' || base.status === 'publishing')) return base
+  if (base && (
+    base.status === 'reconciling' ||
+    base.status === 'publishing' ||
+    base.status === 'rollback_failed' ||
+    base.status === 'apply_failed' ||
+    (base.status === 'unknown' && base.phase === 'outcome_unknown') ||
+    (base.status === 'failed' && Boolean(base.last_error || base.phase === 'rolled_back' || (base.desired_version && base.desired_version !== base.installed_version)))
+  )) return base
   const version = base?.installed_version || node.control_link_version || node.version || ''
   if (base && base.status === 'healthy') {
     return version && !base.installed_version ? { ...base, installed_version: version } : base
@@ -1119,6 +1112,7 @@ async function syncURL(replace = false) {
     ...(retirementOpen.value && retirementTarget.value ? { deletion: String(retirementTarget.value.id) } : {}),
     ...preserveAdminReturnTo(route.query.return_to),
     ...(filters.q ? { q: filters.q } : {}),
+    ...(filters.kernelVersion ? { kernel_version: filters.kernelVersion } : {}),
     ...(filters.lifecycle ? { lifecycle: filters.lifecycle } : {}),
     ...(filters.connector ? { connector: filters.connector } : {}),
     ...(sortField.value !== 'id' ? { sort: sortField.value } : {}),
@@ -1133,7 +1127,8 @@ async function syncURL(replace = false) {
   await (replace ? router.replace(location) : router.push(location))
 }
 async function applyFilters() { clearSelection(); offset.value = 0; await syncURL(); await refresh() }
-async function resetFilters() { Object.assign(filters, { q: '', lifecycle: '', connector: '' }); await applyFilters() }
+async function filterByKernelVersion(version: string) { filters.kernelVersion = version; await applyFilters() }
+async function resetFilters() { Object.assign(filters, { q: '', kernelVersion: '', lifecycle: '', connector: '' }); await applyFilters() }
 async function changePage(value: { offset: number; limit: number }) { offset.value = value.offset; limit.value = value.limit; await syncURL(); await refresh() }
 async function setSort(field: string) { const next = resolveSortField(field, nodeSortFields, 'id'); sortDirection.value = nextSortDirection(sortField.value, next, sortDirection.value, next === 'name' || next === 'region' ? 'asc' : 'desc'); sortField.value = next; offset.value = 0; clearSelection(); await syncURL(); await refresh() }
 async function setDensity(value: 'compact' | 'comfortable') { density.value = value; await syncURL(true) }
@@ -1392,13 +1387,14 @@ watch(() => route.fullPath, async () => {
   const resolvedOffset = (Math.max(1, Number(route.query.page) || 1) - 1) * resolvedLimit
   const nextFilters = {
     q: typeof route.query.q === 'string' ? route.query.q : '',
+    kernelVersion: typeof route.query.kernel_version === 'string' ? route.query.kernel_version : '',
     lifecycle: typeof route.query.lifecycle === 'string' ? route.query.lifecycle : '',
     connector: typeof route.query.connector === 'string' ? route.query.connector : '',
   }
   const nextSortField = resolveSortField(route.query.sort, nodeSortFields, 'id')
   const nextSortDirection = resolveSortDirection(route.query.direction, 'desc')
   const nextDensity = resolveTableDensity(route.query.density)
-  const filterChanged = nextFilters.q !== filters.q || nextFilters.lifecycle !== filters.lifecycle || nextFilters.connector !== filters.connector
+  const filterChanged = nextFilters.q !== filters.q || nextFilters.kernelVersion !== filters.kernelVersion || nextFilters.lifecycle !== filters.lifecycle || nextFilters.connector !== filters.connector
   const sortChanged = nextSortField !== sortField.value || nextSortDirection !== sortDirection.value
   const listChanged = resolvedLimit !== limit.value || resolvedOffset !== offset.value || filterChanged || sortChanged
   density.value = nextDensity

@@ -139,6 +139,29 @@ func (hub *zeroControlLinkHub) OnlineNodeIDs() []uint {
 	return ids
 }
 
+func (hub *zeroControlLinkHub) NodeIDsMatchingVersion(needle string) []uint {
+	normalized := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(needle)), "v")
+	if normalized == "" {
+		return nil
+	}
+	hub.mu.RLock()
+	sessions := make(map[uint]*zeroControlLinkSession, len(hub.sessions))
+	for nodeID, session := range hub.sessions {
+		if session != nil && !session.IsClosed() {
+			sessions[nodeID] = session
+		}
+	}
+	hub.mu.RUnlock()
+	ids := make([]uint, 0)
+	for nodeID, session := range sessions {
+		version := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(session.Status().Version)), "v")
+		if version != "" && strings.Contains(version, normalized) {
+			ids = append(ids, nodeID)
+		}
+	}
+	return ids
+}
+
 func (hub *zeroControlLinkHub) Disconnect(nodeID uint) {
 	hub.mu.Lock()
 	session := hub.sessions[nodeID]

@@ -772,11 +772,14 @@ type nodeListItem struct {
 	ArchivedAt                 *time.Time                   `json:"archived_at,omitempty"`
 	IsEnabled                  bool                         `json:"is_enabled"`
 	KernelImpl                 string                       `json:"kernel_impl"`
+	Version                    string                       `json:"version"`
 	ConnectorLastSeenAt        *time.Time                   `json:"connector_last_seen_at,omitempty"`
 	ConnectorOnline            bool                         `json:"connector_online"`
 	ControlLinkOnline          bool                         `json:"control_link_online"`
 	ControlLinkConnectedAt     *time.Time                   `json:"control_link_connected_at,omitempty"`
 	ControlLinkPhase           string                       `json:"control_link_phase,omitempty"`
+	ControlLinkVersion         string                       `json:"control_link_version,omitempty"`
+	ControlLinkHealthUpdatedAt *time.Time                   `json:"control_link_health_updated_at,omitempty"`
 	MaintenanceNotifySupported bool                         `json:"maintenance_notify_supported"`
 	ManagementCapabilities     *nodeManagementCapabilities  `json:"management_capabilities,omitempty"`
 	SSHConfigured              bool                         `json:"ssh_configured"`
@@ -795,14 +798,11 @@ type nodeDetailItem struct {
 	Config                         string                           `json:"config,omitempty"`
 	ControlLink                    *zeroadapter.ControlLinkSnapshot `json:"control_link,omitempty"`
 	ControlLinkCoreInstanceID      string                           `json:"control_link_core_instance_id,omitempty"`
-	ControlLinkVersion             string                           `json:"control_link_version,omitempty"`
 	ControlLinkHealthAnnounced     bool                             `json:"control_link_health_announced,omitempty"`
-	ControlLinkHealthUpdatedAt     *time.Time                       `json:"control_link_health_updated_at,omitempty"`
 	ControlLinkFeatures            []string                         `json:"control_link_features,omitempty"`
 	Remark                         string                           `json:"remark"`
 	LastSeenAt                     *time.Time                       `json:"last_seen_at,omitempty"`
 	LastSyncAt                     *time.Time                       `json:"last_sync_at,omitempty"`
-	Version                        string                           `json:"version"`
 	SSHHost                        string                           `json:"ssh_host"`
 	SSHPort                        int                              `json:"ssh_port"`
 	SSHUser                        string                           `json:"ssh_user"`
@@ -828,6 +828,7 @@ func newNodeListItem(node model.Node, enabledProtocolCount int64, cutoff time.Ti
 		ID: node.ID, Name: node.Name, Region: node.Region, Address: node.Address, Status: node.Status,
 		LifecycleStatus: node.LifecycleStatus, ArchivedAt: node.ArchivedAt, IsEnabled: node.IsEnabled,
 		KernelImpl:           impl,
+		Version:              node.Version,
 		ConnectorLastSeenAt:  node.ConnectorLastSeenAt,
 		ConnectorOnline:      connectorOnline,
 		SSHConfigured:        node.SSHHost != "" && node.SSHUser != "",
@@ -850,7 +851,7 @@ func newNodeDetailItem(node model.Node, enabledProtocolCount int64, cutoff time.
 	return nodeDetailItem{
 		nodeListItem: newNodeListItem(node, enabledProtocolCount, cutoff),
 		Config:       node.Config,
-		Remark:       node.Remark, LastSeenAt: node.LastSeenAt, LastSyncAt: node.LastSyncAt, Version: node.Version,
+		Remark:       node.Remark, LastSeenAt: node.LastSeenAt, LastSyncAt: node.LastSyncAt,
 		SSHHost: node.SSHHost, SSHPort: node.SSHPort, SSHUser: node.SSHUser, SSHAuthMethod: node.SSHAuthMethod,
 		SSHPrivilegeMode: node.SSHPrivilegeMode, SSHPrivilegePasswordConfigured: node.SSHPrivilegePassword != "",
 		SSHHostKeyFingerprint: node.SSHHostKeyFingerprint,
@@ -924,6 +925,11 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 	if kernelStatus := strings.TrimSpace(r.URL.Query().Get("kernel_status")); kernelStatus != "" {
 		query.KernelStatus = kernelStatus
 	}
+	hub := h.controlLinkHub()
+	if kernelVersion := strings.TrimSpace(r.URL.Query().Get("kernel_version")); kernelVersion != "" {
+		query.KernelVersion = kernelVersion
+		query.KernelVersionMatchNodeIDs = hub.NodeIDsMatchingVersion(kernelVersion)
+	}
 	query.Sort = strings.TrimSpace(r.URL.Query().Get("sort"))
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("direction")), "asc") {
 		query.Direction = "asc"
@@ -934,7 +940,6 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]nodeListItem, 0, len(page.Items))
-	hub := h.controlLinkHub()
 	for _, item := range page.Items {
 		row := newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff)
 		row.TrafficUsage = item.TrafficUsage
@@ -948,6 +953,8 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 			link := hub.Status(row.ID)
 			row.ControlLinkOnline = link.Online
 			row.ControlLinkConnectedAt = link.ConnectedAt
+			row.ControlLinkVersion = link.Version
+			row.ControlLinkHealthUpdatedAt = link.HealthUpdatedAt
 			row.MaintenanceNotifySupported = link.MaintenanceNotifySupported
 			if row.ManagementCapabilities != nil {
 				row.ManagementCapabilities.ControlLinkOnline = link.Online
@@ -1037,8 +1044,18 @@ func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID 
 		copyState.InstalledVersion = ver
 	}
 	// Never mask an active/unresolved maintenance lock (`rollback_failed`, `outcome_unknown`,
-	// `reconciling`, `publishing`, `apply_failed`) as healthy simply because a
+	// `reconciling`, `publishing`, `apply_failed`) or an explicit failed upgrade
+	// (where the old version may still be running) as healthy simply because a
 	// control link session happens to be online.
+	preserveFailure := copyState.Status == "failed" && (strings.TrimSpace(copyState.LastError) != "" || copyState.Phase == "rolled_back" || (copyState.DesiredVersion != "" && copyState.DesiredVersion != copyState.InstalledVersion))
+	if preserveFailure {
+		copyState.ServiceStatus = "active"
+		copyState.ControlStatus = "healthy"
+		if seenAt != nil && (copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt)) {
+			copyState.LastDetectedAt = seenAt
+		}
+		return &copyState
+	}
 	if copyState.ActiveOperationID == nil &&
 		copyState.Status != "reconciling" &&
 		copyState.Status != "publishing" &&

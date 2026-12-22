@@ -127,3 +127,20 @@ func TestNodeRouteWireChecksFinalSnapshotTags(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFlowRecordUnmarshalPreservesAuthAttributesAndSniffedHost(t *testing.T) {
+	raw := `{"flow_id":"f-wire-1","inbound":{"tag":"endpoint-7"},"target":{"host":"198.51.100.5","port":443,"sniffed_host":"api.example.com"},"route":{"action":"route","target":"jp-exit"},"auth":{"scheme":"vless","principal_key":"sp1:7:abc","attributes":{"user":"alice-proto","principal":"sub-7"}}}`
+	var rec FlowRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.InboundTag != "endpoint-7" || rec.OutboundTag != "jp-exit" || rec.RuleAction != "route" {
+		t.Fatalf("unexpected tags/route: %+v", rec)
+	}
+	if rec.Destination == nil || rec.Destination.Domain != "api.example.com" || rec.Destination.Port != 443 {
+		t.Fatalf("unexpected destination: %+v", rec.Destination)
+	}
+	if rec.Auth == nil || rec.Auth.Scheme != "vless" || rec.Auth.PrincipalKey != "sp1:7:abc" || rec.Auth.User != "alice-proto" || rec.Auth.Principal != "sub-7" {
+		t.Fatalf("unexpected auth: %+v", rec.Auth)
+	}
+}

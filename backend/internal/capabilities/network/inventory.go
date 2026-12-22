@@ -32,6 +32,8 @@ type NodeInventoryQuery struct {
 	SSHJumpForNodeID                              uint
 	ID                                            uint
 	Search, Region, LifecycleStatus, KernelStatus string
+	KernelVersion                                 string
+	KernelVersionMatchNodeIDs                     []uint
 	Enabled, ConnectorOnline                      *bool
 	Paged                                         bool
 	Offset, Limit                                 int

@@ -2964,6 +2964,7 @@ paths:
         - { name: connector_online, in: query, schema: { type: boolean } }
         - { name: ssh_jump_for_node_id, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Show verified direct SSH nodes eligible as a jump for this node in paginated results. }
         - { name: kernel_status, in: query, schema: { type: string } }
+        - { name: kernel_version, in: query, schema: { type: string }, description: Filter nodes by full or partial kernel build version. }
         - { name: sort, in: query, schema: { type: string, enum: [id, name, region, updated_at, last_seen_at] } }
         - { name: direction, in: query, schema: { type: string, enum: [asc, desc] } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
@@ -3305,6 +3306,9 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: mac, in: query, schema: { type: string } }
+        - { name: inbound, in: query, schema: { type: string }, description: Filter flows by inbound tag or route rule name. }
+        - { name: user, in: query, schema: { type: string }, description: Filter flows by resolved account alias, user ID, or subscription ID. }
+        - { name: subscription_id, in: query, schema: { type: integer, minimum: 1 }, description: Filter flows by resolved subscription ID. }
       responses:
         "200":
           description: Active flows, recent flows, and MAC-aggregated LAN devices

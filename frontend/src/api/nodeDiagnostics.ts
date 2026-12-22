@@ -91,9 +91,61 @@ export interface FlowTraffic {
 }
 
 export interface FlowAuth {
+  scheme?: string
   principal_key?: string
   principal?: string
   user?: string
+}
+
+export type FlowIdentityStatus =
+  | 'resolved'
+  | 'unauthenticated_forward'
+  | 'kernel_unreported'
+  | 'credential_unmatched'
+  | 'ambiguous'
+  | 'revoked'
+  | 'shared'
+  | 'unauthorized'
+
+export interface FlowIdentity {
+  status: FlowIdentityStatus
+  label: string
+  reason?: string
+  user_id?: number
+  account_alias?: string
+  subscription_id?: number
+  plan_name?: string
+  credential_state?: 'active' | 'revoked' | 'rotated' | 'expired' | string
+  matched_count?: number
+  identifier_hint?: string
+}
+
+export interface FlowRouteInfo {
+  kind: 'protocol_endpoint' | 'port_forward' | 'network_entry' | 'unknown' | string
+  label: string
+  inbound_tag?: string
+  protocol?: string
+  rule_id?: number
+  rule_name?: string
+  listen_address?: string
+  listen_port?: number
+  target_address?: string
+  target_port?: number
+  outbound_label?: string
+  rule_missing?: boolean
+  landing_node_id?: number
+  landing_node_name?: string
+  landing_endpoint_id?: number
+  landing_endpoint?: string
+  landing_missing?: boolean
+}
+
+export interface FlowSourceMatch {
+  kind: 'known_node' | 'external' | string
+  node_id?: number
+  node_name?: string
+  label: string
+  note?: string
 }
 
 export interface FlowRecord {
@@ -110,6 +162,9 @@ export interface FlowRecord {
   destination?: FlowDestination | null
   traffic?: FlowTraffic | null
   auth?: FlowAuth | null
+  identity?: FlowIdentity | null
+  route?: FlowRouteInfo | null
+  source_match?: FlowSourceMatch | null
 }
 
 export interface NodeLANDeviceSummary {
@@ -131,6 +186,7 @@ export interface NodeFlowsSnapshot {
   partial?: boolean
   node_id: number
   source: 'control_link' | 'ssh_control_socket' | 'event_cache' | string
+  captured_at?: string
   active_flows: FlowRecord[]
   recent_flows: FlowRecord[]
   devices: NodeLANDeviceSummary[]
@@ -178,13 +234,16 @@ export async function runNodeTraceRoute(nodeId: number, params: TraceRouteParams
 
 export async function fetchNodeFlows(
   nodeId: number,
-  params: { limit?: number; mac?: string } = {},
+  params: { limit?: number; mac?: string; inbound?: string; user?: string; subscription_id?: number } = {},
   signal?: AbortSignal,
 ): Promise<NodeFlowsSnapshot> {
   try {
     const query = new URLSearchParams()
     if (params.limit) query.set('limit', String(params.limit))
     if (params.mac) query.set('mac', params.mac)
+    if (params.inbound) query.set('inbound', params.inbound)
+    if (params.user) query.set('user', params.user)
+    if (params.subscription_id) query.set('subscription_id', String(params.subscription_id))
     const suffix = query.toString() ? `?${query.toString()}` : ''
     const response = await axios.get(
       `${API_BASE}/nodes/${nodeId}/flows${suffix}`,

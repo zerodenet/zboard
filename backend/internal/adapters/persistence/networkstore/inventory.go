@@ -3,6 +3,7 @@ package networkstore
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,8 +59,28 @@ func (s Inventory) ListNodes(ctx context.Context, input network.NodeInventoryQue
 			query = query.Where("nodes.connector_last_seen_at IS NULL OR nodes.connector_last_seen_at < ?", input.OnlineCutoff)
 		}
 	}
+	joinedKernelState := false
 	if input.KernelStatus != "" {
 		query = query.Joins("JOIN node_kernel_states ON node_kernel_states.node_id = nodes.id").Where("node_kernel_states.status = ?", input.KernelStatus)
+		joinedKernelState = true
+	}
+	if versionNeedle := strings.TrimSpace(input.KernelVersion); versionNeedle != "" {
+		if !joinedKernelState {
+			query = query.Joins("LEFT JOIN node_kernel_states ON node_kernel_states.node_id = nodes.id")
+		}
+		normalized := strings.TrimPrefix(strings.ToLower(versionNeedle), "v")
+		pattern := "%" + normalized + "%"
+		if len(input.KernelVersionMatchNodeIDs) > 0 {
+			query = query.Where(
+				"(LOWER(COALESCE(node_kernel_states.installed_version, '')) LIKE ? OR LOWER(COALESCE(node_kernel_states.desired_version, '')) LIKE ? OR LOWER(COALESCE(nodes.version, '')) LIKE ? OR nodes.id IN ?)",
+				pattern, pattern, pattern, input.KernelVersionMatchNodeIDs,
+			)
+		} else {
+			query = query.Where(
+				"(LOWER(COALESCE(node_kernel_states.installed_version, '')) LIKE ? OR LOWER(COALESCE(node_kernel_states.desired_version, '')) LIKE ? OR LOWER(COALESCE(nodes.version, '')) LIKE ?)",
+				pattern, pattern, pattern,
+			)
+		}
 	}
 	page := network.NodeInventoryPage{}
 	if input.Paged {

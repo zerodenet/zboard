@@ -387,11 +387,14 @@ export interface AdminNodeListItem {
  archived_at?: string
 	is_enabled: boolean
 	kernel_impl?: string
+	version?: string
 	connector_last_seen_at?: string
 	connector_online: boolean
 	control_link_online?: boolean
 	control_link_connected_at?: string
 	control_link_phase?: string
+	control_link_version?: string
+	control_link_health_updated_at?: string
 	maintenance_notify_supported?: boolean
 	management_capabilities?: {
 		control_link_online: boolean
@@ -458,6 +461,7 @@ export async function fetchNodesPage(params: {
 	enabled?: boolean
 	connectorOnline?: boolean
 	kernelStatus?: string
+	kernelVersion?: string
 	sort?: string
 	direction?: 'asc' | 'desc'
 } = {}, options: ApiRequestOptions = {}): Promise<PageResult<AdminNodeListItem>> {
@@ -470,6 +474,7 @@ export async function fetchNodesPage(params: {
 	if (params.enabled !== undefined) query.set('enabled', String(params.enabled))
 	if (params.connectorOnline !== undefined) query.set('connector_online', String(params.connectorOnline))
 	if (params.kernelStatus) query.set('kernel_status', params.kernelStatus)
+	if (params.kernelVersion) query.set('kernel_version', params.kernelVersion)
 	const response = await api.get(`/nodes?${query}`, { signal: options.signal })
 	return normalizePageResult<AdminNodeListItem>(unwrap(response), params.offset || 0, params.limit || 50)
 }
@@ -590,6 +595,8 @@ export interface NodeKernelState {
   active_operation_id?: number
   last_detected_at?: string
   last_healthy_at?: string
+  created_at?: string
+  updated_at?: string
 }
 
 export interface NodeKernelOperation {

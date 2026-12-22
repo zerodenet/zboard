@@ -116,6 +116,60 @@ export function formatCompactDateTime(value?: string | null, now = Date.now()) {
   }).format(date)
 }
 
+export const HEARTBEAT_MINOR_FUTURE_SKEW_MS = 2 * 60_000
+
+export interface HeartbeatTimeDisplay {
+  label: string
+  exact: string
+  timeZone: string
+  skewedFuture: boolean
+  skewMinutes: number
+  note: string
+}
+
+export function formatHeartbeatTime(value?: string | null, now = Date.now()): HeartbeatTimeDisplay {
+  const tz = getDisplayTimeZone()
+  if (!value) {
+    return { label: '-', exact: '未记录时间', timeZone: tz, skewedFuture: false, skewMinutes: 0, note: '' }
+  }
+  const date = new Date(value)
+  const timestamp = date.getTime()
+  if (Number.isNaN(timestamp)) {
+    return { label: '-', exact: `无效时间（${value}）`, timeZone: tz, skewedFuture: false, skewMinutes: 0, note: '' }
+  }
+  const exact = formatExactDateTime(value)
+  const difference = timestamp - now
+  if (difference > HEARTBEAT_MINOR_FUTURE_SKEW_MS) {
+    const skewMinutes = Math.max(1, Math.round(difference / 60_000))
+    return {
+      label: '时钟偏快',
+      exact,
+      timeZone: tz,
+      skewedFuture: true,
+      skewMinutes,
+      note: `上报时间超前当前本机约 ${skewMinutes} 分钟，请检查节点或本机 NTP 时钟同步。`,
+    }
+  }
+  if (difference > 0 || Math.abs(difference) < 60_000) {
+    return {
+      label: '刚刚',
+      exact,
+      timeZone: tz,
+      skewedFuture: false,
+      skewMinutes: 0,
+      note: difference > 5_000 ? '时间戳略有小幅超前，已按刚刚处理。' : '',
+    }
+  }
+  return {
+    label: formatCompactDateTime(value, now),
+    exact,
+    timeZone: tz,
+    skewedFuture: false,
+    skewMinutes: 0,
+    note: '',
+  }
+}
+
 export function formatNumber(value: number | undefined | null) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '-'
   return new Intl.NumberFormat('zh-CN').format(Number(value))

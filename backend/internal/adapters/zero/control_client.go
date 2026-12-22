@@ -203,9 +203,11 @@ type FlowTraffic struct {
 }
 
 type FlowAuth struct {
-	PrincipalKey string `json:"principal_key,omitempty"`
-	Principal    string `json:"principal,omitempty"`
-	User         string `json:"user,omitempty"`
+	Scheme       string            `json:"scheme,omitempty"`
+	PrincipalKey string            `json:"principal_key,omitempty"`
+	Principal    string            `json:"principal,omitempty"`
+	User         string            `json:"user,omitempty"`
+	Attributes   map[string]string `json:"attributes,omitempty"`
 }
 
 type FlowRecord struct {
