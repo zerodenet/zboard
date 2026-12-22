@@ -402,6 +402,19 @@ describe('Zero control-plane alignment UI components', () => {
       }),
     }))
 
+    expect(wrapper.get('[data-testid="mgmt-test-result"]').text()).toContain('无循环依赖')
+    const timeout = wrapper.get('#mgmt-timeout-seconds')
+    await timeout.setValue('20')
+    expect(wrapper.find('[data-testid="mgmt-test-result"]').exists()).toBe(false)
+
+    let finish!: (result: unknown) => void
+    mocks.testNodeManagementConnection.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await wrapper.get('[data-testid="test-mgmt-connection"]').trigger('click')
+    await timeout.setValue('15.5')
+    finish({ ok: true, steps: [] })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="mgmt-test-result"]').exists()).toBe(false)
+
     await wrapper.get('[data-testid="save-mgmt-connection"]').trigger('click')
     await flushPromises()
     expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledTimes(1)
@@ -445,7 +458,9 @@ describe('Zero control-plane alignment UI components', () => {
     modeSelect.vm.$emit('update:modelValue', 'socks5')
     await flushPromises()
 
+    await wrapper.get('#release-proxy-pass').setValue('temporary')
     await wrapper.get('#release-proxy-address').setValue('127.0.0.1:1080')
+    expect((wrapper.get('#release-proxy-pass').element as HTMLInputElement).value).toBe('')
     await wrapper.get('[data-testid="test-release-proxy"]').trigger('click')
     await flushPromises()
     expect(mocks.testKernelReleaseProxy).toHaveBeenCalledWith(expect.objectContaining({
@@ -453,6 +468,17 @@ describe('Zero control-plane alignment UI components', () => {
       address: '127.0.0.1:1080',
     }))
     expect(wrapper.get('[data-testid="release-proxy-test-result"]').text()).toContain('测试通过')
+
+    expect(mocks.testKernelReleaseProxy.mock.calls[0][0]).not.toHaveProperty('password')
+    await wrapper.get('#release-proxy-address').setValue('127.0.0.1:1081')
+    expect(wrapper.find('[data-testid="release-proxy-test-result"]').exists()).toBe(false)
+    let finish!: (result: unknown) => void
+    mocks.testKernelReleaseProxy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await wrapper.get('[data-testid="test-release-proxy"]').trigger('click')
+    await wrapper.get('#release-proxy-address').setValue('127.0.0.1:1080')
+    finish({ ok: true, mode: 'socks5', latency_ms: 2 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="release-proxy-test-result"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="save-release-proxy"]').trigger('click')
     await flushPromises()

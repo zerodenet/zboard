@@ -46,7 +46,7 @@
             <UiInput v-model.trim="form.username" v-bind="controlAttrs" autocomplete="off" />
           </FormField>
           <FormField v-slot="{ controlAttrs }" label="密码（可选，加密保存）" name="release-proxy-pass" :hint="hasSavedPassword ? '已保存认证密码；代理协议、地址和账号均不变时留空才沿用旧密码，更换代理后需重新填写。' : ''">
-            <UiInput v-model="form.password" v-bind="controlAttrs" type="password" autocomplete="new-password" :placeholder="hasSavedPassword ? '留空保持已保存密码' : ''" />
+            <UiInput v-model="form.password" v-bind="controlAttrs" type="password" autocomplete="new-password" :placeholder="hasSavedPassword ? '同一代理可留空' : ''" />
           </FormField>
         </template>
 
@@ -128,6 +128,17 @@ const form = reactive({
   timeout_seconds: 30,
 })
 
+watch(() => [form.mode, form.scheme, form.address, form.username], () => {
+  form.password = ''
+}, { flush: 'sync' })
+
+let revision = 0
+watch(form, () => {
+  revision++
+  testResult.value = null
+  message.value = ''
+}, { flush: 'sync' })
+
 watch(() => form.mode, mode => {
   if (mode === 'http' && form.scheme !== 'http' && form.scheme !== 'https') form.scheme = 'http'
   if (mode === 'socks5' && form.scheme !== 'socks5' && form.scheme !== 'socks5h') form.scheme = 'socks5h'
@@ -160,23 +171,21 @@ async function runTest(kind: 'direct' | 'proxy') {
   error.value = ''
   testResult.value = null
   testing.value = kind
+  const requested = revision
   try {
-    if (kind === 'direct') {
-      testResult.value = await testKernelReleaseProxy({
-        mode: 'direct',
-        timeout_seconds: Number(form.timeout_seconds) || 30,
-      })
-    } else {
-      testResult.value = await testKernelReleaseProxy({
-        mode: form.mode,
+    const result = await testKernelReleaseProxy({
+      mode: kind === 'direct' ? 'direct' : form.mode,
+      ...(kind === 'proxy' ? {
         scheme: form.scheme,
         address: form.address,
         username: form.username,
         ...(form.password ? { password: form.password } : {}),
-        timeout_seconds: Number(form.timeout_seconds) || 30,
-      })
-    }
+      } : {}),
+      timeout_seconds: Number(form.timeout_seconds) || 30,
+    })
+    if (requested === revision) testResult.value = result
   } catch (cause: any) {
+    if (requested !== revision) return
     error.value = normalizeApiErrorMessage(cause, '发布源连通性测试失败。')
   } finally {
     testing.value = ''

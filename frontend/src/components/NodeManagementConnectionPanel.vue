@@ -426,6 +426,14 @@ async function load() {
   }
 }
 
+let revision = 0
+watch([() => props.nodeId, detourPolicy, detourSource, selectedPoolId, selectedPoolTarget,
+  manualDetourTag, announceHealth, connectTimeoutSeconds, subscribeMode, selectedEvents], () => {
+  revision++
+  testResult.value = null
+  message.value = ''
+}, { deep: true, flush: 'sync' })
+
 async function runTest(target: 'reverse_control' | 'ssh_rescue') {
   if (!props.nodeId || testing.value) return
   error.value = ''
@@ -438,13 +446,17 @@ async function runTest(target: 'reverse_control' | 'ssh_rescue') {
     }
     controlLinkPayload = built.payload
   }
+  const requested = revision
+  testResult.value = null
   testing.value = true
   try {
-    testResult.value = await testNodeManagementConnection(props.nodeId, {
+    const result = await testNodeManagementConnection(props.nodeId, {
       target,
       ...(controlLinkPayload ? { control_link: controlLinkPayload } : {}),
     })
+    if (requested === revision) testResult.value = result
   } catch (cause: any) {
+    if (requested !== revision) return
     error.value = normalizeApiErrorMessage(cause, '执行管理连接探测失败。')
   } finally {
     testing.value = false

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -307,6 +308,34 @@ func TestIssue85KernelReleaseProxyAPIAndCachedArtifactReconcile(t *testing.T) {
 		t.Fatalf("expected direct release test to recover from 302+reset and validate manifest, status=%d body=%s", testRec.Code, testRec.Body.String())
 	}
 
+	// An unsaved probe against another local proxy must never receive the saved password.
+	var contacted, leaked atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Store(true)
+		auth, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.Header.Get("Proxy-Authorization"), "Basic "))
+		if strings.Contains(string(auth), "super-secret-proxy-password") {
+			leaked.Store(true)
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer proxy.Close()
+	changed := fmt.Sprintf(`{"mode":"http","address":"%s","username":"panel-ops"}`, proxy.Listener.Addr())
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		path := "/api/v1/admin/kernel/release-proxy"
+		handle := h.AdminKernelReleaseProxyHandler
+		if method == http.MethodPost {
+			path += "/test"
+			handle = h.AdminKernelReleaseProxyTestHandler
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(changed))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handle(rec, req)
+		if rec.Code != http.StatusOK || !contacted.Load() || leaked.Load() || (method == http.MethodPut && !strings.Contains(rec.Body.String(), `"has_password":false`)) {
+			t.Fatalf("%s proxy identity change failed: status %d contacted %v leaked %v", method, rec.Code, contacted.Load(), leaked.Load())
+		}
+	}
+
 	// 3. Verified cached artifact listing & explicit reconcile validation (accepts valid, rejects wrong arch/version).
 	amd64Bin, amd64SHA := testHandlerELF(62, "zero-cached-0.2.0")
 	if err := h.verifiedReleaseCache().Store(zeroadapter.ReleaseCacheKey{
@@ -363,5 +392,43 @@ func TestIssue85KernelReleaseProxyAPIAndCachedArtifactReconcile(t *testing.T) {
 	h.NodeKernelReconcileAsyncHandler(badRec, badReconcile)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when dispatching amd64 cached artifact to aarch64 node, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+}
+
+func TestIssue85UnreadableProxyDoesNotOverwriteOrProbeDirectly(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	store := h.services.KernelReleaseProxy(h.credentialCipher)
+	const broken = `{"mode":"http","password":"fixture-only",`
+	if err := store.Save(context.Background(), broken); err != nil {
+		t.Fatal(err)
+	}
+	var contacted atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		contacted.Store(true)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer api.Close()
+	prevAPI, prevValidator := zeroReleasesAPIOverride, zeroReleaseURLValidator
+	zeroReleasesAPIOverride, zeroReleaseURLValidator = api.URL, func(*url.URL) error { return nil }
+	t.Cleanup(func() { zeroReleasesAPIOverride, zeroReleaseURLValidator = prevAPI, prevValidator })
+
+	for _, tc := range []struct {
+		method, suffix, body string
+		handle               http.HandlerFunc
+	}{
+		{http.MethodPost, "/test", `{"use_saved":true}`, h.AdminKernelReleaseProxyTestHandler},
+		{http.MethodPut, "", `{"mode":"http","address":"127.0.0.1:8080"}`, h.AdminKernelReleaseProxyHandler},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/admin/kernel/release-proxy"+tc.suffix, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		rec := httptest.NewRecorder()
+		tc.handle(rec, req)
+		if rec.Code != http.StatusInternalServerError || contacted.Load() || strings.Contains(rec.Body.String(), "fixture-only") {
+			t.Errorf("%s: status %d, contacted release API: %v", tc.method, rec.Code, contacted.Load())
+		}
+	}
+	if raw, found, err := store.Load(context.Background()); err != nil || !found || raw != broken {
+		t.Error("unreadable configuration overwritten")
 	}
 }

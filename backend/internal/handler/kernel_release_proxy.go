@@ -170,7 +170,11 @@ func (h *handlers) AdminKernelReleaseProxyHandler(w http.ResponseWriter, r *http
 		BadRequest(w, err.Error())
 		return
 	}
-	existing, _ := h.loadKernelReleaseProxyConfig(r.Context())
+	existing, err := h.loadKernelReleaseProxyConfig(r.Context())
+	if err != nil {
+		ServerError(w, err)
+		return
+	}
 	base := zeroadapter.ReleaseProxyConfig{
 		Mode:           req.Mode,
 		Scheme:         req.Scheme,
@@ -248,7 +252,11 @@ func (h *handlers) AdminKernelReleaseProxyTestHandler(w http.ResponseWriter, r *
 		}
 	}
 
-	saved, _ := h.loadKernelReleaseProxyConfig(r.Context())
+	saved, err := h.loadKernelReleaseProxyConfig(r.Context())
+	if err != nil {
+		ServerError(w, err)
+		return
+	}
 	candidate := saved
 	if !req.UseSaved && strings.TrimSpace(req.Mode) != "" {
 		base := zeroadapter.ReleaseProxyConfig{
