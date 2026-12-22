@@ -171,25 +171,55 @@ func (h *handlers) AdminKernelReleaseProxyHandler(w http.ResponseWriter, r *http
 		return
 	}
 	existing, _ := h.loadKernelReleaseProxyConfig(r.Context())
-	next := zeroadapter.ReleaseProxyConfig{
+	base := zeroadapter.ReleaseProxyConfig{
 		Mode:           req.Mode,
 		Scheme:         req.Scheme,
 		Address:        req.Address,
 		Username:       req.Username,
-		Password:       existing.Password,
 		TimeoutSeconds: req.TimeoutSeconds,
 	}
-	if req.ClearPassword {
-		next.Password = ""
-	} else if req.Password != nil {
-		next.Password = *req.Password
+	if req.Password != nil {
+		base.Password = *req.Password
 	}
-	saved, err := h.saveKernelReleaseProxyConfig(r.Context(), next)
+	normalized, err := zeroadapter.NormalizeAndValidateReleaseProxyConfig(base)
+	if err != nil {
+		BadRequest(w, zeroadapter.SanitizeDiagnosticError(err.Error()))
+		return
+	}
+	normalized = applyReleaseProxyPasswordInheritance(existing, normalized, req.Password != nil, req.ClearPassword)
+	saved, err := h.saveKernelReleaseProxyConfig(r.Context(), normalized)
 	if err != nil {
 		BadRequest(w, zeroadapter.SanitizeDiagnosticError(err.Error()))
 		return
 	}
 	OK(w, saved.PublicView())
+}
+
+// applyReleaseProxyPasswordInheritance keeps a saved password only while the
+// proxy identity (mode/scheme/address/username) is unchanged and the caller did
+// not explicitly provide or clear a password. Moving to a different proxy must
+// never silently reuse the previous password.
+func applyReleaseProxyPasswordInheritance(existing, next zeroadapter.ReleaseProxyConfig, passwordExplicit, clearPassword bool) zeroadapter.ReleaseProxyConfig {
+	if clearPassword {
+		next.Password = ""
+		return next
+	}
+	if passwordExplicit || strings.TrimSpace(next.Password) != "" {
+		return next
+	}
+	if sameReleaseProxyIdentity(existing, next) {
+		next.Password = existing.Password
+	} else {
+		next.Password = ""
+	}
+	return next
+}
+
+func sameReleaseProxyIdentity(a, b zeroadapter.ReleaseProxyConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(a.Mode), strings.TrimSpace(b.Mode)) &&
+		strings.EqualFold(strings.TrimSpace(a.Scheme), strings.TrimSpace(b.Scheme)) &&
+		strings.EqualFold(strings.TrimSpace(a.Address), strings.TrimSpace(b.Address)) &&
+		strings.TrimSpace(a.Username) == strings.TrimSpace(b.Username)
 }
 
 type kernelReleaseProxyTestRequest struct {
@@ -221,17 +251,22 @@ func (h *handlers) AdminKernelReleaseProxyTestHandler(w http.ResponseWriter, r *
 	saved, _ := h.loadKernelReleaseProxyConfig(r.Context())
 	candidate := saved
 	if !req.UseSaved && strings.TrimSpace(req.Mode) != "" {
-		candidate = zeroadapter.ReleaseProxyConfig{
+		base := zeroadapter.ReleaseProxyConfig{
 			Mode:           req.Mode,
 			Scheme:         req.Scheme,
 			Address:        req.Address,
 			Username:       req.Username,
-			Password:       saved.Password,
 			TimeoutSeconds: req.TimeoutSeconds,
 		}
 		if req.Password != nil {
-			candidate.Password = *req.Password
+			base.Password = *req.Password
 		}
+		normalizedBase, normalizeErr := zeroadapter.NormalizeAndValidateReleaseProxyConfig(base)
+		if normalizeErr != nil {
+			BadRequest(w, zeroadapter.SanitizeDiagnosticError(normalizeErr.Error()))
+			return
+		}
+		candidate = applyReleaseProxyPasswordInheritance(saved, normalizedBase, req.Password != nil, false)
 	}
 	normalized, err := zeroadapter.NormalizeAndValidateReleaseProxyConfig(candidate)
 	if err != nil {
@@ -370,11 +405,14 @@ func (h *handlers) AdminKernelCachedArtifactsHandler(w http.ResponseWriter, r *h
 	OK(w, items)
 }
 
-func (h *handlers) loadLocalKernelBinary(ctx context.Context, artifactID, expectedVersion, targetOS, targetArch string) ([]byte, error) {
+func (h *handlers) loadLocalKernelBinary(ctx context.Context, artifactID, expectedVersion, targetOS, targetArch, targetABI string) ([]byte, error) {
 	if binary, err := h.offlineKernelStore().Load(ctx, artifactID); err == nil {
+		if err := zeroadapter.ValidateKernelBinaryForPlatform(binary, targetOS, targetArch); err != nil {
+			return nil, err
+		}
 		return binary, nil
 	}
-	binary, _, err := h.verifiedReleaseCache().LoadVerifiedBySHA(artifactID, expectedVersion, targetOS, targetArch)
+	binary, _, err := h.verifiedReleaseCache().LoadVerifiedBySHA(artifactID, expectedVersion, targetOS, targetArch, targetABI)
 	if err != nil {
 		return nil, err
 	}

@@ -251,6 +251,7 @@ export interface ManagementConnectionChannel {
   detour_policy: 'direct' | 'fixed_proxy' | string
   configured_exit?: string
   effective_exit: string
+  effective_exit_state?: 'direct' | 'fixed_proxy' | 'legacy_direct' | 'pending_confirmation' | string
   online?: boolean | null
   phase?: string
   last_success_at?: string | null

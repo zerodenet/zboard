@@ -19,6 +19,9 @@ func TestZeroContractAlignmentControlLinkAnnouncementTraceRouteFlowsAndPolicy(t 
 	f := newOrderFixture(t)
 	h := f.h
 	token := f.token
+	if err := h.db.Create(&model.Installation{ID: 1, SiteURL: "https://panel.example.com"}).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	rawKey := "zero-v2-contract-alignment-secret"
 	encryptedKey, err := h.credentialCipher.Encrypt(rawKey)

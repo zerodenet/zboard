@@ -234,9 +234,9 @@ func (c *VerifiedReleaseCache) lookupVerified(key ReleaseCacheKey) ([]byte, stri
 	wantBinSHA := strings.ToLower(strings.TrimSpace(key.BinarySHA256))
 
 	if wantBinSHA != "" && lowercaseHexSHA256Pattern.MatchString(wantBinSHA) {
-		bin, meta, err := c.LoadVerifiedBySHA(wantBinSHA, key.Version, wantOS, wantArch)
+		bin, meta, err := c.LoadVerifiedBySHA(wantBinSHA, key.Version, wantOS, wantArch, wantABI)
 		if err == nil {
-			if (wantArchiveSHA == "" || meta.ArtifactSHA256 == wantArchiveSHA) && (wantABI == "" || meta.ABI == wantABI) {
+			if wantArchiveSHA == "" || meta.ArtifactSHA256 == wantArchiveSHA {
 				return bin, wantBinSHA, true
 			}
 		}
@@ -263,7 +263,7 @@ func (c *VerifiedReleaseCache) lookupVerified(key ReleaseCacheKey) ([]byte, stri
 		if wantArchiveSHA != "" && meta.ArtifactSHA256 != wantArchiveSHA {
 			continue
 		}
-		bin, _, loadErr := c.LoadVerifiedBySHA(meta.BinarySHA256, key.Version, wantOS, wantArch)
+		bin, _, loadErr := c.LoadVerifiedBySHA(meta.BinarySHA256, key.Version, wantOS, wantArch, wantABI)
 		if loadErr == nil {
 			return bin, meta.BinarySHA256, true
 		}
@@ -345,9 +345,9 @@ func (c *VerifiedReleaseCache) Store(key ReleaseCacheKey, binary []byte, binaryS
 }
 
 // LoadVerifiedBySHA reads a cached artifact by binary SHA-256, checks version,
-// OS, architecture, ELF header, and recomputes SHA-256 before returning.
+// OS, architecture, ABI, ELF header, and recomputes SHA-256 before returning.
 // Corrupted cache entries are quarantined/removed and never returned.
-func (c *VerifiedReleaseCache) LoadVerifiedBySHA(binarySHA, expectedVersion, expectedOS, expectedArch string) ([]byte, CachedReleaseArtifact, error) {
+func (c *VerifiedReleaseCache) LoadVerifiedBySHA(binarySHA, expectedVersion, expectedOS, expectedArch string, expectedABI ...string) ([]byte, CachedReleaseArtifact, error) {
 	if c == nil || c.Root == "" {
 		return nil, CachedReleaseArtifact{}, errors.New("本地已校验制品缓存未配置")
 	}
@@ -376,6 +376,17 @@ func (c *VerifiedReleaseCache) LoadVerifiedBySHA(binarySHA, expectedVersion, exp
 	wantArch := network.NormalizeKernelArch(expectedArch)
 	if wantArch != "" && network.NormalizeKernelArch(meta.Arch) != wantArch {
 		return nil, CachedReleaseArtifact{}, fmt.Errorf("缓存制品架构 %s 与节点架构 %s 不匹配，已拒绝下发", meta.Arch, wantArch)
+	}
+	wantABI := ""
+	if len(expectedABI) > 0 {
+		wantABI = strings.ToLower(strings.TrimSpace(expectedABI[0]))
+	}
+	if wantABI != "" && strings.ToLower(strings.TrimSpace(meta.ABI)) != wantABI {
+		actualABI := strings.TrimSpace(meta.ABI)
+		if actualABI == "" {
+			actualABI = "unknown"
+		}
+		return nil, CachedReleaseArtifact{}, fmt.Errorf("缓存制品运行库 ABI %s 与节点需要的 %s 不兼容，已拒绝下发", actualABI, wantABI)
 	}
 
 	info, err := os.Lstat(c.binPath(sha))
@@ -494,6 +505,19 @@ func verifyBinaryIntegrityAndArch(binary []byte, expectedSHA, targetOS, targetAr
 		if err := validateLinuxELFForArch(binary, targetArch); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ValidateKernelBinaryForPlatform checks that an already integrity-verified
+// local binary matches the target platform/architecture before distribution.
+func ValidateKernelBinaryForPlatform(binary []byte, targetOS, targetArch string) error {
+	if len(binary) == 0 || len(binary) > binaryMaxBytes {
+		return errors.New("内核二进制大小超出允许范围")
+	}
+	wantOS := strings.ToLower(strings.TrimSpace(targetOS))
+	if wantOS == "" || wantOS == "linux" {
+		return validateLinuxELFForArch(binary, targetArch)
 	}
 	return nil
 }

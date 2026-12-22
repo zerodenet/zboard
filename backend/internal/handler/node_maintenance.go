@@ -738,7 +738,8 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	var binary []byte
 	var binarySHA string
 	if action.KernelArtifactID != "" {
-		binary, err = h.loadLocalKernelBinary(ctx, action.KernelArtifactID, action.KernelVersion, "linux", probe.Architecture)
+		targetOS, targetArch, targetABI := targetPlatformForKernelProbe(probe, node)
+		binary, err = h.loadLocalKernelBinary(ctx, action.KernelArtifactID, action.KernelVersion, targetOS, targetArch, targetABI)
 		if err != nil {
 			return failPreHandoff(fmt.Errorf("load verified local kernel artifact: %w", err))
 		}
@@ -750,8 +751,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 			ArtifactSHA256: action.KernelArtifactID,
 			ArtifactSize:   int64(len(binary)),
 			OfflineID:      action.KernelArtifactID,
-			PlatformOS:     "linux",
-			PlatformArch:   probe.Architecture,
+			PlatformOS:     targetOS,
+			PlatformArch:   targetArch,
+			PlatformABI:    targetABI,
 		}
 	} else {
 		release, err = h.resolveZeroRelease(ctx, probe, action.KernelVersion)

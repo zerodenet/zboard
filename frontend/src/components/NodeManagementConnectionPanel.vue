@@ -21,6 +21,10 @@
                 <dt>当前出口</dt>
                 <dd>{{ ch.effective_exit }}</dd>
               </div>
+              <div v-if="ch.configured_exit">
+                <dt>{{ exitConfigLabel(ch) }}</dt>
+                <dd>{{ ch.configured_exit }}</dd>
+              </div>
               <div v-if="ch.last_success_at">
                 <dt>最近成功</dt>
                 <dd><TimeBadge :value="ch.last_success_at" /></dd>
@@ -269,16 +273,52 @@ const poolTargetOptions = computed(() => {
 
 function channelBadgeTone(ch: ManagementConnectionChannel): 'success' | 'warning' | 'danger' | 'neutral' {
   if (ch.channel === 'event_webhook') return ch.online ? 'info' as any : 'neutral'
+  if (ch.channel === 'reverse_control' && ch.online === true && isPendingExit(ch)) return 'warning'
   if (ch.online === true) return 'success'
   if (ch.last_error) return 'danger'
   if (ch.detour_support === 'unsupported') return 'warning'
   return 'neutral'
 }
 
+function reverseExitState(ch: ManagementConnectionChannel): 'direct' | 'fixed_proxy' | 'legacy_direct' | 'pending_confirmation' {
+  if (ch.effective_exit_state === 'direct'
+    || ch.effective_exit_state === 'fixed_proxy'
+    || ch.effective_exit_state === 'legacy_direct'
+    || ch.effective_exit_state === 'pending_confirmation') {
+    return ch.effective_exit_state
+  }
+  if (ch.effective_exit?.includes('待确认')) return 'pending_confirmation'
+  if (ch.detour_policy === 'fixed_proxy') {
+    if (ch.detour_support === 'supported') return 'fixed_proxy'
+    if (ch.detour_support === 'unsupported') return 'legacy_direct'
+    return 'pending_confirmation'
+  }
+  return 'direct'
+}
+
+function isPendingExit(ch: ManagementConnectionChannel): boolean {
+  return ch.channel === 'reverse_control' && reverseExitState(ch) === 'pending_confirmation'
+}
+
+function exitConfigLabel(ch: ManagementConnectionChannel): string {
+  if (isPendingExit(ch)) return '配置的新出口（待确认）'
+  if (ch.channel === 'reverse_control' && reverseExitState(ch) === 'legacy_direct') return '配置出口（旧内核未启用）'
+  return '配置出口'
+}
+
 function channelBadgeLabel(ch: ManagementConnectionChannel): string {
   if (ch.channel === 'reverse_control') {
-    if (ch.online) return ch.detour_policy === 'fixed_proxy' ? '在线 · 固定代理' : '在线 · 直连'
-    return '未在线'
+    if (!ch.online) return '未在线'
+    switch (reverseExitState(ch)) {
+      case 'pending_confirmation':
+        return '在线 · 新出口待确认'
+      case 'legacy_direct':
+        return '在线 · 直连（旧版兼容）'
+      case 'fixed_proxy':
+        return '在线 · 固定代理'
+      default:
+        return '在线 · 直连'
+    }
   }
   if (ch.channel === 'event_webhook') {
     return ch.online ? '在线 · 独立直连' : '独立直连（暂不支持代理）'

@@ -155,7 +155,7 @@ func (p preparedHandlerKernelReconciliation) ResolveRelease(ctx context.Context,
 		return nil, err
 	}
 	if p.offlineID != "" {
-		return p.h.prepareOfflineKernelRelease(ctx, p.node, p.offlineID, version)
+		return p.h.prepareOfflineKernelRelease(ctx, p.node, p.offlineID, version, kernelProbeFromCapability(probe))
 	}
 	release, err := p.h.resolveZeroRelease(ctx, kernelProbeFromCapability(probe), version)
 	if err != nil {
@@ -272,7 +272,7 @@ func (p *preparedHandlerKernelActivation) Materialize(ctx context.Context) (netw
 	var binarySHA string
 	var err error
 	if p.release.OfflineID != "" {
-		binary, err = p.h.loadLocalKernelBinary(ctx, p.release.OfflineID, p.release.Version, p.release.PlatformOS, p.release.PlatformArch)
+		binary, err = p.h.loadLocalKernelBinary(ctx, p.release.OfflineID, p.release.Version, p.release.PlatformOS, p.release.PlatformArch, p.release.PlatformABI)
 		binarySHA = p.release.OfflineID
 	} else {
 		binary, binarySHA, err = p.h.downloadZeroBinaryWithCache(ctx, p.release)
@@ -1580,4 +1580,28 @@ func supportsOfficialZeroArtifact(probe kernelProbe) bool {
 	major, majorErr := strconv.Atoi(parts[0])
 	minor, minorErr := strconv.Atoi(parts[1])
 	return majorErr == nil && minorErr == nil && (major > 2 || (major == 2 && minor >= 34))
+}
+
+func preferredZeroPlatformABI(probe kernelProbe) string {
+	if supportsOfficialZeroArtifact(probe) {
+		return "gnu"
+	}
+	return "musl"
+}
+
+// targetPlatformForKernelProbe derives the distribution platform from the live
+// probe, falling back to persisted kernel state only for fields the probe could
+// not determine (for example an offline node without a live probe).
+func targetPlatformForKernelProbe(probe kernelProbe, node model.Node) (targetOS, targetArch, targetABI string) {
+	targetOS = "linux"
+	targetArch = strings.TrimSpace(probe.Architecture)
+	libc := strings.TrimSpace(probe.Libc)
+	if targetArch == "" && node.KernelState != nil {
+		targetArch = strings.TrimSpace(node.KernelState.Architecture)
+	}
+	if libc == "" && node.KernelState != nil {
+		libc = strings.TrimSpace(node.KernelState.Libc)
+	}
+	targetABI = preferredZeroPlatformABI(kernelProbe{Libc: libc})
+	return targetOS, targetArch, targetABI
 }

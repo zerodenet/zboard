@@ -42,15 +42,12 @@ func (p offlineKernelPreparer) PrepareKernelReconciliation(ctx context.Context, 
 	return driver.PrepareReconciliation(ctx, node, p.id)
 }
 
-func (h *handlers) prepareOfflineKernelRelease(ctx context.Context, node model.Node, id, version string) (network.PreparedKernelRelease, error) {
+func (h *handlers) prepareOfflineKernelRelease(ctx context.Context, node model.Node, id, version string, probe kernelProbe) (network.PreparedKernelRelease, error) {
 	if !localZeroVersionPattern.MatchString(version) {
 		return nil, errors.New("invalid offline kernel version")
 	}
-	targetArch := ""
-	if node.KernelState != nil {
-		targetArch = node.KernelState.Architecture
-	}
-	binary, err := h.loadLocalKernelBinary(ctx, id, version, "linux", targetArch)
+	targetOS, targetArch, targetABI := targetPlatformForKernelProbe(probe, node)
+	binary, err := h.loadLocalKernelBinary(ctx, id, version, targetOS, targetArch, targetABI)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +58,9 @@ func (h *handlers) prepareOfflineKernelRelease(ctx context.Context, node model.N
 		ArtifactSHA256: id,
 		ArtifactSize:   int64(len(binary)),
 		OfflineID:      id,
-		PlatformOS:     "linux",
+		PlatformOS:     targetOS,
 		PlatformArch:   targetArch,
+		PlatformABI:    targetABI,
 	}
 	return preparedHandlerKernelRelease{h: h, node: node, release: release}, nil
 }

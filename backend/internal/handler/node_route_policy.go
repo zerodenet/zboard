@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -52,7 +53,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 		rp := normalizeRoutePolicyResponse(cfg.RoutePolicy)
-		summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, cfg)
+		summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, cfg, false)
 		OK(w, map[string]any{
 			"node_id":                node.ID,
 			"control_link":           cfg.ControlLink,
@@ -92,8 +93,35 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		BadRequest(w, err.Error())
 		return
 	}
-	if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig); err != nil {
+	parsedProposed, err := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig)
+	if err != nil {
 		BadRequest(w, err.Error())
+		return
+	}
+	if issues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, parsedProposed); len(issues) > 0 {
+		fields := map[string]string{}
+		details := make([]string, 0, len(issues))
+		for _, issue := range issues {
+			message := issue.Message
+			if strings.TrimSpace(issue.Suggestion) != "" {
+				message += "（建议：" + issue.Suggestion + "）"
+			}
+			field := strings.TrimSpace(issue.Field)
+			if field == "" {
+				field = "route_policy"
+			}
+			if previous, ok := fields[field]; ok && previous != "" {
+				fields[field] = previous + "；" + message
+			} else {
+				fields[field] = message
+			}
+			location := strings.TrimSpace(issue.Location)
+			if location == "" {
+				location = "配置校验"
+			}
+			details = append(details, fmt.Sprintf("[%s] %s", location, message))
+		}
+		BadRequestFields(w, "配置校验未通过，未保存且未进入发布队列："+strings.Join(details, "；"), fields)
 		return
 	}
 
@@ -110,17 +138,12 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	publishQueued := updated.IsEnabled && !networkcap.NodeManagementClosed(updated.LifecycleStatus)
-	parsed, _ := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig)
-	rp := normalizeRoutePolicyResponse(parsed.RoutePolicy)
+	rp := normalizeRoutePolicyResponse(parsedProposed.RoutePolicy)
 	node.Config = mergedConfig
-	summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, parsed)
-	if publishQueued && summary.PublishStatus.State != "failed" {
-		summary.PublishStatus.State = "queued"
-		summary.PublishStatus.Label = "已保存并进入发布队列"
-	}
+	summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, parsedProposed, publishQueued)
 	OK(w, map[string]any{
 		"node_id":                node.ID,
-		"control_link":           parsed.ControlLink,
+		"control_link":           parsedProposed.ControlLink,
 		"route_policy":           rp,
 		"publish_queued":         publishQueued,
 		"effective_summary":      summary,

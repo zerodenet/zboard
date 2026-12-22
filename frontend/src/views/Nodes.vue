@@ -504,6 +504,7 @@
 import SystemLoadPanel from '../components/SystemLoadPanel.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import { compareKernelVersions } from '../utils/kernelVersion'
+import { expectedNodeABI, isCachedArtifactCompatible } from '../utils/kernelArtifactCompatibility'
 import KernelReleaseSourceSettings from '../components/KernelReleaseSourceSettings.vue'
 import NodeKernelUpload from '../components/NodeKernelUpload.vue'
 import NodeBootstrapModal from '../components/NodeBootstrapModal.vue'
@@ -677,20 +678,16 @@ const cachedArtifactsResource = useRemoteResource<CachedKernelArtifact[]>({ init
   fetch: ({ signal }) => fetchCachedKernelArtifacts({ signal }), errorMessage: '已校验本地制品列表读取失败。', timeoutMs: 10_000 })
 const { data: cachedArtifacts, loading: cachedArtifactsLoading, error: cachedArtifactsError } = cachedArtifactsResource
 const compatibleCachedArtifacts = computed(() => {
-  const rawArch = (effectiveKernelState.value?.architecture || '').toLowerCase()
-  const normArch = rawArch === 'x86_64' || rawArch === 'amd64' ? 'amd64' : rawArch === 'aarch64' || rawArch === 'arm64' ? 'arm64' : ''
-  return cachedArtifacts.value.filter(art => !normArch || art.arch === normArch)
+  return cachedArtifacts.value.filter(art => isCachedArtifactCompatible(
+    art,
+    effectiveKernelState.value?.architecture,
+    effectiveKernelState.value?.libc,
+  ))
 })
 const selectedReleaseVersion = ref('')
 const latestPublishedRelease = computed(() => zeroReleases.value[0] || null)
 const selectedRelease = computed(() => zeroReleases.value.find(item => item.version === selectedReleaseVersion.value) || null)
-const nodeRequiresMusl = computed(() => {
-  const libc = effectiveKernelState.value?.libc?.toLowerCase() || ''
-  if (libc.includes('musl')) return true
-  const match = libc.match(/glibc\s+(\d+)\.(\d+)/)
-  if (!match) return false
-  return Number(match[1]) < 2 || (Number(match[1]) === 2 && Number(match[2]) < 34)
-})
+const nodeRequiresMusl = computed(() => expectedNodeABI(effectiveKernelState.value?.libc) === 'musl')
 const releaseCompatible = (release: ZeroReleaseOption) => nodeRequiresMusl.value ? release.musl_available : release.gnu_available
 const selectedReleaseCompatible = computed(() => Boolean(selectedRelease.value && releaseCompatible(selectedRelease.value)))
 const releaseOptions = computed(() => zeroReleases.value.map(item => ({

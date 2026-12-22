@@ -324,6 +324,11 @@
             <span>· SSH 救援：保留不受影响</span>
           </div>
 
+          <div v-if="previewResult.impact_scope.affected_inbounds.length" class="impact-line" data-testid="preview-affected-inbounds">
+            <span>受影响入口：</span>
+            <span v-for="tag in previewResult.impact_scope.affected_inbounds" :key="tag">{{ inboundDisplayName(tag) }}</span>
+          </div>
+
           <div v-if="previewResult.effective_rule_order.length">
             <strong>最终匹配顺序预览：</strong>
             <ol class="preview-order-list">
@@ -467,6 +472,12 @@ const needsAsnDatabase = computed(() => routeRules.value.some(rule => {
   return rule.conditionType === 'asn'
 }))
 
+let formRevision = 0
+watch([asnDatabase, defaultServer, dnsServers, routeRules, dnsDispatchRules], () => {
+  formRevision += 1
+  previewResult.value = null
+}, { deep: true })
+
 const routeConditionSelectOptions = computed(() =>
   ZERO_ROUTE_CONDITION_OPTIONS.filter(opt => opt.value !== 'rule_set').map(opt => ({
     label: `[${opt.category}] ${opt.label}`,
@@ -482,6 +493,11 @@ const dnsDispatchConditionOptions = computed(() =>
 
 function conditionMeta(type: ZeroRouteConditionType) {
   return ZERO_ROUTE_CONDITION_OPTIONS.find(opt => opt.value === type) || ZERO_ROUTE_CONDITION_OPTIONS[0]
+}
+
+function inboundDisplayName(tag: string) {
+  const hit = systemInbounds.value.find(item => item.tag === tag)
+  return hit ? `${hit.label}（${hit.listen}）` : tag
 }
 
 function ruleOutboundError(rule: EditableRouteRule): string {
@@ -756,10 +772,16 @@ async function runPreview() {
     return
   }
   previewing.value = true
+  const revision = formRevision
   try {
-    previewResult.value = await previewNodeRoutePolicy(props.nodeId, {
+    const result = await previewNodeRoutePolicy(props.nodeId, {
       route_policy: built.policy,
     })
+    if (revision !== formRevision) {
+      previewResult.value = null
+      return
+    }
+    previewResult.value = result
   } catch (cause: any) {
     error.value = normalizeApiErrorMessage(cause, '生成发布前影响预览失败。')
   } finally {
@@ -783,6 +805,7 @@ async function save() {
       route_policy: built.policy,
     })
     if (res.effective_summary) effectiveSummary.value = res.effective_summary
+    previewResult.value = null
     lastPresetSnapshot.value = null
     message.value = res.publish_queued
       ? '业务路由策略已保存并加入发布队列（未改动管理连接）。'

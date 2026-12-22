@@ -71,10 +71,12 @@ func (h *handlers) NodeKernelReconcileAsyncHandler(w http.ResponseWriter, r *htt
 	}
 	if request.CachedArtifactSHA256 != "" {
 		targetArch := ""
+		targetABI := ""
 		if node.KernelState != nil {
 			targetArch = node.KernelState.Architecture
+			targetABI = preferredZeroPlatformABI(kernelProbe{Libc: node.KernelState.Libc})
 		}
-		if _, meta, cacheErr := h.verifiedReleaseCache().LoadVerifiedBySHA(request.CachedArtifactSHA256, request.Version, "linux", targetArch); cacheErr != nil {
+		if _, meta, cacheErr := h.verifiedReleaseCache().LoadVerifiedBySHA(request.CachedArtifactSHA256, request.Version, "linux", targetArch, targetABI); cacheErr != nil {
 			BadRequest(w, cacheErr.Error())
 			return
 		} else {

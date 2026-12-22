@@ -461,4 +461,128 @@ describe('Zero control-plane alignment UI components', () => {
       address: '127.0.0.1:1080',
     }))
   })
+
+  it('shows every affected inbound and clears stale preview after edits or failed save (#83)', async () => {
+    mocks.fetchNodeRoutePolicy.mockResolvedValue({
+      node_id: 21,
+      route_policy: { rules: [{ name: 'domain-direct', condition: { type: 'domain', values: ['example.com'] }, action: { type: 'direct' } }], dns_dispatch: [] },
+      effective_summary: {
+        evidence_mode: 'live_control_link',
+        evidence_note: '在线',
+        default_egress_type: 'direct',
+        default_egress_label: '直连',
+        rule_order_note: '',
+        dns_relation_note: '',
+        inbounds: [
+          { tag: 'endpoint-1', kind: 'protocol_endpoint', label: 'VLESS 协议服务 #1', listen: '0.0.0.0:443', system_egress_kind: 'proxy_pool', system_egress_target: 'pool-1/auto', system_egress_label: '代理池「主池」→ 默认出口', editable_in_route_policy: false },
+          { tag: 'endpoint-2', kind: 'protocol_endpoint', label: 'VLESS 协议服务 #2', listen: '0.0.0.0:8443', system_egress_kind: 'proxy_pool', system_egress_target: 'pool-1/auto', system_egress_label: '代理池「主池」→ 默认出口', editable_in_route_policy: false },
+        ],
+        available_outbounds: [{ tag: 'pool-1/auto', label: '代理池「主池」· 策略组 auto', source: 'proxy_pool', kind: 'group' }],
+        available_proxy_pools: [],
+        publish_status: { state: 'applied', label: '已生效' },
+      },
+    })
+    mocks.previewNodeRoutePolicy.mockResolvedValue({
+      valid: true,
+      evidence_mode: 'live_control_link',
+      validation_errors: [],
+      warnings: [],
+      changes: ['已更新自定义业务路由或 DNS 分流配置（当前共 1 条自定义规则）'],
+      effective_rule_order: [
+        { order: 1, source: 'custom', name: 'domain-direct', condition: 'domain: example.com', action: '直连（direct）', editable: true },
+      ],
+      impact_scope: {
+        affects_business_routing: true,
+        affects_management_connection: false,
+        affected_inbounds: ['endpoint-1', 'endpoint-2'],
+        ssh_rescue_preserved: true,
+      },
+    })
+    mocks.updateNodeRoutePolicy.mockRejectedValueOnce({
+      response: {
+        data: {
+          code: 400,
+          message: '配置校验未通过，未保存且未进入发布队列：[自定义路由规则] 不存在的 outbound missing-exit',
+          error: { version: 1, code: 'validation_failed', fields: { route_policy: '不存在的 outbound missing-exit' } },
+        },
+      },
+    })
+
+    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 21 }, global: { stubs: routerStub } })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="preview-node-policy"]').trigger('click')
+    await flushPromises()
+    const affected = wrapper.get('[data-testid="preview-affected-inbounds"]').text()
+    expect(affected).toContain('VLESS 协议服务 #1（0.0.0.0:443）')
+    expect(affected).toContain('VLESS 协议服务 #2（0.0.0.0:8443）')
+
+    // Saving an invalid rule surfaces backend validation failure without clearing the form.
+    await wrapper.get('[data-testid="save-node-policy"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('配置校验未通过，未保存且未进入发布队列')
+
+    // Editing the form invalidates the old passing preview instead of showing stale success.
+    expect(wrapper.find('[data-testid="route-policy-preview-box"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="add-route-rule"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="route-policy-preview-box"]').exists()).toBe(false)
+  })
+
+  it('shows pending confirmation or legacy direct consistently instead of claiming an unconfirmed fixed proxy (#84)', async () => {
+    const pendingView = {
+      node_id: 22,
+      control_link: { detour_policy: 'fixed_proxy', detour_proxy_pool_id: 5 },
+      route_policy: { rules: [] },
+      effective_summary: { evidence_mode: 'live_control_link', evidence_note: '在线', default_egress_type: 'direct', default_egress_label: '直连', rule_order_note: '', dns_relation_note: '', inbounds: [], available_outbounds: [], available_proxy_pools: [{ id: 5, name: '管理池', default_target: 'auto', outbounds: [], groups: [] }], publish_status: { state: 'queued', label: '配置已变更，等待发布生效' } },
+      management_connections: {
+        channels: [{
+          channel: 'reverse_control',
+          title: '反向控制通道',
+          initiator: 'node_kernel',
+          initiator_label: '节点 Zero 内核主动发起',
+          detour_support: 'unknown',
+          detour_policy: 'fixed_proxy',
+          configured_exit: '代理池「管理池」→ 默认出口（auto）',
+          effective_exit: '待确认：固定代理 · 代理池「管理池」→ 默认出口（auto） 已配置，但尚未确认新管理链路生效；当前在线会话仅证明原链路可达，发布重连并验证前不视为已生效',
+          effective_exit_state: 'pending_confirmation',
+          online: true,
+          note: '配置、现有在线会话探活与新管理出口生效是三件事。',
+        }],
+        reverse_control_detour_known: false,
+        reverse_control_detour_ready: false,
+        ssh_rescue_available: true,
+        ssh_rescue_summary: 'SSH 已验证',
+        maintenance_notify_supported: true,
+      },
+    }
+    const legacyView = {
+      ...pendingView,
+      management_connections: {
+        ...pendingView.management_connections,
+        channels: [{
+          ...pendingView.management_connections.channels[0],
+          detour_support: 'unsupported',
+          effective_exit: '直连（当前节点 Zero 内核版本暂不支持管理连接代理，已按旧版兼容方式直连）',
+          effective_exit_state: 'legacy_direct',
+        }],
+      },
+    }
+    mocks.fetchNodeRoutePolicy.mockResolvedValueOnce(pendingView).mockResolvedValueOnce(legacyView)
+
+    const pendingWrapper = mount(NodeManagementConnectionPanel, { props: { nodeId: 22 } })
+    await flushPromises()
+    const pendingBadge = pendingWrapper.get('[data-testid="mgmt-channel-reverse_control"] header').text()
+    expect(pendingBadge).toContain('在线 · 新出口待确认')
+    expect(pendingBadge).not.toContain('在线 · 固定代理')
+    expect(pendingWrapper.get('[data-testid="mgmt-channel-reverse_control"]').text()).toContain('配置的新出口（待确认）')
+    expect(pendingWrapper.get('[data-testid="mgmt-channel-reverse_control"]').text()).toContain('当前在线会话仅证明原链路可达')
+
+    const legacyWrapper = mount(NodeManagementConnectionPanel, { props: { nodeId: 22 } })
+    await flushPromises()
+    const legacyCard = legacyWrapper.get('[data-testid="mgmt-channel-reverse_control"]').text()
+    expect(legacyCard).toContain('在线 · 直连（旧版兼容）')
+    expect(legacyCard).not.toContain('在线 · 固定代理')
+    expect(legacyCard).toContain('旧版兼容方式直连')
+  })
 })

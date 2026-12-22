@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -66,19 +67,20 @@ type routePolicyEffectiveSummary struct {
 }
 
 type managementConnectionChannel struct {
-	Channel        string     `json:"channel"` // reverse_control | event_webhook | maintenance_download
-	Title          string     `json:"title"`
-	Initiator      string     `json:"initiator"`
-	InitiatorLabel string     `json:"initiator_label"`
-	DetourSupport  string     `json:"detour_support"` // supported | unsupported | unknown | panel_managed
-	DetourPolicy   string     `json:"detour_policy"`  // direct | fixed_proxy
-	ConfiguredExit string     `json:"configured_exit,omitempty"`
-	EffectiveExit  string     `json:"effective_exit"`
-	Online         *bool      `json:"online,omitempty"`
-	Phase          string     `json:"phase,omitempty"`
-	LastSuccessAt  *time.Time `json:"last_success_at,omitempty"`
-	LastError      string     `json:"last_error,omitempty"`
-	Note           string     `json:"note"`
+	Channel            string     `json:"channel"` // reverse_control | event_webhook | maintenance_download
+	Title              string     `json:"title"`
+	Initiator          string     `json:"initiator"`
+	InitiatorLabel     string     `json:"initiator_label"`
+	DetourSupport      string     `json:"detour_support"` // supported | unsupported | unknown | panel_managed
+	DetourPolicy       string     `json:"detour_policy"`  // direct | fixed_proxy
+	ConfiguredExit     string     `json:"configured_exit,omitempty"`
+	EffectiveExit      string     `json:"effective_exit"`
+	EffectiveExitState string     `json:"effective_exit_state"` // direct | fixed_proxy | legacy_direct | pending_confirmation
+	Online             *bool      `json:"online,omitempty"`
+	Phase              string     `json:"phase,omitempty"`
+	LastSuccessAt      *time.Time `json:"last_success_at,omitempty"`
+	LastError          string     `json:"last_error,omitempty"`
+	Note               string     `json:"note"`
 }
 
 type nodeManagementConnectionsView struct {
@@ -129,6 +131,7 @@ func (h *handlers) buildNodePolicyAndManagementView(
 	actorID uint,
 	node model.Node,
 	cfg zeroadapter.NodeZeroConfig,
+	forcePublishQueued bool,
 ) (routePolicyEffectiveSummary, nodeManagementConnectionsView) {
 	now := time.Now().UTC()
 	linkStatus := h.controlLinkHub().Status(node.ID)
@@ -150,8 +153,15 @@ func (h *handlers) buildNodePolicyAndManagementView(
 		summary.EvidenceNote = "当前拿不到节点在线运行证据，以下为基于面板配置的生效预览。"
 	}
 
-	// Publish status from kernel state / node status.
-	summary.PublishStatus = buildNodePublishStatus(node)
+	// Publish status from kernel state / node status. When a save just queued a
+	// new configuration, never report the previous "applied" state as if the
+	// new management exit were already live.
+	publishStatus := buildNodePublishStatus(node)
+	if forcePublishQueued && publishStatus.State != "failed" {
+		publishStatus.State = "queued"
+		publishStatus.Label = "已保存并进入发布队列"
+	}
+	summary.PublishStatus = publishStatus
 
 	// Load accessible proxy pools for this node.
 	poolCatalogByID := map[uint]routePolicyProxyPoolOption{}
@@ -285,7 +295,7 @@ func (h *handlers) buildNodePolicyAndManagementView(
 	}
 
 	// Build management connections view (#84).
-	mgmt := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalogByID)
+	mgmt := h.buildManagementConnectionsView(node, cfg, linkStatus, poolCatalogByID, publishStatus)
 	return summary, mgmt
 }
 
@@ -294,6 +304,7 @@ func (h *handlers) buildManagementConnectionsView(
 	cfg zeroadapter.NodeZeroConfig,
 	linkStatus zeroControlLinkStatus,
 	poolCatalogByID map[uint]routePolicyProxyPoolOption,
+	publishStatus routePolicyPublishStatus,
 ) nodeManagementConnectionsView {
 	detourSupported, detourKnown := false, false
 	binarySHA := ""
@@ -312,6 +323,7 @@ func (h *handlers) buildManagementConnectionsView(
 	detourPolicy := cl.EffectiveDetourPolicy()
 	configuredExit := ""
 	effectiveExit := "直连（未经过业务代理）"
+	effectiveExitState := "direct"
 	if detourPolicy == zeroadapter.ControlLinkDetourPolicyFixedProxy && cl != nil {
 		if cl.DetourProxyPoolID != nil && *cl.DetourProxyPoolID > 0 {
 			poolName := fmt.Sprintf("代理池 #%d", *cl.DetourProxyPoolID)
@@ -324,11 +336,29 @@ func (h *handlers) buildManagementConnectionsView(
 		} else if strings.TrimSpace(cl.Detour) != "" {
 			configuredExit = strings.TrimSpace(cl.Detour)
 		}
-		if detourKnown && !detourSupported {
+		confirmed, reason := evaluateFixedProxyConfirmation(node, cl, cl, linkStatus, detourKnown, detourSupported, publishStatus)
+		switch {
+		case detourKnown && !detourSupported:
 			effectiveExit = "直连（当前节点 Zero 内核版本暂不支持管理连接代理，已按旧版兼容方式直连）"
-		} else {
+			effectiveExitState = "legacy_direct"
+		case confirmed:
 			effectiveExit = fmt.Sprintf("固定代理 · %s（失败时不静默直连）", defaultString(configuredExit, "未指定"))
+			effectiveExitState = "fixed_proxy"
+		default:
+			effectiveExitState = "pending_confirmation"
+			exitLabel := defaultString(configuredExit, "未指定")
+			switch reason {
+			case "not_online":
+				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，节点当前未在线，尚未取得新管理链路生效证据", exitLabel)
+			case "capability_unknown":
+				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，但内核 detour 能力尚未确认，暂不视为已生效", exitLabel)
+			default:
+				effectiveExit = fmt.Sprintf("待确认：固定代理 · %s 已配置，但尚未确认新管理链路生效；当前在线会话仅证明原链路可达，发布重连并验证前不视为已生效", exitLabel)
+			}
 		}
+	} else if (publishStatus.State == "queued" || publishStatus.State == "reconciling") && linkStatus.Online {
+		effectiveExit = "待确认：已配置直连，但新配置尚未发布生效，当前在线会话可能仍沿用旧管理链路"
+		effectiveExitState = "pending_confirmation"
 	}
 
 	detourSupportState := "unknown"
@@ -356,6 +386,8 @@ func (h *handlers) buildManagementConnectionsView(
 	reverseNote := "由节点 Zero 内核主动拨号连接面板（api.control.connect）。支持单独指定代理池或策略组，不会改动用户业务分流，也不接管宿主机流量。"
 	if detourKnown && !detourSupported {
 		reverseNote = "当前节点运行的 Zero 内核暂不支持 api.control.connect.detour，已保持旧版直连行为；升级内核后即可启用代理出口。"
+	} else if effectiveExitState == "pending_confirmation" {
+		reverseNote = "配置、现有在线会话探活与新管理出口生效是三件事：现有会话只证明原链路可达，尚未证明新配置的管理出口连通；请发布生效并重连确认后再视为已生效，独立 SSH 恢复通道不受影响。"
 	}
 
 	webhookOnline := node.ConnectorLastSeenAt != nil && time.Since(*node.ConnectorLastSeenAt) <= nodeOnlineWindow
@@ -374,19 +406,20 @@ func (h *handlers) buildManagementConnectionsView(
 
 	channels := []managementConnectionChannel{
 		{
-			Channel:        "reverse_control",
-			Title:          "反向控制通道",
-			Initiator:      "node_kernel",
-			InitiatorLabel: "节点 Zero 内核主动发起",
-			DetourSupport:  detourSupportState,
-			DetourPolicy:   detourPolicy,
-			ConfiguredExit: configuredExit,
-			EffectiveExit:  effectiveExit,
-			Online:         &reverseOnline,
-			Phase:          reversePhase,
-			LastSuccessAt:  reverseLastSuccess,
-			LastError:      reverseLastErr,
-			Note:           reverseNote,
+			Channel:            "reverse_control",
+			Title:              "反向控制通道",
+			Initiator:          "node_kernel",
+			InitiatorLabel:     "节点 Zero 内核主动发起",
+			DetourSupport:      detourSupportState,
+			DetourPolicy:       detourPolicy,
+			ConfiguredExit:     configuredExit,
+			EffectiveExit:      effectiveExit,
+			EffectiveExitState: effectiveExitState,
+			Online:             &reverseOnline,
+			Phase:              reversePhase,
+			LastSuccessAt:      reverseLastSuccess,
+			LastError:          reverseLastErr,
+			Note:               reverseNote,
 		},
 		{
 			Channel:        "event_webhook",
@@ -431,6 +464,97 @@ func (h *handlers) buildManagementConnectionsView(
 		SSHRescueSummary:           sshSummary,
 		MaintenanceNotifySupported: linkStatus.MaintenanceNotifySupported,
 		KernelVersion:              kernelVersion,
+	}
+}
+
+// controlLinkExitIdentityEqual compares only the management-exit identity of
+// two control_link configurations. Non-exit options (timeout, health announce,
+// event subscription) do not change which proxy carries reverse control.
+func controlLinkExitIdentityEqual(a, b *zeroadapter.ControlLinkConnectOptions) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.EffectiveDetourPolicy() != b.EffectiveDetourPolicy() {
+		return false
+	}
+	if a.EffectiveDetourPolicy() != zeroadapter.ControlLinkDetourPolicyFixedProxy {
+		return true
+	}
+	if strings.TrimSpace(a.Detour) != strings.TrimSpace(b.Detour) {
+		return false
+	}
+	aPool, bPool := uint(0), uint(0)
+	if a.DetourProxyPoolID != nil {
+		aPool = *a.DetourProxyPoolID
+	}
+	if b.DetourProxyPoolID != nil {
+		bPool = *b.DetourProxyPoolID
+	}
+	if aPool != bPool {
+		return false
+	}
+	return strings.TrimSpace(a.DetourProxyPoolSelector) == strings.TrimSpace(b.DetourProxyPoolSelector)
+}
+
+// evaluateFixedProxyConfirmation decides whether a fixed-proxy management exit
+// has fresh evidence of being the live exit. A config + an existing online
+// session are not enough: the saved desired config must be applied, the kernel
+// detour capability must be known and supported, and the online session must not
+// predate the applied publication.
+func evaluateFixedProxyConfirmation(
+	node model.Node,
+	candidate *zeroadapter.ControlLinkConnectOptions,
+	saved *zeroadapter.ControlLinkConnectOptions,
+	linkStatus zeroControlLinkStatus,
+	detourKnown bool,
+	detourSupported bool,
+	publishStatus routePolicyPublishStatus,
+) (bool, string) {
+	if candidate == nil || candidate.EffectiveDetourPolicy() != zeroadapter.ControlLinkDetourPolicyFixedProxy {
+		return true, ""
+	}
+	if detourKnown && !detourSupported {
+		return false, "legacy_unsupported"
+	}
+	if !detourKnown || !detourSupported {
+		return false, "capability_unknown"
+	}
+	if saved == nil || !controlLinkExitIdentityEqual(candidate, saved) {
+		return false, "candidate_not_saved"
+	}
+	if publishStatus.State != "applied" {
+		return false, "publish_pending"
+	}
+	if !linkStatus.Online {
+		return false, "not_online"
+	}
+	if publishStatus.LastPublishedAt != nil && linkStatus.ConnectedAt != nil &&
+		linkStatus.ConnectedAt.Before(publishStatus.LastPublishedAt.Add(-2*time.Second)) {
+		return false, "session_predates_apply"
+	}
+	return true, ""
+}
+
+func managementExitConfirmationPendingDetail(reason string, publishStatus routePolicyPublishStatus) string {
+	switch reason {
+	case "legacy_unsupported":
+		return "当前节点内核不支持 detour，旧版兼容方式会保持直连；不能宣称固定代理已生效。"
+	case "capability_unknown":
+		return "内核 detour 能力尚未确认，未取得新管理出口链路证据，暂标为待确认。"
+	case "candidate_not_saved":
+		return "候选配置尚未保存发布，未建立新管理链路，不能证明所选代理出口连通。"
+	case "publish_pending":
+		label := publishStatus.Label
+		if strings.TrimSpace(label) == "" {
+			label = publishStatus.State
+		}
+		return fmt.Sprintf("新管理出口配置尚未发布生效（当前发布状态：%s）；现有在线会话仅证明原链路可达，不能证明候选代理出口连通。", defaultString(label, "待发布"))
+	case "not_online":
+		return "节点反向控制当前未在线，尚未取得新管理出口链路生效证据，暂标为待确认。"
+	case "session_predates_apply":
+		return "当前在线会话早于最近一次配置生效时间，尚未取得新出口重连证据，暂标为待确认。"
+	default:
+		return "尚未取得新管理出口链路证据，暂标为待确认。"
 	}
 }
 
@@ -647,26 +771,7 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 
 	// Validate route_policy with pinpoint rule locations.
 	if proposedCfg.RoutePolicy != nil {
-		rp := proposedCfg.RoutePolicy
-		if err := zeroadapter.ValidateNodeRoutePolicy(rp); err != nil {
-			resp.Valid = false
-			resp.ValidationErrors = append(resp.ValidationErrors, routePolicyPreviewIssue{
-				Location:   "业务路由策略",
-				Field:      "route_policy",
-				Message:    err.Error(),
-				Suggestion: "请检查对应规则的匹配条件、动作或 DNS 配置。",
-			})
-		}
-		for i, rule := range rp.Rules {
-			if zeroadapter.ConditionRequiresASNDatabase(rule.Condition) && strings.TrimSpace(rp.ASNDatabase) == "" {
-				resp.Valid = false
-				resp.ValidationErrors = append(resp.ValidationErrors, routePolicyPreviewIssue{
-					Location:   fmt.Sprintf("自定义规则 #%d", i+1),
-					Field:      "route_policy.asn_database",
-					Message:    fmt.Sprintf("第 %d 条规则使用了 ASN 条件，但未填写节点上的 ASN 数据库文件路径。", i+1),
-					Suggestion: "请展开该规则下方的 ASN 数据库路径输入框，填写节点上存在的 MMDB 文件路径（例如 /var/lib/zerodenet/GeoLite2-ASN.mmdb）。",
-				})
-			}
+		for i, rule := range proposedCfg.RoutePolicy.Rules {
 			condType, _ := rule.Condition["type"].(string)
 			if condType == "source_mac" || strings.HasPrefix(condType, "process_") {
 				resp.Warnings = append(resp.Warnings, fmt.Sprintf("第 %d 条规则使用了 %s 条件，仅对节点本机或局域网可见来源信息的流量生效。", i+1, condType))
@@ -674,60 +779,34 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 		}
 	}
 
-	// Load real snapshot and dry-run full Zero runtime compilation to catch
-	// unresolved outbound/inbound/pool references!
-	now := time.Now().UTC()
-	snapshot, snapErr := h.services.RuntimeConfigurationSource().Load(r.Context(), node.ID, now, h.runtimeCredentialProtocols())
-	if snapErr == nil {
-		snapshot.NodeConfig = mergedConfig
-		if proposedCfg.ControlLink != nil && proposedCfg.ControlLink.DetourProxyPoolID != nil && *proposedCfg.ControlLink.DetourProxyPoolID > 0 {
-			if poolRec, pErr := h.services.ProxyPoolQueries.Get(r.Context(), claims.UserID, *proposedCfg.ControlLink.DetourProxyPoolID); pErr == nil {
-				poolModel := proxyPoolQueryModel(poolRec)
-				snapshot.ControlLinkProxyPool = &networkcap.RuntimeConfigurationProxyPool{
-					ID:     poolModel.ID,
-					NodeID: poolModel.NodeID,
-					Name:   poolModel.Name,
-					Config: poolModel.Config,
-				}
-			}
-		}
-		if strings.TrimSpace(snapshot.SiteURL) == "" {
-			snapshot.SiteURL = "https://preview.invalid"
-		}
-		renderer := zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}
-		if _, _, compileErr := renderer.Render(zeroadapter.RuntimeConfigurationRenderRequest{
-			NodeID:      node.ID,
-			APIKey:      "preview-redacted-key",
-			ControlLink: true,
-			Now:         now,
-			Snapshot:    snapshot,
-		}); compileErr != nil {
-			resp.Valid = false
-			resp.ValidationErrors = append(resp.ValidationErrors, classifyPreviewCompileError(compileErr))
-		}
+	// Reuse the exact validation path used by save so preview and persistence
+	// cannot disagree about unresolved outbound/pool references.
+	validationIssues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, proposedCfg)
+	if len(validationIssues) > 0 {
+		resp.Valid = false
+		resp.ValidationErrors = append(resp.ValidationErrors, validationIssues...)
 	}
 
 	// Compute human-readable change summary.
 	resp.Changes = summarizeNodePolicyChanges(existingCfg, proposedCfg, req.ControlLink != nil, req.RoutePolicy != nil)
 
 	// Compute effective rule order (custom -> system -> default).
-	summary, _ := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, proposedCfg)
+	summary, _ := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, proposedCfg, false)
 	order := 1
 	affectedInbounds := map[string]bool{}
+	allInboundsAffected := false
 	if proposedCfg.RoutePolicy != nil {
 		for i, rule := range proposedCfg.RoutePolicy.Rules {
 			name := strings.TrimSpace(rule.Name)
 			if name == "" {
 				name = fmt.Sprintf("自定义规则 #%d", i+1)
 			}
-			if kind, _ := rule.Condition["type"].(string); kind == "inbound" {
-				if vals, ok := rule.Condition["values"].([]any); ok {
-					for _, v := range vals {
-						if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-							affectedInbounds[strings.TrimSpace(s)] = true
-						}
-					}
+			if tags, restricted := inboundConstraintFromRouteCondition(rule.Condition); restricted {
+				for tag := range tags {
+					affectedInbounds[tag] = true
 				}
+			} else {
+				allInboundsAffected = true
 			}
 			resp.EffectiveRuleOrder = append(resp.EffectiveRuleOrder, routePolicyPreviewRule{
 				Order:     order,
@@ -740,10 +819,12 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 			order++
 		}
 	}
-	for _, inbound := range summary.Inbounds {
-		if len(affectedInbounds) == 0 && req.RoutePolicy != nil && proposedCfg.RoutePolicy != nil && len(proposedCfg.RoutePolicy.Rules) > 0 {
+	if allInboundsAffected {
+		for _, inbound := range summary.Inbounds {
 			affectedInbounds[inbound.Tag] = true
 		}
+	}
+	for _, inbound := range summary.Inbounds {
 		resp.EffectiveRuleOrder = append(resp.EffectiveRuleOrder, routePolicyPreviewRule{
 			Order:     order,
 			Source:    "system",
@@ -762,11 +843,179 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 		Action:    "直连（direct）",
 		Editable:  false,
 	})
+	affectedTags := make([]string, 0, len(affectedInbounds))
 	for tag := range affectedInbounds {
-		resp.ImpactScope.AffectedInbounds = append(resp.ImpactScope.AffectedInbounds, tag)
+		affectedTags = append(affectedTags, tag)
 	}
+	sort.Strings(affectedTags)
+	resp.ImpactScope.AffectedInbounds = append(resp.ImpactScope.AffectedInbounds, affectedTags...)
 
 	OK(w, resp)
+}
+
+// inboundConstraintFromRouteCondition reports whether a rule condition can
+// only match a specific set of inbound tags. Conditions without an inbound
+// constraint (for example domain rules) may affect every active inbound.
+func inboundConstraintFromRouteCondition(cond map[string]any) (map[string]bool, bool) {
+	if cond == nil {
+		return nil, false
+	}
+	kind, _ := cond["type"].(string)
+	switch kind {
+	case "inbound":
+		tags := map[string]bool{}
+		switch values := cond["values"].(type) {
+		case []any:
+			for _, v := range values {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					tags[strings.TrimSpace(s)] = true
+				}
+			}
+		case []string:
+			for _, v := range values {
+				if strings.TrimSpace(v) != "" {
+					tags[strings.TrimSpace(v)] = true
+				}
+			}
+		}
+		return tags, true
+	case "all":
+		children := routeConditionChildren(cond)
+		var result map[string]bool
+		restricted := false
+		for _, child := range children {
+			tags, childRestricted := inboundConstraintFromRouteCondition(child)
+			if !childRestricted {
+				continue
+			}
+			if !restricted {
+				result = map[string]bool{}
+				for tag := range tags {
+					result[tag] = true
+				}
+				restricted = true
+				continue
+			}
+			for tag := range result {
+				if !tags[tag] {
+					delete(result, tag)
+				}
+			}
+		}
+		return result, restricted
+	case "any":
+		children := routeConditionChildren(cond)
+		if len(children) == 0 {
+			return nil, false
+		}
+		result := map[string]bool{}
+		for _, child := range children {
+			tags, childRestricted := inboundConstraintFromRouteCondition(child)
+			if !childRestricted {
+				return nil, false
+			}
+			for tag := range tags {
+				result[tag] = true
+			}
+		}
+		return result, true
+	case "not":
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+func routeConditionChildren(cond map[string]any) []map[string]any {
+	if cond == nil {
+		return nil
+	}
+	switch children := cond["conditions"].(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(children))
+		for _, child := range children {
+			if m, ok := child.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	case []map[string]any:
+		return children
+	default:
+		return nil
+	}
+}
+
+// evaluateNodePolicyConfigIssues validates the proposed merged node config
+// against the real runtime snapshot. Both preview and save call this helper so
+// a config that preview reports invalid can never be persisted.
+func (h *handlers) evaluateNodePolicyConfigIssues(
+	ctx context.Context,
+	actorID uint,
+	node model.Node,
+	mergedConfig string,
+	proposedCfg zeroadapter.NodeZeroConfig,
+) []routePolicyPreviewIssue {
+	issues := []routePolicyPreviewIssue{}
+	if proposedCfg.RoutePolicy != nil {
+		rp := proposedCfg.RoutePolicy
+		if err := zeroadapter.ValidateNodeRoutePolicy(rp); err != nil {
+			issues = append(issues, routePolicyPreviewIssue{
+				Location:   "业务路由策略",
+				Field:      "route_policy",
+				Message:    err.Error(),
+				Suggestion: "请检查对应规则的匹配条件、动作或 DNS 配置。",
+			})
+		}
+		for i, rule := range rp.Rules {
+			if zeroadapter.ConditionRequiresASNDatabase(rule.Condition) && strings.TrimSpace(rp.ASNDatabase) == "" {
+				issues = append(issues, routePolicyPreviewIssue{
+					Location:   fmt.Sprintf("自定义规则 #%d", i+1),
+					Field:      "route_policy.asn_database",
+					Message:    fmt.Sprintf("第 %d 条规则使用了 ASN 条件，但未填写节点上的 ASN 数据库文件路径。", i+1),
+					Suggestion: "请展开该规则下方的 ASN 数据库路径输入框，填写节点上存在的 MMDB 文件路径（例如 /var/lib/zerodenet/GeoLite2-ASN.mmdb）。",
+				})
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	snapshot, snapErr := h.services.RuntimeConfigurationSource().Load(ctx, node.ID, now, h.runtimeCredentialProtocols())
+	if snapErr != nil {
+		issues = append(issues, routePolicyPreviewIssue{
+			Location:   "配置编译校验",
+			Field:      "route_policy",
+			Message:    "无法加载节点运行时配置快照，无法验证路由规则和管理出口引用是否有效：" + zeroadapter.SanitizeDiagnosticError(snapErr.Error()),
+			Suggestion: "请等待运行时配置源恢复后重试；验证完成前不会保存配置或加入发布队列。",
+		})
+		return issues
+	}
+	snapshot.NodeConfig = mergedConfig
+	if proposedCfg.ControlLink != nil && proposedCfg.ControlLink.DetourProxyPoolID != nil && *proposedCfg.ControlLink.DetourProxyPoolID > 0 {
+		if poolRec, pErr := h.services.ProxyPoolQueries.Get(ctx, actorID, *proposedCfg.ControlLink.DetourProxyPoolID); pErr == nil {
+			poolModel := proxyPoolQueryModel(poolRec)
+			snapshot.ControlLinkProxyPool = &networkcap.RuntimeConfigurationProxyPool{
+				ID:     poolModel.ID,
+				NodeID: poolModel.NodeID,
+				Name:   poolModel.Name,
+				Config: poolModel.Config,
+			}
+		}
+	}
+	if strings.TrimSpace(snapshot.SiteURL) == "" {
+		snapshot.SiteURL = "https://preview.invalid"
+	}
+	renderer := zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}
+	if _, _, compileErr := renderer.Render(zeroadapter.RuntimeConfigurationRenderRequest{
+		NodeID:      node.ID,
+		APIKey:      "preview-redacted-key",
+		ControlLink: true,
+		Now:         now,
+		Snapshot:    snapshot,
+	}); compileErr != nil {
+		issues = append(issues, classifyPreviewCompileError(compileErr))
+	}
+	return issues
 }
 
 func classifyPreviewCompileError(err error) routePolicyPreviewIssue {
@@ -1001,6 +1250,12 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 		}
 
 		// Step 2: Live node kernel capability & transport check.
+		linkStatus := h.controlLinkHub().Status(node.ID)
+		publishStatus := buildNodePublishStatus(node)
+		detourKnown, detourOK := false, false
+		if node.KernelState != nil && node.KernelState.InstalledSHA256 != "" {
+			detourOK, detourKnown = h.controlLinkHub().DetourCapability(node.ID, node.KernelState.InstalledSHA256)
+		}
 		session := h.controlLinkHub().Get(node.ID)
 		if session == nil {
 			overallOK = false
@@ -1013,8 +1268,11 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 		} else {
 			probeCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			health, hErr := session.Client().HealthContext(probeCtx)
-			detourOK, detourKnown := zeroadapter.ProbeControlLinkDetourWithClient(probeCtx, session.Client())
+			probedDetourOK, probedDetourKnown := zeroadapter.ProbeControlLinkDetourWithClient(probeCtx, session.Client())
 			cancel()
+			if probedDetourKnown {
+				detourOK, detourKnown = probedDetourOK, true
+			}
 			if hErr != nil {
 				overallOK = false
 				steps = append(steps, managementConnectionTestStep{
@@ -1031,9 +1289,9 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 				}
 				steps = append(steps, managementConnectionTestStep{
 					Key:    "transport_health",
-					Label:  "实时反向控制连通性与应用响应",
+					Label:  "原链路探活（当前在线会话）",
 					Status: "ok",
-					Detail: fmt.Sprintf("反向控制在线（%s），内核版本 %s，应用层健康响应正常。", scheme, defaultString(health.EngineBuildID, health.Version)),
+					Detail: fmt.Sprintf("当前在线会话健康（%s），内核版本 %s；该步骤只证明原链路可达，不等同于新管理出口连通。", scheme, defaultString(health.EngineBuildID, health.Version)),
 				})
 			}
 			if detourKnown {
@@ -1044,26 +1302,57 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 					overallOK = false
 					steps = append(steps, managementConnectionTestStep{
 						Key:    "kernel_detour_capability",
-						Label:  "内核代理出口（detour）能力校验",
+						Label:  "内核 detour 能力校验（schema）",
 						Status: "error",
 						Detail: "当前节点 Zero 内核版本拒绝 api.control.connect.detour 字段，请先升级 Zero 内核，否则将继续保持直连。",
 					})
 				} else if detourOK {
 					steps = append(steps, managementConnectionTestStep{
 						Key:    "kernel_detour_capability",
-						Label:  "内核代理出口（detour）能力校验",
+						Label:  "内核 detour 能力校验（schema）",
 						Status: "ok",
-						Detail: "节点 Zero 内核已通过 config.validate 校验，确认支持 api.control.connect.detour。",
+						Detail: "节点 Zero 内核已通过 config.validate 校验，确认支持 api.control.connect.detour；该步骤只证明内核能力，不能证明所选代理出口连通。",
 					})
 				} else {
 					steps = append(steps, managementConnectionTestStep{
 						Key:    "kernel_detour_capability",
-						Label:  "内核代理出口（detour）能力校验",
+						Label:  "内核 detour 能力校验（schema）",
 						Status: "warning",
 						Detail: "当前节点 Zero 内核版本较旧，不支持 api.control.connect.detour；直连模式不受影响。",
 					})
 				}
 			}
+		}
+
+		// Step 2b: Separate configured exit, original-link health probe and new
+		// exit activation evidence. An existing session or a schema probe alone
+		// must never be reported as proof that the candidate proxy works.
+		if candidateCL != nil && candidateCL.EffectiveDetourPolicy() == zeroadapter.ControlLinkDetourPolicyFixedProxy {
+			confirmed, reason := evaluateFixedProxyConfirmation(node, candidateCL, cfg.ControlLink, linkStatus, detourKnown, detourOK, publishStatus)
+			if confirmed {
+				steps = append(steps, managementConnectionTestStep{
+					Key:    "new_link_confirmation",
+					Label:  "新管理出口链路生效确认",
+					Status: "ok",
+					Detail: "固定代理配置已发布生效，且当前在线会话建立于配置生效之后，确认新管理出口链路已生效。",
+				})
+			} else {
+				overallOK = false
+				steps = append(steps, managementConnectionTestStep{
+					Key:    "new_link_confirmation",
+					Label:  "新管理出口链路生效确认",
+					Status: "warning",
+					Detail: managementExitConfirmationPendingDetail(reason, publishStatus),
+				})
+			}
+		} else if !controlLinkExitIdentityEqual(candidateCL, cfg.ControlLink) || publishStatus.State == "queued" || publishStatus.State == "reconciling" {
+			overallOK = false
+			steps = append(steps, managementConnectionTestStep{
+				Key:    "new_link_confirmation",
+				Label:  "新管理连接配置生效确认",
+				Status: "warning",
+				Detail: "当前探测仅验证现有会话与内核能力；新的直连管理连接配置尚未保存或尚未发布生效，需保存并等待节点应用后重新确认。",
+			})
 		}
 
 		// Step 3: Independent recovery channel check.

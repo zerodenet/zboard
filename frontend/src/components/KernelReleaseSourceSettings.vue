@@ -45,7 +45,7 @@
           <FormField v-slot="{ controlAttrs }" label="用户名（可选）" name="release-proxy-user">
             <UiInput v-model.trim="form.username" v-bind="controlAttrs" autocomplete="off" />
           </FormField>
-          <FormField v-slot="{ controlAttrs }" label="密码（可选，加密保存）" name="release-proxy-pass" :hint="hasSavedPassword ? '已保存认证密码，留空则保持不变。' : ''">
+          <FormField v-slot="{ controlAttrs }" label="密码（可选，加密保存）" name="release-proxy-pass" :hint="hasSavedPassword ? '已保存认证密码；代理协议、地址和账号均不变时留空才沿用旧密码，更换代理后需重新填写。' : ''">
             <UiInput v-model="form.password" v-bind="controlAttrs" type="password" autocomplete="new-password" :placeholder="hasSavedPassword ? '留空保持已保存密码' : ''" />
           </FormField>
         </template>
