@@ -1,77 +1,129 @@
 <template>
   <section class="node-policy-panel">
-    <PageAlert v-if="error" tone="danger" title="操作失败">{{ error }}</PageAlert>
-    <TransientFeedback :success="message" success-title="策略已保存" />
+    <PageAlert v-if="error" tone="danger" title="校验或保存未通过">{{ error }}</PageAlert>
+    <TransientFeedback :success="message" success-title="业务路由策略已更新" />
 
-    <div v-if="loading" class="muted">正在加载节点控制链路与路由策略…</div>
+    <div v-if="loading" class="muted">正在加载节点业务分流与生效预览…</div>
 
     <template v-else>
-      <UiSection title="反向控制链路选项（api.control.connect）" variant="outlined">
-        <div class="form-grid">
-          <FormField label="建连主动推送健康状态（announce_health_on_connect）" full>
-            <div class="check-field">
-              <UiCheckbox v-model="controlLink.announce_health_on_connect" />
-              <span>每次建连/重连立即推送 <code>id: null</code> 健康帧，控制面免轮询感知上线、版本与状态</span>
+      <PageAlert tone="info" title="业务分流与管理连接已分离">
+        <p>本页仅控制节点上的用户业务流量走向，不会修改节点与面板之间的反向控制连接或 SSH 救援通道。</p>
+        <template #actions>
+          <UiButton variant="secondary" size="sm" type="button" data-testid="jump-management-connection" @click="emit('open-management')">
+            前往「管理连接」
+          </UiButton>
+        </template>
+      </PageAlert>
+
+      <UiSection title="当前分流概览" variant="outlined">
+        <template #meta>
+          <div class="overview-badges">
+            <StatusBadge :tone="effectiveSummary?.evidence_mode === 'live_control_link' ? 'success' : 'warning'" data-testid="route-evidence-badge">
+              {{ effectiveSummary?.evidence_mode === 'live_control_link' ? '在线配置核验' : '配置预览（节点未在线）' }}
+            </StatusBadge>
+            <StatusBadge v-if="publishStatus" :tone="publishStatusTone" data-testid="route-publish-status">
+              {{ publishStatus.label }}
+            </StatusBadge>
+          </div>
+        </template>
+
+        <div class="policy-stack">
+          <p class="muted">{{ effectiveSummary?.evidence_note || '以下为当前节点的业务分流配置视图。' }}</p>
+
+          <dl class="summary-facts">
+            <div>
+              <dt>默认出口</dt>
+              <dd>{{ effectiveSummary?.default_egress_label || '直连（未命中任何规则时按默认网络直接出站）' }}</dd>
             </div>
-          </FormField>
-          <FormField v-slot="{ controlAttrs }" label="连接超时（connect_timeout_ms）" name="policy-cl-timeout" hint="默认 15000 毫秒，必须大于 0。">
-            <UiInput v-model.number="controlLink.connect_timeout_ms" v-bind="controlAttrs" type="number" min="1" max="600000" />
-          </FormField>
-          <FormField v-slot="{ controlAttrs }" label="建连自动事件订阅（auto_subscribe_events）" name="policy-cl-sub-mode" hint="传空数组 [] 表示订阅全部事件；后续显式 subscribe 可平滑接管。">
-            <UiSelect
-              v-model="subscribeMode"
-              v-bind="controlAttrs"
-              :options="[
-                { label: '不自动订阅（null）', value: 'none' },
-                { label: '订阅全部事件（[]）', value: 'all' },
-                { label: '按事件类型订阅', value: 'selected' },
-              ]"
-            />
-          </FormField>
-          <FormField v-if="subscribeMode === 'selected'" label="订阅事件类型" full>
-            <div class="event-chip-grid">
-              <label v-for="evt in eventOptions" :key="evt" class="check-field">
-                <UiCheckbox
-                  :model-value="selectedEvents.includes(evt)"
-                  @update:model-value="toggleEvent(evt, $event)"
-                />
-                <span class="mono">{{ evt }}</span>
-              </label>
+            <div>
+              <dt>匹配顺序</dt>
+              <dd>{{ effectiveSummary?.rule_order_note || '① 自定义业务规则（自上而下，可编辑） → ② 入口默认绑定（系统生成，只读） → ③ 默认出口（直连）' }}</dd>
             </div>
-          </FormField>
+            <div>
+              <dt>DNS 关系</dt>
+              <dd>{{ dnsSummaryText }}</dd>
+            </div>
+          </dl>
+
+          <div class="system-bindings" data-testid="system-inbound-bindings">
+            <header class="sub-head">
+              <strong>已有入口绑定（系统生成 · 只读）</strong>
+              <span class="muted">由协议服务、转发入口与端口转发自动生成；即使没有自定义规则，这些绑定也会继续生效。</span>
+            </header>
+            <ul v-if="systemInbounds.length" class="binding-list">
+              <li v-for="item in systemInbounds" :key="item.tag" class="binding-row">
+                <div class="binding-main">
+                  <span class="binding-title">{{ item.label }}</span>
+                  <span class="binding-meta mono">{{ item.tag }} · {{ item.listen }}</span>
+                </div>
+                <div class="binding-exit">
+                  <span class="exit-arrow">→</span>
+                  <strong>{{ item.system_egress_label }}</strong>
+                  <StatusBadge tone="neutral">系统生成</StatusBadge>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="muted">当前节点尚未启用协议服务或转发入口；启用后系统绑定会显示在这里。</p>
+          </div>
+
+          <div v-if="publishStatus && (publishStatus.state === 'queued' || publishStatus.state === 'reconciling' || publishStatus.state === 'failed' || publishStatus.state === 'applied')" class="publish-bar">
+            <span v-if="publishStatus.last_error" class="error-inline">{{ publishStatus.last_error }}</span>
+            <span v-else class="muted">保存后将由发布队列同步至节点，可随时追踪下发状态。</span>
+            <UiButton as-child variant="ghost" size="sm">
+              <RouterLink to="/admin/runtime-jobs?queue=node_publish">查询发布结果</RouterLink>
+            </UiButton>
+          </div>
         </div>
       </UiSection>
 
-      <UiSection title="路由策略编排（零信任 / MAC / 进程 / 地理 / ASN）" variant="outlined">
+      <UiSection title="自定义业务规则（可编辑 · 优先匹配）" variant="outlined">
         <template #meta>
           <UiButton variant="secondary" size="sm" type="button" data-testid="add-route-rule" @click="addRouteRule">
-            <UiIcon name="plus" />添加路由规则
+            <UiIcon name="plus" />新增规则
           </UiButton>
         </template>
+
         <div class="policy-stack">
-          <FormField
-            v-slot="{ controlAttrs }"
-            label="ASN 数据库路径（route.asn_database）"
-            name="policy-asn-db"
-            hint="使用 asn 条件时需在节点上提供 MMDB ASN 数据库路径，例如 /var/lib/zerodenet/GeoLite2-ASN.mmdb。"
-            full
-          >
-            <UiInput v-model.trim="asnDatabase" v-bind="controlAttrs" placeholder="/var/lib/zerodenet/GeoLite2-ASN.mmdb" />
-          </FormField>
+          <div class="template-bar" aria-label="快捷示例规则">
+            <span class="template-label">快捷示例（套用后可自由编辑或撤销）：</span>
+            <div class="template-actions">
+              <UiButton variant="ghost" size="sm" type="button" data-testid="preset-inbound-pool" @click="applyPreset('inbound_pool')">
+                指定入口走代理池
+              </UiButton>
+              <UiButton variant="ghost" size="sm" type="button" data-testid="preset-domain-direct" @click="applyPreset('domain_direct')">
+                特定域名直连
+              </UiButton>
+              <UiButton variant="ghost" size="sm" type="button" data-testid="preset-reject-mac" @click="applyPreset('reject_mac')">
+                屏蔽指定局域网设备
+              </UiButton>
+              <UiButton
+                v-if="lastPresetSnapshot"
+                variant="secondary"
+                size="sm"
+                type="button"
+                data-testid="undo-route-preset"
+                @click="undoLastPreset"
+              >
+                撤销刚才套用的示例
+              </UiButton>
+            </div>
+          </div>
 
           <EmptyState
             v-if="!routeRules.length"
             icon="activity"
-            title="暂无节点自定义路由规则"
-            description="支持零信任 principal / spiffe_trust_domain、局域网 source_mac、进程、domain_exact、ip_version、私网 IP、source_geoip 与 asn 条件。"
+            title="当前没有自定义业务规则"
+            :description="systemInbounds.length
+              ? `节点上已有 ${systemInbounds.length} 个入口按上方系统绑定正常工作；未命中入口绑定时默认直连。如需按域名、入口、IP 或设备覆盖默认走向，可点击上方「新增规则」或套用示例。`
+              : '未配置自定义规则时，所有连接按系统绑定或默认直连转发。可按「哪些连接 → 满足什么条件 → 走哪里」按需添加规则。'"
           />
 
           <div v-else class="rule-list">
-            <article v-for="(rule, index) in routeRules" :key="rule.uid" class="rule-card">
+            <article v-for="(rule, index) in routeRules" :key="rule.uid" class="rule-card" :data-testid="`route-rule-${index}`">
               <header class="rule-card-head">
                 <div class="rule-card-title">
-                  <span class="rule-index">#{{ index + 1 }}</span>
-                  <UiInput v-model.trim="rule.name" placeholder="规则备注（可选，不下发到内核）" aria-label="规则备注" />
+                  <span class="rule-index">自定义 #{{ index + 1 }}</span>
+                  <UiInput v-model.trim="rule.name" placeholder="规则说明（可选，仅在面板展示）" aria-label="规则说明" />
                 </div>
                 <div class="rule-card-actions">
                   <UiButton variant="ghost" size="sm" type="button" :disabled="index === 0" @click="moveRule(index, -1)">上移</UiButton>
@@ -79,72 +131,120 @@
                   <UiButton variant="danger" size="sm" type="button" @click="removeRouteRule(index)">删除</UiButton>
                 </div>
               </header>
-              <div class="form-grid">
-                <FormField v-if="rule.composite" label="组合条件（原样保留）" full>
-                  <code class="composite-condition">{{ JSON.stringify(rule.composite) }}</code>
-                </FormField>
-                <FormField v-else v-slot="{ controlAttrs }" label="匹配条件类型" :name="`rule-cond-type-${index}`">
-                  <UiSelect v-model="rule.conditionType" v-bind="controlAttrs" :options="routeConditionSelectOptions" />
-                </FormField>
-                <FormField v-slot="{ controlAttrs }" label="命中动作" :name="`rule-action-type-${index}`">
-                  <UiSelect
-                    v-model="rule.actionType"
-                    v-bind="controlAttrs"
-                    :options="[
-                      { label: '直连（direct）', value: 'direct' },
-                      { label: '拒绝（reject）', value: 'reject' },
-                      { label: '指定出站（route）', value: 'route' },
-                    ]"
-                  />
-                </FormField>
 
-                <template v-if="!rule.composite">
-                  <FormField v-if="conditionMeta(rule.conditionType).inputKind === 'ip_version'" v-slot="{ controlAttrs }" label="IP 版本">
-                    <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: 'IPv4 (4)', value: '4' }, { label: 'IPv6 (6)', value: '6' }, { label: 'IPv4 和 IPv6', value: '4,6' }]" />
+              <div class="rule-flow-grid">
+                <div class="rule-step">
+                  <span class="step-badge">1. 哪些连接 / 满足什么条件</span>
+                  <FormField v-if="rule.composite" label="复合条件（原样保留，不丢失嵌套结构）" full>
+                    <code class="composite-condition">{{ JSON.stringify(rule.composite) }}</code>
                   </FormField>
-                  <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'boolean'" v-slot="{ controlAttrs }" label="匹配布尔值">
-                    <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: '是（true）', value: 'true' }, { label: '否（false）', value: 'false' }]" />
-                  </FormField>
-                  <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'network'" v-slot="{ controlAttrs }" label="网络层协议">
-                    <UiSelect v-model="rule.valuesText" v-bind="controlAttrs" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }, { label: 'TCP 与 UDP', value: 'tcp, udp' }]" />
-                  </FormField>
-                  <FormField v-else v-slot="{ controlAttrs }" :label="conditionMeta(rule.conditionType).inputKind === 'rule_set' ? '规则集 Tag' : '匹配值列表（逗号或换行分隔）'" full>
-                    <UiInput
-                      v-model="rule.valuesText"
+                  <template v-else>
+                    <FormField v-slot="{ controlAttrs }" label="匹配条件" :name="`rule-cond-type-${index}`">
+                      <UiSelect v-model="rule.conditionType" v-bind="controlAttrs" :options="routeConditionSelectOptions" />
+                    </FormField>
+
+                    <FormField v-if="conditionMeta(rule.conditionType).inputKind === 'ip_version'" v-slot="{ controlAttrs }" label="目标 IP 版本">
+                      <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: '仅 IPv4', value: '4' }, { label: '仅 IPv6', value: '6' }, { label: 'IPv4 与 IPv6', value: '4,6' }]" />
+                    </FormField>
+                    <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'boolean'" v-slot="{ controlAttrs }" label="匹配状态">
+                      <UiSelect v-model="rule.scalarValue" v-bind="controlAttrs" :options="[{ label: '是', value: 'true' }, { label: '否', value: 'false' }]" />
+                    </FormField>
+                    <FormField v-else-if="conditionMeta(rule.conditionType).inputKind === 'network'" v-slot="{ controlAttrs }" label="传输协议">
+                      <UiSelect v-model="rule.valuesText" v-bind="controlAttrs" :options="[{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }, { label: 'TCP 与 UDP', value: 'tcp, udp' }]" />
+                    </FormField>
+                    <FormField v-else-if="rule.conditionType === 'inbound' && systemInbounds.length" v-slot="{ controlAttrs }" label="选择或填写入口标签" hint="多个入口可用逗号分隔">
+                      <div class="input-with-picker">
+                        <UiSelect
+                          :model-value="systemInbounds.some(i => i.tag === rule.valuesText.trim()) ? rule.valuesText.trim() : ''"
+                          :options="[{ label: '从当前节点入口快速填充…', value: '' }, ...systemInbounds.map(i => ({ label: `${i.label}（${i.tag}）`, value: i.tag }))]"
+                          @update:model-value="val => { if (val) rule.valuesText = String(val) }"
+                        />
+                        <UiInput v-model="rule.valuesText" v-bind="controlAttrs" placeholder="例如 endpoint-1 或 entry-1" />
+                      </div>
+                    </FormField>
+                    <FormField v-else v-slot="{ controlAttrs }" label="匹配内容（多个值用逗号或换行分隔）">
+                      <UiInput
+                        v-model="rule.valuesText"
+                        v-bind="controlAttrs"
+                        :placeholder="conditionMeta(rule.conditionType).placeholder"
+                      />
+                    </FormField>
+
+                    <p v-if="conditionDependencyHint(rule.conditionType)" class="condition-hint">
+                      {{ conditionDependencyHint(rule.conditionType) }}
+                    </p>
+                  </template>
+                </div>
+
+                <div class="rule-step">
+                  <span class="step-badge">2. 命中后走哪里</span>
+                  <FormField v-slot="{ controlAttrs }" label="分流去向" :name="`rule-action-type-${index}`">
+                    <UiSelect
+                      v-model="rule.actionType"
                       v-bind="controlAttrs"
-                      :placeholder="conditionMeta(rule.conditionType).placeholder"
+                      :options="[
+                        { label: '直连出站', value: 'direct' },
+                        { label: '拒绝连接', value: 'reject' },
+                        { label: '转发到指定代理池 / 出站', value: 'route' },
+                      ]"
                     />
                   </FormField>
-                </template>
 
-                <FormField v-if="rule.actionType === 'route'" v-slot="{ controlAttrs }" label="目标 Outbound Tag" full>
-                  <UiInput v-model.trim="rule.outbound" v-bind="controlAttrs" placeholder="例如 endpoint-1-egress 或 direct" />
-                </FormField>
+                  <FormField v-if="rule.actionType === 'route'" v-slot="{ controlAttrs }" label="目标代理出口" :error="ruleOutboundError(rule)">
+                    <div class="input-with-picker">
+                      <UiSelect
+                        v-if="availableOutbounds.length"
+                        :model-value="availableOutbounds.some(o => o.tag === rule.outbound.trim()) ? rule.outbound.trim() : ''"
+                        :options="[{ label: '从当前节点可用代理出口选择…', value: '' }, ...availableOutbounds.map(o => ({ label: o.label, value: o.tag }))]"
+                        @update:model-value="val => { if (val) rule.outbound = String(val) }"
+                      />
+                      <UiInput v-model.trim="rule.outbound" v-bind="controlAttrs" placeholder="例如 pool-1/auto 或 endpoint-1-egress" />
+                    </div>
+                  </FormField>
+                </div>
               </div>
             </article>
           </div>
+
+          <FormField
+            v-if="needsAsnDatabase || asnDatabase"
+            v-slot="{ controlAttrs }"
+            label="ASN 数据库文件路径（节点本机路径）"
+            name="policy-asn-db"
+            :error="needsAsnDatabase && !asnDatabase.trim() ? '当前规则使用了 ASN 条件，请填写节点上的 MMDB 文件路径。' : ''"
+            hint="例如 /var/lib/zerodenet/GeoLite2-ASN.mmdb；仅在使用 ASN 匹配条件时需要。"
+            full
+          >
+            <UiInput v-model.trim="asnDatabase" v-bind="controlAttrs" placeholder="/var/lib/zerodenet/GeoLite2-ASN.mmdb" />
+          </FormField>
         </div>
       </UiSection>
 
-      <UiSection title="DNS 服务器" variant="outlined">
-        <template #actions>
-          <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-server" @click="addDnsServer">
-            <UiIcon name="plus" />添加服务器
-          </UiButton>
+      <UiSection title="DNS 服务器与域名解析分流" variant="outlined">
+        <template #meta>
+          <div class="section-inline-actions">
+            <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-server" @click="addDnsServer">
+              <UiIcon name="plus" />添加 DNS 服务器
+            </UiButton>
+            <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-dispatch" @click="addDnsDispatch">
+              <UiIcon name="plus" />添加域名分流
+            </UiButton>
+          </div>
         </template>
         <div class="policy-stack">
-          <p class="muted">配置分流时，请先添加 DNS 服务器，并指定未命中规则时使用的默认服务器。</p>
+          <p class="muted">未配置自定义 DNS 时节点沿用系统解析器。配置域名分流前，请先添加 DNS 服务器并指定默认解析服务器。</p>
+
           <article v-for="(server, index) in dnsServers" :key="server.uid" class="rule-card">
             <div class="rule-card-head">
-              <strong>DNS #{{ index + 1 }}</strong>
+              <strong>DNS 服务器 #{{ index + 1 }}</strong>
               <UiButton variant="danger" size="sm" type="button" @click="dnsServers.splice(index, 1)">删除服务器</UiButton>
             </div>
             <div class="form-grid">
-              <FormField v-slot="{ controlAttrs }" label="服务器标签" :name="`dns-tag-${index}`" required>
+              <FormField v-slot="{ controlAttrs }" label="服务器名称" :name="`dns-tag-${index}`" required>
                 <UiInput v-model.trim="server.tag" v-bind="controlAttrs" placeholder="internal-dns" />
               </FormField>
               <FormField v-slot="{ controlAttrs }" label="解析方式" :name="`dns-type-${index}`">
-                <UiSelect v-model="server.type" v-bind="controlAttrs" :options="[{ label: 'UDP', value: 'udp' }, { label: '系统解析器', value: 'system' }]" />
+                <UiSelect v-model="server.type" v-bind="controlAttrs" :options="[{ label: 'UDP DNS', value: 'udp' }, { label: '系统解析器', value: 'system' }]" />
               </FormField>
               <template v-if="server.type === 'udp'">
                 <FormField v-slot="{ controlAttrs }" label="服务器 IP" :name="`dns-host-${index}`" required>
@@ -156,25 +256,16 @@
               </template>
             </div>
           </article>
+
           <FormField v-if="dnsServers.length" v-slot="{ controlAttrs }" label="默认 DNS 服务器" name="dns-default" required>
             <UiSelect v-model="defaultServer" v-bind="controlAttrs" :options="serverOptions" />
           </FormField>
-        </div>
-      </UiSection>
 
-      <UiSection title="DNS 分流规则（dns.dispatch）" variant="outlined">
-        <template #meta>
-          <UiButton variant="secondary" size="sm" type="button" data-testid="add-dns-dispatch" @click="addDnsDispatch">
-            <UiIcon name="plus" />添加 DNS 分流
-          </UiButton>
-        </template>
-        <div class="policy-stack">
-          <p class="muted">Zero 约束：<code>dns.dispatch</code> 仅允许使用 <code>domain</code>、<code>domain_exact</code>、<code>domain_keyword</code> 和 <code>domain_regex</code>。节点没有可引用的规则集。</p>
           <div v-if="dnsDispatchRules.length" class="rule-list">
             <article v-for="(item, index) in dnsDispatchRules" :key="item.uid" class="rule-card">
               <header class="rule-card-head">
                 <div class="rule-card-title">
-                  <span class="rule-index">DNS #{{ index + 1 }}</span>
+                  <span class="rule-index">DNS 分流 #{{ index + 1 }}</span>
                   <UiInput v-model.trim="item.name" placeholder="分流说明（可选）" aria-label="DNS 分流说明" />
                 </div>
                 <UiButton variant="danger" size="sm" type="button" @click="dnsDispatchRules.splice(index, 1)">删除</UiButton>
@@ -183,54 +274,129 @@
                 <FormField v-if="item.composite" label="组合条件（原样保留）" full>
                   <code class="composite-condition">{{ JSON.stringify(item.composite) }}</code>
                 </FormField>
-                <FormField v-else v-slot="{ controlAttrs }" label="条件类型">
+                <FormField v-else v-slot="{ controlAttrs }" label="域名匹配方式">
                   <UiSelect v-model="item.conditionType" v-bind="controlAttrs" :options="dnsDispatchConditionOptions" />
                 </FormField>
-                <FormField v-slot="{ controlAttrs }" label="目标 DNS Server Tag" required>
+                <FormField v-slot="{ controlAttrs }" label="目标 DNS 服务器" required>
                   <UiSelect v-model="item.server" v-bind="controlAttrs" :options="serverOptions" />
                 </FormField>
-                <FormField v-if="!item.composite" v-slot="{ controlAttrs }" :label="item.conditionType === 'rule_set' ? '非纯 CIDR 规则集 Tag' : '域名匹配值（逗号或换行分隔）'" full>
+                <FormField v-if="!item.composite" v-slot="{ controlAttrs }" label="域名列表（逗号或换行分隔）" full>
                   <UiInput v-model="item.valuesText" v-bind="controlAttrs" :placeholder="conditionMeta(item.conditionType).placeholder" />
                 </FormField>
               </div>
             </article>
           </div>
-          <EmptyState v-else icon="search" title="暂无 DNS 分流规则" description="按需为特定域名指定 Zero 节点 DNS 服务器。" />
+          <p v-else class="muted">暂无按域名切换 DNS 的分流规则。</p>
         </div>
       </UiSection>
 
+      <UiSection v-if="previewResult" title="发布前影响预览" variant="outlined" data-testid="route-policy-preview-box">
+        <template #meta>
+          <StatusBadge :tone="previewResult.valid ? 'success' : 'danger'">
+            {{ previewResult.valid ? '校验通过' : `发现 ${previewResult.validation_errors.length} 处需修正项` }}
+          </StatusBadge>
+        </template>
+        <div class="policy-stack">
+          <div v-if="previewResult.validation_errors.length" class="preview-errors">
+            <strong>需要修正的位置：</strong>
+            <ul>
+              <li v-for="(issue, idx) in previewResult.validation_errors" :key="idx">
+                <strong>[{{ issue.location }}]</strong> {{ issue.message }}
+                <span v-if="issue.suggestion" class="muted">（建议：{{ issue.suggestion }}）</span>
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="previewResult.warnings.length" class="preview-warnings">
+            <p v-for="(warn, idx) in previewResult.warnings" :key="idx" class="muted">• {{ warn }}</p>
+          </div>
+
+          <div v-if="previewResult.changes.length">
+            <strong>变更摘要：</strong>
+            <ul class="preview-list">
+              <li v-for="(chg, idx) in previewResult.changes" :key="idx">{{ chg }}</li>
+            </ul>
+          </div>
+
+          <div class="impact-line">
+            <span>影响范围：{{ previewResult.impact_scope.affects_business_routing ? '仅影响业务分流' : '无业务路由变更' }}</span>
+            <span>· 管理连接：{{ previewResult.impact_scope.affects_management_connection ? '将同步调整' : '保持不变' }}</span>
+            <span>· SSH 救援：保留不受影响</span>
+          </div>
+
+          <div v-if="previewResult.effective_rule_order.length">
+            <strong>最终匹配顺序预览：</strong>
+            <ol class="preview-order-list">
+              <li v-for="row in previewResult.effective_rule_order" :key="row.order">
+                <StatusBadge :tone="row.source === 'custom' ? 'info' : row.source === 'system' ? 'neutral' : 'warning'">
+                  {{ row.source === 'custom' ? '自定义' : row.source === 'system' ? '系统生成' : '默认出口' }}
+                </StatusBadge>
+                <span>{{ row.name }}：{{ row.condition }} → <strong>{{ row.action }}</strong></span>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </UiSection>
+
+      <details class="advanced-details" data-testid="route-policy-advanced">
+        <summary>高级视图（原始路由策略配置与技术字段）</summary>
+        <div class="policy-stack" style="margin-top:10px">
+          <FormField
+            v-if="!needsAsnDatabase && !asnDatabase"
+            v-slot="{ controlAttrs }"
+            label="route.asn_database（可选 MMDB 路径）"
+            name="policy-asn-db-adv"
+            full
+          >
+            <UiInput v-model.trim="asnDatabase" v-bind="controlAttrs" placeholder="/var/lib/zerodenet/GeoLite2-ASN.mmdb" />
+          </FormField>
+          <pre class="raw-preview">{{ rawPolicyJson }}</pre>
+        </div>
+      </details>
+
       <div class="policy-footer">
-        <UiButton variant="secondary" type="button" :disabled="saving" @click="load">重置</UiButton>
-        <UiButton type="button" :loading="saving" data-testid="save-node-policy" @click="save">保存并发布到节点</UiButton>
+        <UiButton variant="ghost" type="button" :disabled="saving || previewing" @click="load">重置</UiButton>
+        <UiButton variant="secondary" type="button" :loading="previewing" :disabled="saving" data-testid="preview-node-policy" @click="runPreview">
+          预览实际影响
+        </UiButton>
+        <UiButton type="button" :loading="saving" :disabled="previewing" data-testid="save-node-policy" @click="save">
+          保存并发布到节点
+        </UiButton>
       </div>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { fetchNodeRoutePolicy, updateNodeRoutePolicy } from '../api/nodeDiagnostics'
+import { computed, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import {
+  fetchNodeRoutePolicy,
+  previewNodeRoutePolicy,
+  updateNodeRoutePolicy,
+  type RoutePolicyEffectiveSummary,
+  type RoutePolicyPreviewResponse,
+} from '../api/nodeDiagnostics'
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import {
-  CONTROL_LINK_EVENT_PRESETS,
-  DEFAULT_CONTROL_LINK_TIMEOUT_MS,
   ZERO_ROUTE_CONDITION_OPTIONS,
+  conditionDependencyHint,
+  conditionRequiresAsnDatabase,
   splitListInput,
-  validateControlLinkConnectOptions,
   validateZeroRouteCondition,
-  type ControlLinkConnectOptions,
   type NodeDNSDispatchRule,
   type NodeDNSServer,
+  type NodeRoutePolicy,
   type NodeRouteRule,
   type ZeroRouteCondition,
   type ZeroRouteConditionType,
 } from '../utils/zeroRoutePolicy'
 import EmptyState from './EmptyState.vue'
 import FormField from './FormField.vue'
-import TransientFeedback from './TransientFeedback.vue'
 import PageAlert from './PageAlert.vue'
+import StatusBadge from './StatusBadge.vue'
+import TransientFeedback from './TransientFeedback.vue'
 import UiButton from './UiButton.vue'
-import UiCheckbox from './UiCheckbox.vue'
 import UiIcon from './UiIcon.vue'
 import UiInput from './UiInput.vue'
 import UiSection from './UiSection.vue'
@@ -257,32 +423,49 @@ interface EditableDnsDispatchRule {
 }
 
 const props = defineProps<{ nodeId: number }>()
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; 'open-management': [] }>()
 
 const loading = ref(false)
 const saving = ref(false)
+const previewing = ref(false)
 const error = ref('')
 const message = ref('')
 let nextUid = 1
 
-const controlLink = reactive({
-  connect_timeout_ms: DEFAULT_CONTROL_LINK_TIMEOUT_MS,
-  announce_health_on_connect: true,
-})
-const subscribeMode = ref<'none' | 'all' | 'selected'>('none')
-const selectedEvents = ref<string[]>(['config.changed', 'flow.completed'])
-const eventOptions = computed(() => Array.from(new Set([...CONTROL_LINK_EVENT_PRESETS, ...selectedEvents.value])))
+const effectiveSummary = ref<RoutePolicyEffectiveSummary | null>(null)
+const previewResult = ref<RoutePolicyPreviewResponse | null>(null)
+const lastPresetSnapshot = ref<EditableRouteRule[] | null>(null)
+
 const asnDatabase = ref('')
 const routeRules = ref<EditableRouteRule[]>([])
 const dnsServers = ref<{ uid: number; tag: string; type: 'udp' | 'system'; host: string; port: number }[]>([])
 const defaultServer = ref('')
-const serverOptions = computed(() => dnsServers.value.filter(s => s.tag).map(s => ({ label: s.tag, value: s.tag })))
-
-function addDnsServer() {
-  dnsServers.value.push({ uid: nextUid++, tag: '', type: 'udp', host: '', port: 53 })
-}
-
 const dnsDispatchRules = ref<EditableDnsDispatchRule[]>([])
+
+const systemInbounds = computed(() => effectiveSummary.value?.inbounds || [])
+const availableOutbounds = computed(() => effectiveSummary.value?.available_outbounds || [])
+const publishStatus = computed(() => effectiveSummary.value?.publish_status || null)
+const publishStatusTone = computed(() => {
+  switch (publishStatus.value?.state) {
+    case 'applied': return 'success'
+    case 'queued':
+    case 'reconciling': return 'warning'
+    case 'failed': return 'danger'
+    default: return 'neutral'
+  }
+})
+const serverOptions = computed(() => dnsServers.value.filter(s => s.tag).map(s => ({ label: s.tag, value: s.tag })))
+const dnsSummaryText = computed(() => {
+  if (!dnsServers.value.length) {
+    return effectiveSummary.value?.dns_relation_note || '未自定义 DNS 服务器，默认使用系统解析器。'
+  }
+  return `已配置 ${dnsServers.value.length} 台 DNS 服务器（默认 ${defaultServer.value || '未选择'}）与 ${dnsDispatchRules.value.length} 条域名解析分流规则。`
+})
+
+const needsAsnDatabase = computed(() => routeRules.value.some(rule => {
+  if (rule.composite) return conditionRequiresAsnDatabase(rule.composite)
+  return rule.conditionType === 'asn'
+}))
 
 const routeConditionSelectOptions = computed(() =>
   ZERO_ROUTE_CONDITION_OPTIONS.filter(opt => opt.value !== 'rule_set').map(opt => ({
@@ -301,22 +484,76 @@ function conditionMeta(type: ZeroRouteConditionType) {
   return ZERO_ROUTE_CONDITION_OPTIONS.find(opt => opt.value === type) || ZERO_ROUTE_CONDITION_OPTIONS[0]
 }
 
-function toggleEvent(evt: string, checked: boolean) {
-  const set = new Set(selectedEvents.value)
-  if (checked) set.add(evt); else set.delete(evt)
-  selectedEvents.value = Array.from(set)
+function ruleOutboundError(rule: EditableRouteRule): string {
+  if (rule.actionType !== 'route') return ''
+  const target = rule.outbound.trim()
+  if (!target) return '请选择或填写目标代理出口。'
+  if (availableOutbounds.value.length && !availableOutbounds.value.some(o => o.tag === target)) {
+    return `出口 "${target}" 不在当前节点已加载的代理出口列表中，请确认后再发布。`
+  }
+  return ''
+}
+
+function addDnsServer() {
+  dnsServers.value.push({ uid: nextUid++, tag: '', type: 'udp', host: '', port: 53 })
 }
 
 function addRouteRule() {
+  previewResult.value = null
   routeRules.value.push({
     uid: nextUid++,
     name: '',
-    conditionType: 'principal',
+    conditionType: 'domain',
     valuesText: '',
     scalarValue: '4',
-    actionType: 'reject',
+    actionType: 'direct',
     outbound: '',
   })
+}
+
+function applyPreset(kind: 'inbound_pool' | 'domain_direct' | 'reject_mac') {
+  lastPresetSnapshot.value = routeRules.value.map(item => ({ ...item }))
+  previewResult.value = null
+  if (kind === 'inbound_pool') {
+    const firstInbound = systemInbounds.value[0]?.tag || 'endpoint-1'
+    const firstOutbound = availableOutbounds.value[0]?.tag || ''
+    routeRules.value.push({
+      uid: nextUid++,
+      name: '示例：指定入口走代理池',
+      conditionType: 'inbound',
+      valuesText: firstInbound,
+      scalarValue: '4',
+      actionType: firstOutbound ? 'route' : 'direct',
+      outbound: firstOutbound,
+    })
+  } else if (kind === 'domain_direct') {
+    routeRules.value.push({
+      uid: nextUid++,
+      name: '示例：特定域名直连',
+      conditionType: 'domain',
+      valuesText: 'example.com, internal.corp',
+      scalarValue: '4',
+      actionType: 'direct',
+      outbound: '',
+    })
+  } else {
+    routeRules.value.push({
+      uid: nextUid++,
+      name: '示例：屏蔽指定局域网设备',
+      conditionType: 'source_mac',
+      valuesText: 'aa:bb:cc:dd:ee:ff',
+      scalarValue: '4',
+      actionType: 'reject',
+      outbound: '',
+    })
+  }
+}
+
+function undoLastPreset() {
+  if (!lastPresetSnapshot.value) return
+  routeRules.value = lastPresetSnapshot.value
+  lastPresetSnapshot.value = null
+  previewResult.value = null
 }
 
 function moveRule(index: number, delta: -1 | 1) {
@@ -326,24 +563,25 @@ function moveRule(index: number, delta: -1 | 1) {
   const [item] = list.splice(index, 1)
   list.splice(target, 0, item)
   routeRules.value = list
+  previewResult.value = null
 }
 
 function removeRouteRule(index: number) {
   routeRules.value.splice(index, 1)
+  previewResult.value = null
 }
 
 function addDnsDispatch() {
+  previewResult.value = null
   dnsDispatchRules.value.push({
     uid: nextUid++,
     name: '',
     conditionType: 'domain',
     valuesText: '',
-    server: '',
+    server: defaultServer.value || serverOptions.value[0]?.value || '',
   })
 }
 
-// A single selector cannot represent a tree. Preserve the complete tree
-// during unrelated edits, including the action and DNS server selection.
 function compositeCondition(cond: ZeroRouteCondition) {
   return ['all', 'any', 'not'].includes(cond.type) ? cond : undefined
 }
@@ -384,31 +622,96 @@ function toWireCondition(type: ZeroRouteConditionType, valuesText: string, scala
   return { type, values: splitListInput(valuesText) }
 }
 
+function buildRoutePolicyPayload(): { policy?: NodeRoutePolicy; validationError?: string } {
+  const servers: Record<string, NodeDNSServer> = Object.create(null)
+  for (let i = 0; i < dnsServers.value.length; i++) {
+    const server = dnsServers.value[i]
+    if (!server.tag || servers[server.tag]) {
+      return { validationError: `DNS 服务器 #${i + 1} 的名称不能为空或重复。` }
+    }
+    if (server.type === 'udp' && (!server.host || !Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) {
+      return { validationError: `DNS 服务器 #${i + 1}（${server.tag}）必须填写有效 IP 与端口（1–65535）。` }
+    }
+    servers[server.tag] = server.type === 'system' ? { type: 'system' } : { type: 'udp', host: server.host, port: server.port }
+  }
+  if ((dnsServers.value.length || dnsDispatchRules.value.length) && !servers[defaultServer.value]) {
+    return { validationError: '请先添加 DNS 服务器并选择默认服务器。' }
+  }
+
+  const compiledRules: NodeRouteRule[] = []
+  for (let i = 0; i < routeRules.value.length; i++) {
+    const item = routeRules.value[i]
+    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, item.scalarValue)
+    const condErr = validateZeroRouteCondition(cond, { nodePolicy: true })
+    if (condErr) {
+      return { validationError: `自定义规则 #${i + 1} 条件有误：${condErr}` }
+    }
+    if (conditionRequiresAsnDatabase(cond) && !asnDatabase.value.trim()) {
+      return { validationError: `自定义规则 #${i + 1} 使用了 ASN 条件，请在下方填写节点上的 ASN 数据库文件路径。` }
+    }
+    if (item.actionType === 'route' && !item.outbound.trim()) {
+      return { validationError: `自定义规则 #${i + 1} 选择指定代理出口时，必须选择或填写目标出口。` }
+    }
+    compiledRules.push({
+      ...(item.name ? { name: item.name } : {}),
+      condition: cond,
+      action: item.actionType === 'route'
+        ? { type: 'route', outbound: item.outbound.trim() }
+        : { type: item.actionType },
+    })
+  }
+
+  const compiledDispatch: NodeDNSDispatchRule[] = []
+  for (let i = 0; i < dnsDispatchRules.value.length; i++) {
+    const item = dnsDispatchRules.value[i]
+    if (!servers[item.server.trim()]) {
+      return { validationError: `DNS 分流规则 #${i + 1} 引用了未定义的 DNS 服务器，请先在上方选择有效服务器。` }
+    }
+    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, '')
+    const condErr = validateZeroRouteCondition(cond, { dnsDispatch: true, nodePolicy: true })
+    if (condErr) {
+      return { validationError: `DNS 分流规则 #${i + 1} 条件有误：${condErr}` }
+    }
+    compiledDispatch.push({
+      ...(item.name ? { name: item.name } : {}),
+      condition: cond,
+      server: item.server.trim(),
+    })
+  }
+
+  return {
+    policy: {
+      ...(asnDatabase.value ? { asn_database: asnDatabase.value } : {}),
+      rules: compiledRules,
+      ...(dnsServers.value.length ? { dns_servers: servers, dns_default_server: defaultServer.value } : {}),
+      dns_dispatch: compiledDispatch,
+    },
+  }
+}
+
+const rawPolicyJson = computed(() => {
+  const built = buildRoutePolicyPayload()
+  if (built.policy) return JSON.stringify(built.policy, null, 2)
+  return JSON.stringify({ pending_validation: built.validationError || '' }, null, 2)
+})
+
 async function load() {
   if (!props.nodeId) return
   loading.value = true
   error.value = ''
   message.value = ''
+  previewResult.value = null
+  lastPresetSnapshot.value = null
   try {
     const data = await fetchNodeRoutePolicy(props.nodeId)
-    const cl = data.control_link
-    controlLink.connect_timeout_ms = cl?.connect_timeout_ms || DEFAULT_CONTROL_LINK_TIMEOUT_MS
-    controlLink.announce_health_on_connect = cl?.announce_health_on_connect ?? true
-    if (!cl || cl.auto_subscribe_events === undefined || cl.auto_subscribe_events === null) {
-      subscribeMode.value = 'none'
-      selectedEvents.value = ['config.changed', 'flow.completed']
-    } else if (cl.auto_subscribe_events.length === 0) {
-      subscribeMode.value = 'all'
-      selectedEvents.value = []
-    } else {
-      subscribeMode.value = 'selected'
-      selectedEvents.value = cl.auto_subscribe_events.slice()
-    }
+    effectiveSummary.value = data.effective_summary || null
     const rp = data.route_policy || { rules: [], dns_dispatch: [] }
     asnDatabase.value = rp.asn_database || ''
     defaultServer.value = rp.dns_default_server ?? ''
     dnsServers.value = Object.entries(rp.dns_servers ?? {}).map(([tag, server]) => ({
-      uid: nextUid++, tag, type: server.type,
+      uid: nextUid++,
+      tag,
+      type: server.type,
       host: server.type === 'udp' ? server.host : '',
       port: server.type === 'udp' ? server.port ?? 53 : 53,
     }))
@@ -437,9 +740,30 @@ async function load() {
       }
     })
   } catch (cause: any) {
-    error.value = normalizeApiErrorMessage(cause, '加载节点路由策略失败。')
+    error.value = normalizeApiErrorMessage(cause, '加载节点业务路由策略失败。')
   } finally {
     loading.value = false
+  }
+}
+
+async function runPreview() {
+  if (!props.nodeId || previewing.value) return
+  error.value = ''
+  message.value = ''
+  const built = buildRoutePolicyPayload()
+  if (built.validationError || !built.policy) {
+    error.value = built.validationError || '路由策略校验失败。'
+    return
+  }
+  previewing.value = true
+  try {
+    previewResult.value = await previewNodeRoutePolicy(props.nodeId, {
+      route_policy: built.policy,
+    })
+  } catch (cause: any) {
+    error.value = normalizeApiErrorMessage(cause, '生成发布前影响预览失败。')
+  } finally {
+    previewing.value = false
   }
 }
 
@@ -447,101 +771,25 @@ async function save() {
   if (!props.nodeId || saving.value) return
   error.value = ''
   message.value = ''
-
-  if (subscribeMode.value === 'selected' && !selectedEvents.value.length) {
-    error.value = '请至少选择一种订阅事件，或切换为不自动订阅。'
+  const built = buildRoutePolicyPayload()
+  if (built.validationError || !built.policy) {
+    error.value = built.validationError || '路由策略校验失败。'
     return
   }
-  const servers: Record<string, NodeDNSServer> = Object.create(null)
-  for (const server of dnsServers.value) {
-    if (!server.tag || servers[server.tag]) {
-      error.value = 'DNS 服务器标签不能为空或重复。'
-      return
-    }
-    if (server.type === 'udp' && (!server.host || !Number.isInteger(server.port) || server.port < 1 || server.port > 65535)) {
-      error.value = '请填写 UDP DNS 服务器 IP 和有效端口。'
-      return
-    }
-    servers[server.tag] = server.type === 'system' ? { type: 'system' } : { type: 'udp', host: server.host, port: server.port }
-  }
-  if ((dnsServers.value.length || dnsDispatchRules.value.length) && !servers[defaultServer.value]) {
-    error.value = '请先添加 DNS 服务器并选择默认服务器。'
-    return
-  }
-  const clPayload: ControlLinkConnectOptions = {
-    connect_timeout_ms: Number(controlLink.connect_timeout_ms),
-    announce_health_on_connect: Boolean(controlLink.announce_health_on_connect),
-    auto_subscribe_events: subscribeMode.value === 'none'
-      ? null
-      : subscribeMode.value === 'all'
-        ? []
-        : selectedEvents.value.slice(),
-  }
-  const clErr = validateControlLinkConnectOptions(clPayload)
-  if (clErr) {
-    error.value = clErr
-    return
-  }
-
-  const compiledRules: NodeRouteRule[] = []
-  for (let i = 0; i < routeRules.value.length; i++) {
-    const item = routeRules.value[i]
-    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, item.scalarValue)
-    const condErr = validateZeroRouteCondition(cond, { nodePolicy: true })
-    if (condErr) {
-      error.value = `第 ${i + 1} 条路由规则校验失败：${condErr}`
-      return
-    }
-    if (item.actionType === 'route' && !item.outbound.trim()) {
-      error.value = `第 ${i + 1} 条路由规则选择 route 动作时必须填写目标 outbound`
-      return
-    }
-    compiledRules.push({
-      ...(item.name ? { name: item.name } : {}),
-      condition: cond,
-      action: item.actionType === 'route'
-        ? { type: 'route', outbound: item.outbound.trim() }
-        : { type: item.actionType },
-    })
-  }
-
-  const compiledDispatch: NodeDNSDispatchRule[] = []
-  for (let i = 0; i < dnsDispatchRules.value.length; i++) {
-    const item = dnsDispatchRules.value[i]
-    if (!servers[item.server.trim()]) {
-      error.value = `第 ${i + 1} 条 DNS 分流规则必须填写目标 DNS Server Tag`
-      return
-    }
-    const cond = item.composite ?? toWireCondition(item.conditionType, item.valuesText, '')
-    const condErr = validateZeroRouteCondition(cond, { dnsDispatch: true, nodePolicy: true })
-    if (condErr) {
-      error.value = `第 ${i + 1} 条 DNS 分流规则校验失败：${condErr}`
-      return
-    }
-    compiledDispatch.push({
-      ...(item.name ? { name: item.name } : {}),
-      condition: cond,
-      server: item.server.trim(),
-    })
-  }
-
   saving.value = true
   try {
+    // Strictly send ONLY route_policy so saving business routing NEVER overwrites control_link!
     const res = await updateNodeRoutePolicy(props.nodeId, {
-      control_link: clPayload,
-      route_policy: {
-        ...(asnDatabase.value ? { asn_database: asnDatabase.value } : {}),
-        rules: compiledRules,
-        ...(dnsServers.value.length ? { dns_servers: servers, dns_default_server: defaultServer.value } : {}),
-        dns_dispatch: compiledDispatch,
-      },
+      route_policy: built.policy,
     })
+    if (res.effective_summary) effectiveSummary.value = res.effective_summary
+    lastPresetSnapshot.value = null
     message.value = res.publish_queued
-      ? '节点控制链路与路由策略已保存，已加入配置发布队列。'
-      : '节点控制链路与路由策略已保存。'
+      ? '业务路由策略已保存并加入发布队列（未改动管理连接）。'
+      : '业务路由策略已保存（节点未启用或暂未自动发布）。'
     emit('saved')
   } catch (cause: any) {
-    error.value = normalizeApiErrorMessage(cause, '保存节点路由策略失败。')
+    error.value = normalizeApiErrorMessage(cause, '保存节点业务路由策略失败。')
   } finally {
     saving.value = false
   }
@@ -552,14 +800,46 @@ watch(() => props.nodeId, () => { void load() }, { immediate: true })
 
 <style scoped>
 .node-policy-panel { display: grid; gap: 14px; }
-.composite-condition { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.overview-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .policy-stack { display: grid; gap: 12px; }
-.event-chip-grid { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.summary-facts { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-soft); }
+.summary-facts > div { display: grid; gap: 2px; }
+.summary-facts dt { font-size: 12px; color: var(--muted); }
+.summary-facts dd { margin: 0; font-size: 13px; }
+.system-bindings { display: grid; gap: 8px; }
+.sub-head { display: grid; gap: 2px; font-size: 13px; }
+.binding-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.binding-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
+.binding-main { display: grid; gap: 2px; min-width: 160px; }
+.binding-title { font-weight: 600; font-size: 13px; }
+.binding-meta { font-size: 12px; color: var(--muted); }
+.binding-exit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.exit-arrow { color: var(--muted); }
+.publish-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.error-inline { color: var(--danger); font-size: 12px; }
+.template-bar { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--surface-soft); }
+.template-label { font-size: 12px; color: var(--muted); }
+.template-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .rule-list { display: grid; gap: 10px; }
 .rule-card { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
-.rule-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.rule-card-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 200px; }
+.rule-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rule-card-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; }
 .rule-card-actions { display: flex; align-items: center; gap: 4px; }
 .rule-index { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
-.policy-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.rule-flow-grid { display: grid; gap: 10px; }
+.rule-step { display: grid; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface, transparent); }
+.step-badge { font-size: 12px; font-weight: 600; color: var(--muted); }
+.input-with-picker { display: grid; gap: 6px; }
+.condition-hint { margin: 0; font-size: 12px; color: var(--muted); }
+.composite-condition { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.section-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.preview-errors { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--danger); font-size: 13px; }
+.preview-errors ul, .preview-list, .preview-order-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
+.preview-order-list { list-style: none; padding-left: 0; }
+.preview-order-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.impact-line { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.advanced-details { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.advanced-details summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.raw-preview { margin: 0; padding: 10px; border-radius: 6px; background: var(--surface-soft); font-size: 12px; overflow: auto; max-height: 240px; }
+.policy-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

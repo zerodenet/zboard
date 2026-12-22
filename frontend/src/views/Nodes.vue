@@ -227,9 +227,42 @@
                 <div><dt>最后检测</dt><dd><TimeBadge :value="effectiveKernelState?.last_detected_at || selectedNode.control_link_health_updated_at || selectedNode.control_link_connected_at" /></dd></div>
               </dl>
               <OutputBlock v-if="effectiveKernelState?.last_error && effectiveKernelState.status !== 'reconciling'" :value="effectiveKernelState.last_error" label="内核错误" tone="danger" :max-length="1200" />
-              <UiTabs :model-value="kernelSource" :items="[{ value: 'online', label: '在线版本' }, { value: 'offline', label: '本地上传' }]" label="内核来源" @update:model-value="changeKernelSource" />
+              <UiTabs :model-value="kernelSource" :items="[{ value: 'online', label: '在线版本' }, { value: 'cached', label: '已校验制品' }, { value: 'offline', label: '本地上传' }]" label="内核来源" @update:model-value="changeKernelSource" />
+              <KernelReleaseSourceSettings v-if="kernelSource === 'online'" :open="releaseProxyPanelOpen" @saved="loadLatestRelease(true)" />
               <RemoteReadStatus v-if="kernelSource === 'online'" label="可用版本" :phase="releasesResource.phase.value" :error="releaseError" :last-success-at="releasesResource.lastSuccessAt.value" @retry="loadLatestRelease(true)" />
+              <PageAlert v-if="kernelSource === 'online' && releaseError" tone="warning" title="面板拉取发布源受阻，节点尚未改动">
+                <p>可在上方配置面板专用 HTTP CONNECT / SOCKS5 发布源代理，或切换至「已校验制品」复用本地缓存，或通过「本地上传」离线升级。</p>
+                <template #actions>
+                  <UiButton variant="secondary" size="sm" type="button" @click="releaseProxyPanelOpen = true">配置发布源代理</UiButton>
+                  <UiButton variant="secondary" size="sm" type="button" @click="changeKernelSource('cached')">选用已校验制品</UiButton>
+                </template>
+              </PageAlert>
               <NodeKernelUpload v-if="kernelSource === 'offline'" :key="selectedNode.id" :node-id="selectedNode.id" :installed-version="effectiveKernelState?.installed_version" :via-control-link="Boolean(selectedNode.maintenance_notify_supported)" :disabled="Boolean(kernelBusy) || !canMaintainKernel" @busy="offlineUploadBusy" @accepted="offlineUploadAccepted" />
+              <div v-else-if="kernelSource === 'cached'" class="kernel-cached-list" data-testid="cached-kernel-artifacts">
+                <RemoteReadStatus label="已校验制品" :phase="cachedArtifactsResource.phase.value" :error="cachedArtifactsError" :last-success-at="cachedArtifactsResource.lastSuccessAt.value" @retry="cachedArtifactsResource.load()" />
+                <div v-if="compatibleCachedArtifacts.length" class="cached-artifact-items">
+                  <article v-for="art in compatibleCachedArtifacts" :key="art.binary_sha256" class="cached-artifact-row">
+                    <div>
+                      <strong>Zero {{ art.version }}</strong>
+                      <span class="muted"> · {{ art.os }}/{{ art.arch }} ({{ art.abi }}) · {{ (art.size / 1048576).toFixed(1) }} MB</span>
+                      <div class="mono cached-sha">SHA-256: {{ art.binary_sha256.slice(0, 16) }}…</div>
+                    </div>
+                    <UiButton size="sm" variant="secondary" type="button" :disabled="Boolean(kernelBusy) || !canMaintainKernel" @click="reconcileWithCachedArtifact(art)">
+                      使用此制品安装
+                    </UiButton>
+                  </article>
+                </div>
+                <EmptyState
+                  v-else-if="!cachedArtifactsLoading"
+                  icon="download"
+                  title="暂无与当前节点平台匹配的已校验制品"
+                  description="在线升级成功后会自动缓存已校验制品供同平台节点复用；发布源不可达时，也可以前往「本地上传」通过离线流程升级。"
+                >
+                  <template #actions>
+                    <UiButton variant="secondary" size="sm" type="button" @click="changeKernelSource('offline')">前往本地上传</UiButton>
+                  </template>
+                </EmptyState>
+              </div>
               <div v-else class="kernel-release-picker">
                 <label for="node-kernel-release">安装版本</label>
                 <UiSelect id="node-kernel-release" v-model="selectedReleaseVersion" :options="releaseOptions" :disabled="releaseLoading || Boolean(kernelBusy)" />
@@ -301,7 +334,8 @@
 
         <NodeProxyPools v-else-if="detailSection === 'pools'" :key="selectedNode.id" :node-id="selectedNode.id" />
         <NodeFlowsPanel v-else-if="detailSection === 'flows'" :key="`flows-${selectedNode.id}`" :node-id="selectedNode.id" @policy-updated="detailResource.load()" />
-        <NodeRoutePolicyPanel v-else-if="detailSection === 'policy'" :key="`policy-${selectedNode.id}`" :node-id="selectedNode.id" @saved="detailResource.load()" />
+        <NodeRoutePolicyPanel v-else-if="detailSection === 'policy'" :key="`policy-${selectedNode.id}`" :node-id="selectedNode.id" @saved="detailResource.load()" @open-management="detailSection = 'management'" />
+        <NodeManagementConnectionPanel v-else-if="detailSection === 'management'" :key="`mgmt-${selectedNode.id}`" :node-id="selectedNode.id" :telemetry="selectedNode.control_link" @saved="detailResource.load()" />
         <section v-else-if="detailSection === 'protocols'" class="panel node-protocols">
           <header class="panel-header"><div><h2>协议服务</h2></div><div class="node-protocols-header-actions"><span class="count-label">{{ formatNumber(nodeProtocolTotal) }}</span><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />在此节点创建协议</RouterLink></UiButton></div></header>
           <RemoteReadStatus label="协议服务" :phase="protocolsResource.phase.value" :error="protocolsResource.error.value" :last-success-at="protocolsResource.lastSuccessAt.value" @retry="loadNodeProtocols(selectedNodeID)" />
@@ -470,6 +504,7 @@
 import SystemLoadPanel from '../components/SystemLoadPanel.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import { compareKernelVersions } from '../utils/kernelVersion'
+import KernelReleaseSourceSettings from '../components/KernelReleaseSourceSettings.vue'
 import NodeKernelUpload from '../components/NodeKernelUpload.vue'
 import NodeBootstrapModal from '../components/NodeBootstrapModal.vue'
 import NodeRetirementDialog from '../components/NodeRetirementDialog.vue'
@@ -481,7 +516,7 @@ import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { acknowledgeNodeMaintenanceRepair, createNode, createNodeBatchOperation, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, reconcileNodeMaintenance, rollbackNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
+import { acknowledgeNodeMaintenanceRepair, createNode, createNodeBatchOperation, fetchCachedKernelArtifacts, fetchNodeCleanupScript, detectNodeKernel, fetchAdminTask, fetchNode, fetchNodeKernel, fetchNodeLoad, fetchNodesPage, fetchProtocolEndpointsPage, fetchZeroReleases, reconcileNodeKernel, reconcileNodeMaintenance, rollbackNodeKernel, resetNodeSSHHostKey, resetNodeTraffic, revokeNodeConnectorCredential, revokeNodeReportCredential, rotateNodeConnectorCredential, rotateNodeReportCredential, testNodeSSH, updateNode, updateNodeSSH, type AdminNodeDetail, type AdminNodeListItem, type CachedKernelArtifact, type NodeKernelOperation, type NodeKernelState, type NodeLoadSnapshot, type ZeroReleaseOption } from '../api/client'
 import { enableNodeBBR, fetchNodeSystemActions, type NodeBBRState } from '../api/nodeSystemActions'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EndpointAddress from '../components/EndpointAddress.vue'
@@ -493,6 +528,7 @@ import NodeRuntimeDiagnosticsModal from '../components/NodeRuntimeDiagnosticsMod
 import NodeConnectionStrip from '../components/NodeConnectionStrip.vue'
 import NodeVersionCell from '../components/NodeVersionCell.vue'
 import NodeFlowsPanel from '../components/NodeFlowsPanel.vue'
+import NodeManagementConnectionPanel from '../components/NodeManagementConnectionPanel.vue'
 import NodeRoutePolicyPanel from '../components/NodeRoutePolicyPanel.vue'
 import { DEFAULT_CONTROL_LINK_TIMEOUT_MS, type ControlLinkSubscription } from '../utils/zeroRoutePolicy'
 import OutputBlock from '../components/OutputBlock.vue'
@@ -589,12 +625,13 @@ function nodeSignalAriaLabel(node: AdminNodeListItem) {
   const ssh = node.ssh_verified_at ? 'SSH 已验证' : node.ssh_configured ? 'SSH 待验证' : 'SSH 未配置'
   return `连接${conn}，${link}，${ssh}`
 }
-const detailSection = ref<'overview' | 'kernel' | 'flows' | 'policy' | 'pools' | 'protocols' | 'credentials'>('overview')
+const detailSection = ref<'overview' | 'kernel' | 'flows' | 'policy' | 'management' | 'pools' | 'protocols' | 'credentials'>('overview')
 const nodeDetailTabs = [
   { value: 'overview', label: '概览' },
   { value: 'kernel', label: '内核' },
   { value: 'flows', label: '连接与设备' },
   { value: 'policy', label: '路由策略' },
+  { value: 'management', label: '管理连接' },
   { value: 'pools', label: '代理池' },
   { value: 'protocols', label: '协议' },
   { value: 'credentials', label: '凭证' },
@@ -635,6 +672,15 @@ const pendingBBRNodeID = ref(0)
 const releasesResource = useRemoteResource<ZeroReleaseOption[]>({ initial: () => [],
   fetch: ({ signal }) => fetchZeroReleases({ signal }), errorMessage: 'Zero 已发布版本查询失败。', timeoutMs: 10_000 })
 const { data: zeroReleases, loading: releaseLoading, error: releaseError } = releasesResource
+const releaseProxyPanelOpen = ref(false)
+const cachedArtifactsResource = useRemoteResource<CachedKernelArtifact[]>({ initial: () => [],
+  fetch: ({ signal }) => fetchCachedKernelArtifacts({ signal }), errorMessage: '已校验本地制品列表读取失败。', timeoutMs: 10_000 })
+const { data: cachedArtifacts, loading: cachedArtifactsLoading, error: cachedArtifactsError } = cachedArtifactsResource
+const compatibleCachedArtifacts = computed(() => {
+  const rawArch = (effectiveKernelState.value?.architecture || '').toLowerCase()
+  const normArch = rawArch === 'x86_64' || rawArch === 'amd64' ? 'amd64' : rawArch === 'aarch64' || rawArch === 'arm64' ? 'arm64' : ''
+  return cachedArtifacts.value.filter(art => !normArch || art.arch === normArch)
+})
 const selectedReleaseVersion = ref('')
 const latestPublishedRelease = computed(() => zeroReleases.value[0] || null)
 const selectedRelease = computed(() => zeroReleases.value.find(item => item.version === selectedReleaseVersion.value) || null)
@@ -1004,6 +1050,34 @@ function changeKernelSource(value: string) {
   if (kernelBusy.value) return
   kernelSource.value = value
   if (value === 'online') void loadLatestRelease()
+  if (value === 'cached') void cachedArtifactsResource.load()
+}
+async function reconcileWithCachedArtifact(art: CachedKernelArtifact) {
+  if (!selectedNode.value || kernelBusy.value) return
+  const nodeID = selectedNode.value.id
+  const installed = effectiveKernelState.value?.installed_version || ''
+  const downgrade = Boolean(installed && compareKernelVersions(installed, art.version) > 0)
+  const accepted = await confirmAction({
+    title: downgrade ? '确认使用已校验制品降级' : '使用已校验本地制品安装',
+    message: `将直接分发面板本地已校验的 Zero ${art.version}（${art.os}/${art.arch} · SHA-256 ${art.binary_sha256.slice(0, 12)}…），无需再次访问外网发布源；安装前复核摘要，失败自动回滚。`,
+    confirmText: downgrade ? '确认降级' : '立即安装',
+    tone: downgrade ? 'danger' : 'primary',
+  })
+  if (!accepted) return
+  kernelBusy.value = 'reconcile'; detailError.value = ''; detailMessage.value = ''
+  try {
+    const task = await reconcileNodeKernel(nodeID, {
+      version: art.version,
+      allow_downgrade: downgrade,
+      cached_artifact_sha256: art.binary_sha256,
+    })
+    trackAdminTask(task)
+    detailMessage.value = `已选用本地已校验制品 Zero ${art.version}，后台任务 #${task.id} 已接受。`
+    startKernelPolling(nodeID, task.id)
+  } catch (e: any) {
+    kernelBusy.value = ''
+    detailError.value = e?.response?.data?.message || '提交已校验制品安装任务失败。'
+  }
 }
 function offlineUploadBusy(value: boolean) {
   if (value) kernelBusy.value = 'upload'
@@ -1504,6 +1578,9 @@ onBeforeUnmount(stopKernelPolling)
 .node-protocols :deep(.ui-number-field) { min-width: 110px; max-width: 160px; }
 .count-label { color: var(--muted); font-size: 12px; }
 .secret-card { display: grid; gap: 14px; }
+.kernel-cached-list, .cached-artifact-items { display: grid; gap: 10px; }
+.cached-artifact-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); font-size: 13px; }
+.cached-sha { font-size: 12px; color: var(--muted); margin-top: 2px; }
 @container (max-width: 480px) {
   .node-load-grid,.node-technical-details .node-properties { grid-template-columns: 1fr; }
   .kernel-release-picker { grid-template-columns: 1fr; }

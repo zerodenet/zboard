@@ -46,11 +46,24 @@ func (h *handlers) prepareOfflineKernelRelease(ctx context.Context, node model.N
 	if !localZeroVersionPattern.MatchString(version) {
 		return nil, errors.New("invalid offline kernel version")
 	}
-	binary, err := h.offlineKernelStore().Load(ctx, id)
+	targetArch := ""
+	if node.KernelState != nil {
+		targetArch = node.KernelState.Architecture
+	}
+	binary, err := h.loadLocalKernelBinary(ctx, id, version, "linux", targetArch)
 	if err != nil {
 		return nil, err
 	}
-	release := zeroRelease{Version: version, Tag: "v" + version, ArtifactURL: "local-upload:" + id, ArtifactSHA256: id, ArtifactSize: int64(len(binary)), OfflineID: id}
+	release := zeroRelease{
+		Version:        version,
+		Tag:            "v" + version,
+		ArtifactURL:    "local-upload:" + id,
+		ArtifactSHA256: id,
+		ArtifactSize:   int64(len(binary)),
+		OfflineID:      id,
+		PlatformOS:     "linux",
+		PlatformArch:   targetArch,
+	}
 	return preparedHandlerKernelRelease{h: h, node: node, release: release}, nil
 }
 

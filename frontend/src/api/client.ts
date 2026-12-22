@@ -639,7 +639,10 @@ export async function detectNodeKernel(nodeId: number) {
   return unwrap(response)
 }
 
-export async function reconcileNodeKernel(nodeId: number, options: { version: string; allow_downgrade?: boolean }): Promise<AdminTask> {
+export async function reconcileNodeKernel(
+  nodeId: number,
+  options: { version: string; allow_downgrade?: boolean; cached_artifact_sha256?: string },
+): Promise<AdminTask> {
   const response = await api.post(`/nodes/${nodeId}/kernel/reconcile`, options)
   return unwrap(response)
 }
@@ -717,6 +720,81 @@ export async function fetchLatestZeroRelease(): Promise<ZeroRelease> {
 
 export async function fetchZeroReleases(options: ApiRequestOptions = {}): Promise<ZeroReleaseOption[]> {
   const response = await api.get('/admin/kernel/releases', { signal: options.signal })
+  return unwrap(response)
+}
+
+export interface KernelReleaseProxyView {
+  mode: 'direct' | 'http' | 'socks5' | string
+  scheme?: string
+  address?: string
+  username?: string
+  has_password: boolean
+  timeout_seconds: number
+}
+
+export interface KernelReleaseProxyUpdatePayload {
+  mode: 'direct' | 'http' | 'socks5'
+  scheme?: string
+  address?: string
+  username?: string
+  password?: string
+  clear_password?: boolean
+  timeout_seconds?: number
+}
+
+export interface KernelReleaseProxyTestResult {
+  ok: boolean
+  mode: string
+  stage: string
+  release_tag?: string
+  release_count?: number
+  manifest_tested?: boolean
+  latency_ms: number
+  error?: string
+}
+
+export interface CachedKernelArtifact {
+  version: string
+  tag: string
+  os: string
+  arch: string
+  abi: string
+  artifact_name: string
+  artifact_sha256: string
+  binary_name: string
+  binary_sha256: string
+  git_commit?: string
+  trust_source: string
+  size: number
+  cached_at: string
+  last_used_at: string
+}
+
+export async function fetchKernelReleaseProxy(options: ApiRequestOptions = {}): Promise<KernelReleaseProxyView> {
+  const response = await api.get('/admin/kernel/release-proxy', { signal: options.signal })
+  return unwrap(response)
+}
+
+export async function updateKernelReleaseProxy(payload: KernelReleaseProxyUpdatePayload): Promise<KernelReleaseProxyView> {
+  const response = await api.put('/admin/kernel/release-proxy', payload)
+  return unwrap(response)
+}
+
+export async function testKernelReleaseProxy(payload: {
+  mode?: 'direct' | 'http' | 'socks5'
+  scheme?: string
+  address?: string
+  username?: string
+  password?: string
+  timeout_seconds?: number
+  use_saved?: boolean
+} = {}): Promise<KernelReleaseProxyTestResult> {
+  const response = await api.post('/admin/kernel/release-proxy/test', payload)
+  return unwrap(response)
+}
+
+export async function fetchCachedKernelArtifacts(options: ApiRequestOptions = {}): Promise<CachedKernelArtifact[]> {
+  const response = await api.get('/admin/kernel/cached-artifacts', { signal: options.signal })
   return unwrap(response)
 }
 

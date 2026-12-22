@@ -51,23 +51,14 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 			BadRequest(w, err.Error())
 			return
 		}
-		rp := cfg.RoutePolicy
-		if rp == nil {
-			rp = &zeroadapter.NodeRoutePolicy{
-				Rules:       []zeroadapter.NodeRouteRule{},
-				DNSDispatch: []zeroadapter.NodeDNSDispatchRule{},
-			}
-		}
-		if rp.Rules == nil {
-			rp.Rules = []zeroadapter.NodeRouteRule{}
-		}
-		if rp.DNSDispatch == nil {
-			rp.DNSDispatch = []zeroadapter.NodeDNSDispatchRule{}
-		}
-		OK(w, nodeRoutePolicyPayload{
-			NodeID:      node.ID,
-			ControlLink: cfg.ControlLink,
-			RoutePolicy: rp,
+		rp := normalizeRoutePolicyResponse(cfg.RoutePolicy)
+		summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, cfg)
+		OK(w, map[string]any{
+			"node_id":                node.ID,
+			"control_link":           cfg.ControlLink,
+			"route_policy":           rp,
+			"effective_summary":      summary,
+			"management_connections": mgmt,
 		})
 		return
 	}
@@ -81,6 +72,12 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		if err := zeroadapter.ValidateControlLinkConnectOptions(req.ControlLink); err != nil {
 			BadRequestFields(w, "节点控制链路配置校验失败。", map[string]string{"control_link": err.Error()})
 			return
+		}
+		if req.ControlLink.DetourProxyPoolID != nil && *req.ControlLink.DetourProxyPoolID > 0 && req.ControlLink.EffectiveDetourPolicy() == zeroadapter.ControlLinkDetourPolicyFixedProxy {
+			if _, poolErr := h.services.ProxyPoolQueries.Get(r.Context(), claims.UserID, *req.ControlLink.DetourProxyPoolID); poolErr != nil {
+				BadRequestFields(w, "节点管理连接代理池不存在或无权访问。", map[string]string{"control_link": "所选代理池不存在，请重新选择可用代理池。"})
+				return
+			}
 		}
 	}
 	if req.RoutePolicy != nil {
@@ -114,25 +111,38 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 
 	publishQueued := updated.IsEnabled && !networkcap.NodeManagementClosed(updated.LifecycleStatus)
 	parsed, _ := zeroadapter.ParseAndValidateNodeZeroConfig(mergedConfig)
-	rp := parsed.RoutePolicy
+	rp := normalizeRoutePolicyResponse(parsed.RoutePolicy)
+	node.Config = mergedConfig
+	summary, mgmt := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, parsed)
+	if publishQueued && summary.PublishStatus.State != "failed" {
+		summary.PublishStatus.State = "queued"
+		summary.PublishStatus.Label = "已保存并进入发布队列"
+	}
+	OK(w, map[string]any{
+		"node_id":                node.ID,
+		"control_link":           parsed.ControlLink,
+		"route_policy":           rp,
+		"publish_queued":         publishQueued,
+		"effective_summary":      summary,
+		"management_connections": mgmt,
+	})
+}
+
+func normalizeRoutePolicyResponse(rp *zeroadapter.NodeRoutePolicy) *zeroadapter.NodeRoutePolicy {
 	if rp == nil {
-		rp = &zeroadapter.NodeRoutePolicy{
+		return &zeroadapter.NodeRoutePolicy{
 			Rules:       []zeroadapter.NodeRouteRule{},
 			DNSDispatch: []zeroadapter.NodeDNSDispatchRule{},
 		}
 	}
-	if rp.Rules == nil {
-		rp.Rules = []zeroadapter.NodeRouteRule{}
+	copied := *rp
+	if copied.Rules == nil {
+		copied.Rules = []zeroadapter.NodeRouteRule{}
 	}
-	if rp.DNSDispatch == nil {
-		rp.DNSDispatch = []zeroadapter.NodeDNSDispatchRule{}
+	if copied.DNSDispatch == nil {
+		copied.DNSDispatch = []zeroadapter.NodeDNSDispatchRule{}
 	}
-	OK(w, map[string]any{
-		"node_id":        node.ID,
-		"control_link":   parsed.ControlLink,
-		"route_policy":   rp,
-		"publish_queued": publishQueued,
-	})
+	return &copied
 }
 
 func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOptions, rp *zeroadapter.NodeRoutePolicy, setCL, setRP bool) (string, error) {
@@ -151,7 +161,7 @@ func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOpti
 		}
 	}
 	if setRP {
-		if rp == nil || (rp.ASNDatabase == "" && len(rp.Rules) == 0 && len(rp.DNSDispatch) == 0) {
+		if rp == nil || (rp.ASNDatabase == "" && len(rp.Rules) == 0 && len(rp.DNSDispatch) == 0 && len(rp.DNSServers) == 0 && rp.DNSDefaultServer == "") {
 			delete(envelope, "route_policy")
 		} else {
 			envelope["route_policy"] = rp

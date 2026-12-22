@@ -34,6 +34,8 @@ type zeroControlLinkCapability struct {
 	Supported     bool
 	Extended      bool
 	ExtendedKnown bool
+	Detour        bool
+	DetourKnown   bool
 }
 
 type zeroControlLinkStatus struct {
@@ -209,14 +211,57 @@ func (hub *zeroControlLinkHub) SetCapability(nodeID uint, binarySHA string, supp
 	if nodeID == 0 || binarySHA == "" {
 		return
 	}
-	capRecord := zeroControlLinkCapability{BinarySHA256: strings.ToLower(binarySHA), Supported: supported}
+	hub.mu.Lock()
+	existing := hub.capabilities[nodeID]
+	capRecord := zeroControlLinkCapability{
+		BinarySHA256: strings.ToLower(binarySHA),
+		Supported:    supported,
+	}
+	if existing.BinarySHA256 == capRecord.BinarySHA256 {
+		capRecord.Extended = existing.Extended
+		capRecord.ExtendedKnown = existing.ExtendedKnown
+		capRecord.Detour = existing.Detour
+		capRecord.DetourKnown = existing.DetourKnown
+	}
 	if len(extended) > 0 {
 		capRecord.Extended = extended[0]
 		capRecord.ExtendedKnown = true
 	}
-	hub.mu.Lock()
+	if len(extended) > 1 {
+		capRecord.Detour = extended[1]
+		capRecord.DetourKnown = true
+	}
 	hub.capabilities[nodeID] = capRecord
 	hub.mu.Unlock()
+}
+
+func (hub *zeroControlLinkHub) SetDetourCapability(nodeID uint, binarySHA string, supported bool) {
+	if nodeID == 0 || binarySHA == "" {
+		return
+	}
+	lowerSHA := strings.ToLower(binarySHA)
+	hub.mu.Lock()
+	record := hub.capabilities[nodeID]
+	if record.BinarySHA256 != lowerSHA {
+		record = zeroControlLinkCapability{BinarySHA256: lowerSHA, Supported: true}
+	}
+	record.Detour = supported
+	record.DetourKnown = true
+	hub.capabilities[nodeID] = record
+	hub.mu.Unlock()
+}
+
+func (hub *zeroControlLinkHub) DetourCapability(nodeID uint, binarySHA string) (supported bool, known bool) {
+	if nodeID == 0 || binarySHA == "" {
+		return false, false
+	}
+	hub.mu.RLock()
+	record, ok := hub.capabilities[nodeID]
+	hub.mu.RUnlock()
+	if !ok || record.BinarySHA256 != strings.ToLower(binarySHA) || !record.DetourKnown {
+		return false, false
+	}
+	return record.Detour, true
 }
 
 func (hub *zeroControlLinkHub) Capability(nodeID uint, binarySHA string) (supported bool, known bool) {
@@ -749,6 +794,22 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	session.runReadLoop(touchDB, onHealth, onEvent)
+}
+
+func (h *handlers) controlLinkDetourSuppressed(node model.Node, probe kernelProbe) bool {
+	hub := h.controlLinkHub()
+	if probe.ControlLinkDetourKnown {
+		if probe.BinarySHA256 != "" {
+			hub.SetDetourCapability(node.ID, probe.BinarySHA256, probe.ControlLinkDetour)
+		}
+		return !probe.ControlLinkDetour
+	}
+	if probe.BinarySHA256 != "" {
+		if supported, known := hub.DetourCapability(node.ID, probe.BinarySHA256); known {
+			return !supported
+		}
+	}
+	return false
 }
 
 func (h *handlers) controlLinkForPublication(node model.Node, probe kernelProbe) (bool, bool) {

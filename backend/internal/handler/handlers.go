@@ -364,6 +364,8 @@ type handlers struct {
 	controlLink             *zeroControlLinkHub
 	maintenanceOnce         sync.Once
 	maintenanceHub          *maintenanceReportHub
+	releaseCacheOnce        sync.Once
+	releaseCache            *zeroadapter.VerifiedReleaseCache
 	kernelDriversMu         sync.RWMutex
 	kernelDrivers           map[string]KernelRuntimeDriver
 	nodeFlowsOnce           sync.Once

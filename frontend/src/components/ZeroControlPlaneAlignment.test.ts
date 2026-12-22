@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import KernelReleaseSourceSettings from './KernelReleaseSourceSettings.vue'
 import NodeFlowsPanel from './NodeFlowsPanel.vue'
+import NodeManagementConnectionPanel from './NodeManagementConnectionPanel.vue'
 import NodeRoutePolicyPanel from './NodeRoutePolicyPanel.vue'
 import NodeRuntimeDiagnosticsModal from './NodeRuntimeDiagnosticsModal.vue'
 
@@ -10,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   fetchNodeFlows: vi.fn(),
   fetchNodeRoutePolicy: vi.fn(),
   updateNodeRoutePolicy: vi.fn(),
+  previewNodeRoutePolicy: vi.fn(),
+  testNodeManagementConnection: vi.fn(),
+  fetchKernelReleaseProxy: vi.fn(),
+  updateKernelReleaseProxy: vi.fn(),
+  testKernelReleaseProxy: vi.fn(),
 }))
 
 vi.mock('../api/nodeDiagnostics', () => ({
@@ -18,7 +25,21 @@ vi.mock('../api/nodeDiagnostics', () => ({
   fetchNodeFlows: mocks.fetchNodeFlows,
   fetchNodeRoutePolicy: mocks.fetchNodeRoutePolicy,
   updateNodeRoutePolicy: mocks.updateNodeRoutePolicy,
+  previewNodeRoutePolicy: mocks.previewNodeRoutePolicy,
+  testNodeManagementConnection: mocks.testNodeManagementConnection,
 }))
+
+vi.mock('../api/client', async importOriginal => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return {
+    ...actual,
+    fetchKernelReleaseProxy: mocks.fetchKernelReleaseProxy,
+    updateKernelReleaseProxy: mocks.updateKernelReleaseProxy,
+    testKernelReleaseProxy: mocks.testKernelReleaseProxy,
+  }
+})
+
+const routerStub = { RouterLink: { props: ['to'], template: '<a :href="String(to)"><slot /></a>' } }
 
 describe('Zero control-plane alignment UI components', () => {
   beforeEach(() => {
@@ -168,7 +189,7 @@ describe('Zero control-plane alignment UI components', () => {
     }))
   })
 
-  it('keeps nested matchers and dual-stack preferences intact on unrelated edits', async () => {
+  it('keeps nested matchers and dual-stack preferences intact on unrelated edits without touching control_link (#83)', async () => {
     const rules = [
       { condition: { type: 'all', conditions: [
         { type: 'source_ip_cidr', values: ['192.0.2.0/24'] },
@@ -178,12 +199,14 @@ describe('Zero control-plane alignment UI components', () => {
     ]
     mocks.fetchNodeRoutePolicy.mockResolvedValue({ node_id: 11, route_policy: { rules } })
     mocks.updateNodeRoutePolicy.mockResolvedValue({ publish_queued: false })
-    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 11 } })
+    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 11 }, global: { stubs: routerStub } })
     await flushPromises()
+
     await wrapper.get('[data-testid="add-dns-dispatch"]').trigger('click')
     await wrapper.get('[data-testid="save-node-policy"]').trigger('click')
     expect(mocks.updateNodeRoutePolicy).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('选择默认服务器')
+
     await wrapper.get('[data-testid="add-dns-server"]').trigger('click')
     await wrapper.get('#dns-tag-0').setValue('corp')
     await wrapper.get('#dns-host-0').setValue('192.0.2.53')
@@ -193,56 +216,249 @@ describe('Zero control-plane alignment UI components', () => {
     await wrapper.findAll('.rule-card').at(-1)!.findAll('input').at(-1)!.setValue('qa.invalid')
     await wrapper.get('[data-testid="save-node-policy"]').trigger('click')
     await flushPromises()
-    expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledWith(11, expect.objectContaining({
-      route_policy: expect.objectContaining({ rules, dns_default_server: 'corp',
-        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } },
-      }),
+
+    expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledTimes(1)
+    const sentPayload = mocks.updateNodeRoutePolicy.mock.calls[0][1]
+    expect(sentPayload.control_link).toBeUndefined()
+    expect(sentPayload.route_policy).toEqual(expect.objectContaining({
+      rules,
+      dns_default_server: 'corp',
+      dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } },
     }))
   })
 
-  it('saves control_link options, zero-trust principal route rule, asn_database, and dns.dispatch', async () => {
+  it('shows system inbound bindings, supports preset apply/undo, preview impact, and hides implementation noise (#83)', async () => {
     mocks.fetchNodeRoutePolicy.mockResolvedValue({
       node_id: 11,
-      control_link: { connect_timeout_ms: 15000, announce_health_on_connect: true, auto_subscribe_events: null },
-      route_policy: {
-        asn_database: '', rules: [],
-        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } }, dns_default_server: 'corp',
-        dns_dispatch: [{ server: 'corp', condition: { type: 'domain_exact', values: ['qa.invalid'] } }],
+      route_policy: { rules: [], dns_dispatch: [] },
+      effective_summary: {
+        evidence_mode: 'config_preview',
+        evidence_note: '当前拿不到节点在线运行证据，以下为基于面板配置的生效预览。',
+        default_egress_type: 'direct',
+        default_egress_label: '直连（未命中规则时默认出口）',
+        rule_order_note: '自定义 -> 系统 -> 默认',
+        dns_relation_note: '未配置自定义 DNS 时使用系统解析器',
+        inbounds: [{
+          tag: 'endpoint-1',
+          kind: 'protocol_endpoint',
+          label: 'VLESS 协议服务 #1',
+          listen: '0.0.0.0:443',
+          system_egress_kind: 'proxy_pool',
+          system_egress_target: 'pool-3/auto',
+          system_egress_label: '代理池「香港池」→ 默认出口',
+          editable_in_route_policy: false,
+        }],
+        available_outbounds: [{
+          tag: 'pool-3/auto',
+          label: '代理池「香港池」· 策略组 auto',
+          source: 'proxy_pool',
+          kind: 'group',
+        }],
+        available_proxy_pools: [],
+        publish_status: { state: 'applied', label: '已生效' },
+      },
+    })
+    mocks.previewNodeRoutePolicy.mockResolvedValue({
+      valid: true,
+      evidence_mode: 'config_preview',
+      validation_errors: [],
+      warnings: ['当前节点未在线'],
+      changes: ['自定义业务路由规则数量：0 → 1 条'],
+      effective_rule_order: [
+        { order: 1, source: 'custom', name: '示例：特定域名直连', condition: 'domain: example.com', action: '直连（direct）', editable: true },
+        { order: 2, source: 'system', name: 'VLESS 协议服务 #1', condition: 'endpoint-1', action: '代理池「香港池」→ 默认出口', editable: false },
+      ],
+      impact_scope: {
+        affects_business_routing: true,
+        affects_management_connection: false,
+        affected_inbounds: ['endpoint-1'],
+        ssh_rescue_preserved: true,
+      },
+    })
+
+    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 11 }, global: { stubs: routerStub } })
+    await flushPromises()
+
+    // First screen clearly shows offline preview badge and existing proxy pool binding without technical noise.
+    expect(wrapper.get('[data-testid="route-evidence-badge"]').text()).toContain('配置预览')
+    expect(wrapper.get('[data-testid="system-inbound-bindings"]').text()).toContain('代理池「香港池」→ 默认出口')
+    expect(wrapper.text()).not.toContain('connect_timeout_ms')
+    expect(wrapper.text()).not.toContain('id: null')
+
+    // Apply preset, preview impact, and undo preset cleanly.
+    await wrapper.get('[data-testid="preset-domain-direct"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="route-rule-0"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="preview-node-policy"]').trigger('click')
+    await flushPromises()
+    expect(mocks.previewNodeRoutePolicy).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="route-policy-preview-box"]').text()).toContain('自定义业务路由规则数量：0 → 1 条')
+    expect(wrapper.get('[data-testid="route-policy-preview-box"]').text()).toContain('管理连接：保持不变')
+
+    await wrapper.get('[data-testid="undo-route-preset"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="route-rule-0"]').exists()).toBe(false)
+  })
+
+  it('manages reverse-control detour, timeout seconds round-trip, and event modes without touching route_policy (#84)', async () => {
+    mocks.fetchNodeRoutePolicy.mockResolvedValue({
+      node_id: 12,
+      control_link: {
+        connect_timeout_ms: 15500,
+        announce_health_on_connect: true,
+        auto_subscribe_events: [],
+        detour_policy: 'direct',
+      },
+      route_policy: { rules: [] },
+      effective_summary: {
+        evidence_mode: 'live_control_link',
+        evidence_note: '在线',
+        default_egress_type: 'direct',
+        default_egress_label: '直连',
+        rule_order_note: '',
+        dns_relation_note: '',
+        inbounds: [],
+        available_outbounds: [],
+        available_proxy_pools: [{
+          id: 5,
+          name: '新加坡管理池',
+          default_target: 'sg-auto',
+          outbounds: [{ tag: 'sg-1', protocol: 'socks5', supports_udp: true }],
+          groups: [{ tag: 'sg-auto', type: 'urltest', member_count: 1 }],
+        }],
+        publish_status: { state: 'applied', label: '已生效' },
+      },
+      management_connections: {
+        channels: [
+          {
+            channel: 'reverse_control',
+            title: '反向控制通道',
+            initiator: 'node_kernel',
+            initiator_label: '节点 Zero 内核主动发起',
+            detour_support: 'supported',
+            detour_policy: 'direct',
+            effective_exit: '直连',
+            online: true,
+            note: '支持单独代理出口',
+          },
+          {
+            channel: 'event_webhook',
+            title: '事件与流量上报（Webhook）',
+            initiator: 'node_kernel',
+            initiator_label: '节点 Zero 内核独立拨号',
+            detour_support: 'unsupported',
+            detour_policy: 'direct',
+            effective_exit: '直连（独立拨号路径，不受反向控制代理影响）',
+            online: true,
+            note: 'Webhook 独立直连',
+          },
+        ],
+        reverse_control_detour_known: true,
+        reverse_control_detour_ready: true,
+        ssh_rescue_available: true,
+        ssh_rescue_summary: '独立 SSH/SCP 救援通道已验证',
+        maintenance_notify_supported: true,
       },
     })
     mocks.updateNodeRoutePolicy.mockResolvedValue({
-      node_id: 11,
+      node_id: 12,
       publish_queued: true,
-      route_policy: { rules: [], dns_dispatch: [] },
+      route_policy: { rules: [] },
+    })
+    mocks.testNodeManagementConnection.mockResolvedValue({
+      node_id: 12,
+      target: 'reverse_control',
+      ok: true,
+      tested_at: new Date().toISOString(),
+      steps: [{ key: 'config', label: '配置检查', status: 'ok', detail: '无循环依赖' }],
     })
 
-    const wrapper = mount(NodeRoutePolicyPanel, { props: { nodeId: 11 } })
+    const wrapper = mount(NodeManagementConnectionPanel, { props: { nodeId: 12 } })
     await flushPromises()
 
-    await wrapper.find('#policy-asn-db').setValue('/var/lib/zerodenet/GeoLite2-ASN.mmdb')
-    await wrapper.find('[data-testid="add-route-rule"]').trigger('click')
-    const inputs = wrapper.findAll('input')
-    const matcherInput = inputs.find(i => i.attributes('placeholder')?.includes('spiffe://'))
-    expect(matcherInput).toBeTruthy()
-    await matcherInput!.setValue('spiffe://prod.internal/ns/payments/*')
+    // Verify honest channel disclosure and human-readable timeout in seconds (15.5s).
+    expect(wrapper.get('[data-testid="mgmt-channel-event_webhook"]').text()).toContain('不受反向控制代理影响')
+    expect((wrapper.get('#mgmt-timeout-seconds').element as HTMLInputElement).value).toBe('15.5')
 
-    await wrapper.find('[data-testid="save-node-policy"]').trigger('click')
+    // Switch to fixed proxy pool and save -> sends ONLY control_link, never route_policy!
+    const selects1 = wrapper.findAllComponents({ name: 'UiSelect' })
+    selects1[0].vm.$emit('update:modelValue', 'fixed_proxy')
     await flushPromises()
 
-    expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledWith(11, expect.objectContaining({
+    const selects2 = wrapper.findAllComponents({ name: 'UiSelect' })
+    const poolSelect = selects2.find(s => s.props('options')?.some((o: any) => o.value === '5'))
+    expect(poolSelect).toBeTruthy()
+    poolSelect!.vm.$emit('update:modelValue', '5')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="test-mgmt-connection"]').trigger('click')
+    await flushPromises()
+    expect(mocks.testNodeManagementConnection).toHaveBeenCalledWith(12, expect.objectContaining({
+      target: 'reverse_control',
       control_link: expect.objectContaining({
-        connect_timeout_ms: 15000,
-        announce_health_on_connect: true,
+        detour_policy: 'fixed_proxy',
+        detour_proxy_pool_id: 5,
       }),
-      route_policy: expect.objectContaining({
-        dns_servers: { corp: { type: 'udp', host: '192.0.2.53', port: 53 } }, dns_default_server: 'corp',
-        dns_dispatch: [{ server: 'corp', condition: { type: 'domain_exact', values: ['qa.invalid'] } }],
-        asn_database: '/var/lib/zerodenet/GeoLite2-ASN.mmdb',
-        rules: [expect.objectContaining({
-          condition: { type: 'principal', values: ['spiffe://prod.internal/ns/payments/*'] },
-          action: { type: 'reject' },
-        })],
-      }),
+    }))
+
+    await wrapper.get('[data-testid="save-mgmt-connection"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateNodeRoutePolicy).toHaveBeenCalledTimes(1)
+    const savedPayload = mocks.updateNodeRoutePolicy.mock.calls[0][1]
+    expect(savedPayload.route_policy).toBeUndefined()
+    expect(savedPayload.control_link).toEqual(expect.objectContaining({
+      connect_timeout_ms: 15500,
+      announce_health_on_connect: true,
+      auto_subscribe_events: [],
+      detour_policy: 'fixed_proxy',
+      detour_proxy_pool_id: 5,
+    }))
+  })
+
+  it('configures and tests panel kernel release proxy independently (#85)', async () => {
+    mocks.fetchKernelReleaseProxy.mockResolvedValue({
+      mode: 'direct',
+      has_password: false,
+      timeout_seconds: 30,
+    })
+    mocks.testKernelReleaseProxy.mockResolvedValue({
+      ok: true,
+      mode: 'socks5',
+      stage: 'completed',
+      release_tag: 'v0.2.0',
+      manifest_tested: true,
+      latency_ms: 128,
+    })
+    mocks.updateKernelReleaseProxy.mockResolvedValue({
+      mode: 'socks5',
+      scheme: 'socks5h',
+      address: '127.0.0.1:1080',
+      has_password: false,
+      timeout_seconds: 30,
+    })
+
+    const wrapper = mount(KernelReleaseSourceSettings, { props: { open: true } })
+    await flushPromises()
+
+    const modeSelect = wrapper.findAllComponents({ name: 'UiSelect' })[0]
+    modeSelect.vm.$emit('update:modelValue', 'socks5')
+    await flushPromises()
+
+    await wrapper.get('#release-proxy-address').setValue('127.0.0.1:1080')
+    await wrapper.get('[data-testid="test-release-proxy"]').trigger('click')
+    await flushPromises()
+    expect(mocks.testKernelReleaseProxy).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'socks5',
+      address: '127.0.0.1:1080',
+    }))
+    expect(wrapper.get('[data-testid="release-proxy-test-result"]').text()).toContain('测试通过')
+
+    await wrapper.get('[data-testid="save-release-proxy"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateKernelReleaseProxy).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'socks5',
+      address: '127.0.0.1:1080',
     }))
   })
 })

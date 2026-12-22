@@ -58,6 +58,9 @@ type zeroRelease struct {
 	ArtifactSize   int64  `json:"artifact_size"`
 	LocalPath      string `json:"-"`
 	OfflineID      string `json:"-"`
+	PlatformOS     string `json:"-"`
+	PlatformArch   string `json:"-"`
+	PlatformABI    string `json:"-"`
 }
 
 type githubRelease struct {
@@ -82,8 +85,9 @@ type zeroReleaseOption struct {
 }
 
 type kernelReconcileRequest struct {
-	Version        string `json:"version"`
-	AllowDowngrade bool   `json:"allow_downgrade"`
+	Version              string `json:"version"`
+	AllowDowngrade       bool   `json:"allow_downgrade"`
+	CachedArtifactSHA256 string `json:"cached_artifact_sha256,omitempty"`
 }
 
 type kernelProbe struct {
@@ -103,6 +107,8 @@ type kernelProbe struct {
 	ControlLinkKnown         bool
 	ControlLinkExtended      bool
 	ControlLinkExtendedKnown bool
+	ControlLinkDetour        bool
+	ControlLinkDetourKnown   bool
 	SSHVerified              bool
 }
 
@@ -266,10 +272,10 @@ func (p *preparedHandlerKernelActivation) Materialize(ctx context.Context) (netw
 	var binarySHA string
 	var err error
 	if p.release.OfflineID != "" {
-		binary, err = p.h.offlineKernelStore().Load(ctx, p.release.OfflineID)
+		binary, err = p.h.loadLocalKernelBinary(ctx, p.release.OfflineID, p.release.Version, p.release.PlatformOS, p.release.PlatformArch)
 		binarySHA = p.release.OfflineID
 	} else {
-		binary, binarySHA, err = downloadZeroBinary(ctx, p.release)
+		binary, binarySHA, err = p.h.downloadZeroBinaryWithCache(ctx, p.release)
 	}
 	if err != nil {
 		return nil, err
@@ -366,10 +372,15 @@ func (h *handlers) LatestKernelReleaseHandler(w http.ResponseWriter, r *http.Req
 	if h.zeroNativeAccess {
 		release, err = resolveLocalNativeZeroRelease(h.zeroArtifactDir, h.zeroLocalVersion)
 	} else {
-		release, err = resolveLatestZeroRelease(r.Context())
+		client, _, clientErr := h.kernelReleaseHTTPClient(r.Context())
+		if clientErr != nil {
+			BadRequest(w, zeroadapter.FormatReleaseStageError("初始化发布源代理客户端", clientErr))
+			return
+		}
+		release, err = resolveLatestZeroReleaseWithClient(r.Context(), client)
 	}
 	if err != nil {
-		ServerError(w, fmt.Errorf("resolve latest Zero release: %w", err))
+		ServerError(w, errors.New(zeroadapter.SanitizeDiagnosticError(err.Error())))
 		return
 	}
 	OK(w, release)
@@ -390,9 +401,14 @@ func (h *handlers) KernelReleasesHandler(w http.ResponseWriter, r *http.Request)
 		}})
 		return
 	}
-	releases, err := listInstallableZeroReleases(r.Context())
+	client, _, clientErr := h.kernelReleaseHTTPClient(r.Context())
+	if clientErr != nil {
+		BadRequest(w, zeroadapter.FormatReleaseStageError("初始化发布源代理客户端", clientErr))
+		return
+	}
+	releases, err := listInstallableZeroReleasesWithClient(r.Context(), client)
 	if err != nil {
-		ServerError(w, fmt.Errorf("list installable Zero releases: %w", err))
+		ServerError(w, errors.New(zeroadapter.SanitizeDiagnosticError(err.Error())))
 		return
 	}
 	for index := range releases {
@@ -514,8 +530,12 @@ func decodeKernelReconcileRequest(r *http.Request) (kernelReconcileRequest, erro
 		}
 	}
 	request.Version = strings.TrimSpace(strings.TrimPrefix(request.Version, "v"))
+	request.CachedArtifactSHA256 = strings.ToLower(strings.TrimSpace(request.CachedArtifactSHA256))
 	if request.Version != "" && !localZeroVersionPattern.MatchString(request.Version) {
 		return kernelReconcileRequest{}, validationError("invalid kernel reconcile request", map[string]string{"version": "请选择有效的 Zero 版本。"})
+	}
+	if request.CachedArtifactSHA256 != "" && !sha256Pattern.MatchString(request.CachedArtifactSHA256) {
+		return kernelReconcileRequest{}, validationError("invalid kernel reconcile request", map[string]string{"cached_artifact_sha256": "已校验制品摘要必须是 64 位十六进制 SHA-256。"})
 	}
 	if request.AllowDowngrade && request.Version == "" {
 		return kernelReconcileRequest{}, validationError("invalid kernel reconcile request", map[string]string{"allow_downgrade": "允许降级时必须明确指定目标版本。"})
@@ -524,51 +544,57 @@ func decodeKernelReconcileRequest(r *http.Request) (kernelReconcileRequest, erro
 }
 
 func resolveLatestZeroRelease(parent context.Context) (zeroRelease, error) {
-	payload, ctx, client, cancel, err := fetchZeroRelease(parent, "")
+	return resolveLatestZeroReleaseWithClient(parent, zeroHTTPClient())
+}
+
+func resolveLatestZeroReleaseWithClient(parent context.Context, client *http.Client) (zeroRelease, error) {
+	payload, ctx, activeClient, cancel, err := fetchZeroReleaseWithClient(parent, client, "")
 	if cancel != nil {
 		defer cancel()
 	}
 	if err != nil {
 		return zeroRelease{}, err
 	}
-	return resolveGitHubZeroReleaseAsset(ctx, client, payload, zeroLinuxGNUAsset)
+	return resolveGitHubZeroReleaseAsset(ctx, activeClient, payload, zeroLinuxGNUAsset)
 }
 
 func fetchZeroRelease(parent context.Context, version string) (githubRelease, context.Context, *http.Client, context.CancelFunc, error) {
+	return fetchZeroReleaseWithClient(parent, zeroHTTPClient(), version)
+}
+
+func fetchZeroReleaseWithClient(parent context.Context, client *http.Client, version string) (githubRelease, context.Context, *http.Client, context.CancelFunc, error) {
 	if version == "" {
 		version = zeroadapter.NativeBaselineVersion
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
-	client := zeroHTTPClient()
-	endpoint := zeroReleaseAPI
+	if client == nil {
+		client = zeroHTTPClient()
+	}
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	endpoint := activeZeroReleaseAPI()
 	if version != "" {
 		if !localZeroVersionPattern.MatchString(version) {
 			cancel()
 			return githubRelease{}, nil, nil, nil, errors.New("selected Zero version is not a supported semantic version")
 		}
-		endpoint = zeroReleaseByTagAPI + url.PathEscape("v"+version)
+		endpoint = activeZeroReleaseByTagAPI() + url.PathEscape("v"+version)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, _, err := zeroadapter.DoSafeReleaseGet(
+		ctx,
+		client,
+		endpoint,
+		map[string]string{"Accept": "application/vnd.github+json"},
+		2<<20,
+		activeZeroReleaseRetryPolicy(45*time.Second),
+		activeZeroReleaseURLValidator(),
+	)
 	if err != nil {
 		cancel()
-		return githubRelease{}, nil, nil, nil, err
-	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "zboard-kernel-automation")
-	response, err := client.Do(request)
-	if err != nil {
-		cancel()
-		return githubRelease{}, nil, nil, nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		cancel()
-		return githubRelease{}, nil, nil, nil, fmt.Errorf("GitHub release API returned %s", response.Status)
+		return githubRelease{}, nil, nil, nil, errors.New(zeroadapter.FormatReleaseStageError("查询 Zero 发布元数据", err))
 	}
 	var payload githubRelease
-	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		cancel()
-		return githubRelease{}, nil, nil, nil, err
+		return githubRelease{}, nil, nil, nil, errors.New(zeroadapter.FormatReleaseStageError("解析 Zero 发布元数据", err))
 	}
 	if payload.Draft || !publishedZeroTagPattern.MatchString(payload.TagName) {
 		cancel()
@@ -597,11 +623,15 @@ func resolveGitHubZeroReleaseAsset(ctx context.Context, client *http.Client, pay
 	}
 	checksum, err := fetchSmallText(ctx, client, checksumURL, 4096)
 	if err != nil {
-		return zeroRelease{}, fmt.Errorf("download release checksum: %w", err)
+		return zeroRelease{}, errors.New(zeroadapter.FormatReleaseStageError("下载校验文件（.sha256）", err))
 	}
 	fields := strings.Fields(checksum)
 	if len(fields) < 2 || strings.TrimPrefix(fields[1], "*") != assetName || !sha256Pattern.MatchString(strings.ToLower(fields[0])) {
 		return zeroRelease{}, fmt.Errorf("%s checksum file is invalid", assetName)
+	}
+	abi := "gnu"
+	if strings.Contains(assetName, "musl") {
+		abi = "musl"
 	}
 	return zeroRelease{
 		Version: strings.TrimPrefix(payload.TagName, "v"), Tag: payload.TagName,
@@ -612,6 +642,9 @@ func resolveGitHubZeroReleaseAsset(ctx context.Context, client *http.Client, pay
 		BinaryName:     "zero",
 		TrustSource:    zeroadapter.TrustSourceLegacySHA256,
 		ArtifactSize:   archiveSize,
+		PlatformOS:     "linux",
+		PlatformArch:   "amd64",
+		PlatformABI:    abi,
 	}, nil
 }
 
@@ -638,7 +671,7 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 	}
 	rawManifest, err := fetchSmallText(ctx, client, manifestURL, 1<<20)
 	if err != nil {
-		return zeroRelease{}, true, fmt.Errorf("download release-manifest.json: %w", err)
+		return zeroRelease{}, true, errors.New(zeroadapter.FormatReleaseStageError("下载版本清单（release-manifest.json）", err))
 	}
 	manifest, err := zeroadapter.ParseAndValidateReleaseManifestV1([]byte(rawManifest))
 	if err != nil {
@@ -676,6 +709,9 @@ func resolveGitHubZeroManifestRelease(ctx context.Context, client *http.Client, 
 		GitCommit:      manifest.GitCommit,
 		TrustSource:    zeroadapter.TrustSourceManifestV1SHA256,
 		ArtifactSize:   ghAsset.Size,
+		PlatformOS:     art.OS,
+		PlatformArch:   art.Arch,
+		PlatformABI:    art.ABI,
 	}, true, nil
 }
 
@@ -700,25 +736,28 @@ func resolveGitHubZeroMuslRelease(ctx context.Context, client *http.Client, payl
 }
 
 func listInstallableZeroReleases(parent context.Context) ([]zeroReleaseOption, error) {
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, zeroReleasesAPI, nil)
-	if err != nil {
-		return nil, err
+	return listInstallableZeroReleasesWithClient(parent, zeroHTTPClient())
+}
+
+func listInstallableZeroReleasesWithClient(parent context.Context, client *http.Client) ([]zeroReleaseOption, error) {
+	if client == nil {
+		client = zeroHTTPClient()
 	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "zboard-kernel-automation")
-	response, err := zeroHTTPClient().Do(request)
+	body, _, err := zeroadapter.DoSafeReleaseGet(
+		parent,
+		client,
+		activeZeroReleasesAPI(),
+		map[string]string{"Accept": "application/vnd.github+json"},
+		4<<20,
+		activeZeroReleaseRetryPolicy(45*time.Second),
+		activeZeroReleaseURLValidator(),
+	)
 	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub releases API returned %s", response.Status)
+		return nil, errors.New(zeroadapter.FormatReleaseStageError("查询可用 Zero 发布列表", err))
 	}
 	var payload []githubRelease
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&payload); err != nil {
-		return nil, err
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New(zeroadapter.FormatReleaseStageError("解析 Zero 发布列表", err))
 	}
 	releases := installableZeroReleaseOptions(payload)
 	if len(releases) == 0 {
@@ -780,20 +819,24 @@ func (h *handlers) resolveZeroRelease(ctx context.Context, probe kernelProbe, ve
 		}
 		return release, nil
 	}
-	payload, releaseCtx, client, cancel, err := fetchZeroRelease(ctx, version)
+	client, _, clientErr := h.kernelReleaseHTTPClient(ctx)
+	if clientErr != nil {
+		return zeroRelease{}, errors.New(zeroadapter.FormatReleaseStageError("初始化发布源代理客户端", clientErr))
+	}
+	payload, releaseCtx, activeClient, cancel, err := fetchZeroReleaseWithClient(ctx, client, version)
 	if cancel != nil {
 		defer cancel()
 	}
 	if err != nil {
 		return zeroRelease{}, err
 	}
-	if manifestRelease, handled, manifestErr := resolveGitHubZeroManifestRelease(releaseCtx, client, payload, probe); handled {
+	if manifestRelease, handled, manifestErr := resolveGitHubZeroManifestRelease(releaseCtx, activeClient, payload, probe); handled {
 		return manifestRelease, manifestErr
 	}
 	if supportsOfficialZeroArtifact(probe) {
-		return resolveGitHubZeroReleaseAsset(releaseCtx, client, payload, zeroLinuxGNUAsset)
+		return resolveGitHubZeroReleaseAsset(releaseCtx, activeClient, payload, zeroLinuxGNUAsset)
 	}
-	musl, muslErr := resolveGitHubZeroMuslRelease(releaseCtx, client, payload)
+	musl, muslErr := resolveGitHubZeroMuslRelease(releaseCtx, activeClient, payload)
 	if muslErr == nil {
 		return musl, nil
 	}
@@ -948,8 +991,60 @@ func resolveManagedZeroArtifact(artifactDir, name, version, tag string) (zeroRel
 	}, nil
 }
 
+func (h *handlers) downloadZeroBinaryWithCache(parent context.Context, release zeroRelease) ([]byte, string, error) {
+	if release.LocalPath != "" {
+		return downloadZeroBinary(parent, release)
+	}
+	client, _, clientErr := h.kernelReleaseHTTPClient(parent)
+	if clientErr != nil {
+		return nil, "", errors.New(zeroadapter.FormatReleaseStageError("初始化发布源代理客户端", clientErr))
+	}
+	policy := activeZeroReleaseRetryPolicy(3 * time.Minute)
+	loader := zeroadapter.ArtifactLoader{
+		Client:      client,
+		RetryPolicy: &policy,
+		ValidateURL: activeZeroReleaseURLValidator(),
+	}
+	cacheKey := zeroadapter.ReleaseCacheKey{
+		Version:        release.Version,
+		Tag:            release.Tag,
+		OS:             defaultString(release.PlatformOS, "linux"),
+		Arch:           defaultString(release.PlatformArch, "amd64"),
+		ABI:            defaultString(release.PlatformABI, "gnu"),
+		ArtifactName:   release.ArtifactName,
+		ArtifactSHA256: release.ArtifactSHA256,
+		BinaryName:     defaultString(release.BinaryName, "zero"),
+		BinarySHA256:   release.BinarySHA256,
+		GitCommit:      release.GitCommit,
+		TrustSource:    release.TrustSource,
+	}
+	binary, binarySHA, _, err := h.verifiedReleaseCache().FetchOrReuse(parent, cacheKey, func(fetchCtx context.Context) ([]byte, string, error) {
+		b, s, loadErr := loader.LoadBinary(fetchCtx, zeroadapter.ArtifactRelease{
+			URL:                  release.ArtifactURL,
+			SHA256:               release.ArtifactSHA256,
+			ExpectedBinarySHA256: release.BinarySHA256,
+			BinaryName:           release.BinaryName,
+			Size:                 release.ArtifactSize,
+			LocalPath:            release.LocalPath,
+		})
+		if loadErr != nil {
+			return nil, "", errors.New(zeroadapter.FormatReleaseStageError("下载并校验 Zero 安装包", loadErr))
+		}
+		return b, s, nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return binary, binarySHA, nil
+}
+
 func downloadZeroBinary(parent context.Context, release zeroRelease) ([]byte, string, error) {
-	return (zeroadapter.ArtifactLoader{Client: zeroHTTPClient()}).LoadBinary(parent, zeroadapter.ArtifactRelease{
+	policy := activeZeroReleaseRetryPolicy(3 * time.Minute)
+	return (zeroadapter.ArtifactLoader{
+		Client:      zeroHTTPClient(),
+		RetryPolicy: &policy,
+		ValidateURL: activeZeroReleaseURLValidator(),
+	}).LoadBinary(parent, zeroadapter.ArtifactRelease{
 		URL:                  release.ArtifactURL,
 		SHA256:               release.ArtifactSHA256,
 		ExpectedBinarySHA256: release.BinarySHA256,
@@ -1013,48 +1108,37 @@ func validateSubscriptionWithManagedZero(ctx context.Context, artifactDir, versi
 }
 
 func zeroHTTPClient() *http.Client {
+	client, err := zeroadapter.NewReleaseHTTPClient(zeroadapter.ReleaseProxyConfig{Mode: zeroadapter.ReleaseProxyModeDirect}, activeZeroReleaseURLValidator())
+	if err == nil {
+		return client
+	}
 	return &http.Client{
 		Timeout: 2 * time.Minute,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 6 {
 				return errors.New("too many release download redirects")
 			}
-			return validateZeroReleaseURL(request.URL)
+			return activeZeroReleaseURLValidator()(request.URL)
 		},
 	}
 }
 
 func validateZeroReleaseURL(value *url.URL) error {
-	return zeroadapter.ValidateReleaseURL(value)
+	return activeZeroReleaseURLValidator()(value)
 }
 
 func fetchSmallText(ctx context.Context, client *http.Client, rawURL string, limit int64) (string, error) {
-	parsed, err := url.Parse(rawURL)
+	payload, _, err := zeroadapter.DoSafeReleaseGet(
+		ctx,
+		client,
+		rawURL,
+		nil,
+		limit,
+		activeZeroReleaseRetryPolicy(45*time.Second),
+		activeZeroReleaseURLValidator(),
+	)
 	if err != nil {
 		return "", err
-	}
-	if err := validateZeroReleaseURL(parsed); err != nil {
-		return "", err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("User-Agent", "zboard-kernel-automation")
-	response, err := client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("request returned %s", response.Status)
-	}
-	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil {
-		return "", err
-	}
-	if int64(len(payload)) > limit {
-		return "", errors.New("response exceeds size limit")
 	}
 	return string(payload), nil
 }
@@ -1088,10 +1172,12 @@ func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, 
 	}
 	enableControlLink := len(controlLink) > 0 && controlLink[0]
 	suppressExtended := len(controlLink) > 1 && controlLink[1]
+	suppressDetour := len(controlLink) > 2 && controlLink[2]
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
 		DeviceLoad: deviceLoad, ControlLink: enableControlLink, SuppressControlLinkExtended: suppressExtended,
+		SuppressControlLinkDetour: suppressDetour,
 	})
 }
 
@@ -1190,14 +1276,28 @@ func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model
 				probe.ControlLinkExtended = ext
 				probe.ControlLinkExtendedKnown = true
 			}
-			cancel()
-		} else if _, extKnown := h.controlLinkHub().ExtendedCapability(node.ID, probe.BinarySHA256); !extKnown {
-			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			if ext, ok := zeroadapter.ProbeControlLinkExtendedWithClient(probeCtx, session.Client()); ok {
-				probe.ControlLinkExtended = ext
-				probe.ControlLinkExtendedKnown = true
+			if detour, detourKnown := zeroadapter.ProbeControlLinkDetourWithClient(probeCtx, session.Client()); detourKnown {
+				probe.ControlLinkDetour = detour
+				probe.ControlLinkDetourKnown = true
 			}
 			cancel()
+		} else {
+			if _, extKnown := h.controlLinkHub().ExtendedCapability(node.ID, probe.BinarySHA256); !extKnown {
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				if ext, ok := zeroadapter.ProbeControlLinkExtendedWithClient(probeCtx, session.Client()); ok {
+					probe.ControlLinkExtended = ext
+					probe.ControlLinkExtendedKnown = true
+				}
+				cancel()
+			}
+			if _, detourKnown := h.controlLinkHub().DetourCapability(node.ID, probe.BinarySHA256); !detourKnown {
+				probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				if detour, ok := zeroadapter.ProbeControlLinkDetourWithClient(probeCtx, session.Client()); ok {
+					probe.ControlLinkDetour = detour
+					probe.ControlLinkDetourKnown = true
+				}
+				cancel()
+			}
 		}
 		return probe, nil
 	}
@@ -1339,6 +1439,13 @@ func (h *handlers) probeNodeKernelViaControlLink(ctx context.Context, node model
 			h.controlLinkHub().SetCapability(node.ID, probe.BinarySHA256, true, ext)
 		}
 	}
+	if detour, detourKnown := zeroadapter.ProbeControlLinkDetourWithClient(probeCtx, client); detourKnown {
+		probe.ControlLinkDetour = detour
+		probe.ControlLinkDetourKnown = true
+		if probe.BinarySHA256 != "" {
+			h.controlLinkHub().SetDetourCapability(node.ID, probe.BinarySHA256, detour)
+		}
+	}
 	if h.services != nil {
 		_ = h.services.TouchControlLink(ctx, node.ID, time.Now().UTC(), probe.Version)
 	}
@@ -1402,6 +1509,8 @@ func parseKernelProbe(output string) (kernelProbe, error) {
 		ControlLinkKnown:         values["ZBOARD_CONTROL_LINK"] == "1" || values["ZBOARD_CONTROL_LINK"] == "0",
 		ControlLinkExtended:      values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1",
 		ControlLinkExtendedKnown: values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1" || values["ZBOARD_CONTROL_LINK_EXTENDED"] == "0",
+		ControlLinkDetour:        values["ZBOARD_CONTROL_LINK_DETOUR"] == "1",
+		ControlLinkDetourKnown:   values["ZBOARD_CONTROL_LINK_DETOUR"] == "1" || values["ZBOARD_CONTROL_LINK_DETOUR"] == "0",
 	}
 	if probe.Installed && (!sha256Pattern.MatchString(probe.BinarySHA256) || probe.Version == "") {
 		return kernelProbe{}, errors.New("installed Zero did not return a valid version or binary SHA-256")

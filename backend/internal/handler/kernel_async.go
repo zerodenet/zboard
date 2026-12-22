@@ -59,14 +59,29 @@ func (h *handlers) NodeKernelReconcileAsyncHandler(w http.ResponseWriter, r *htt
 	}
 
 	content := operationTaskContent{
-		RequestedBy:    claims.UserID,
-		Actor:          claims.Email,
-		KernelVersion:  request.Version,
-		AllowDowngrade: request.AllowDowngrade,
+		RequestedBy:      claims.UserID,
+		Actor:            claims.Email,
+		KernelVersion:    request.Version,
+		KernelArtifactID: request.CachedArtifactSHA256,
+		AllowDowngrade:   request.AllowDowngrade,
 	}
 	scope := map[string]interface{}{
 		"node_ids":       []uint{node.ID},
 		"kernel_version": request.Version,
+	}
+	if request.CachedArtifactSHA256 != "" {
+		targetArch := ""
+		if node.KernelState != nil {
+			targetArch = node.KernelState.Architecture
+		}
+		if _, meta, cacheErr := h.verifiedReleaseCache().LoadVerifiedBySHA(request.CachedArtifactSHA256, request.Version, "linux", targetArch); cacheErr != nil {
+			BadRequest(w, cacheErr.Error())
+			return
+		} else {
+			scope["kernel_source"] = "verified_cache"
+			scope["kernel_sha256"] = meta.BinarySHA256
+			scope["kernel_size"] = meta.Size
+		}
 	}
 	task, err := h.createOperationTask(r.Context(), claims, taskTypeNodeReconcile, scope, content, "node", []uint{node.ID}, "")
 	if err != nil {

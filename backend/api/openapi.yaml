@@ -3386,6 +3386,54 @@ paths:
               schema: { $ref: "#/components/schemas/ApiResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/route-policy/preview:
+    post:
+      operationId: previewNodeRoutePolicy
+      tags: [nodes, admin]
+      summary: Preview effective rule order, validation issues, and impact before saving node route policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                control_link: { type: object }
+                route_policy: { type: object }
+      responses:
+        "200":
+          description: Dry-run impact preview without persisting changes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/management-connection/test:
+    post:
+      operationId: testNodeManagementConnection
+      tags: [nodes, admin]
+      summary: Probe node management connections (reverse control, webhook, SSH rescue) with sanitized diagnostics
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target: { type: string, enum: [reverse_control, event_webhook, ssh_rescue] }
+                control_link: { type: object }
+      responses:
+        "200":
+          description: Sanitized management connection probe steps
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/traffic/reset:
     post:
       tags: [nodes, admin]
@@ -3757,6 +3805,83 @@ paths:
       summary: List published Zero releases available for explicit version selection
       responses:
         "200": { description: "Stable and prerelease tags with GNU/musl artifact availability" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/kernel/release-proxy:
+    get:
+      operationId: getKernelReleaseProxy
+      tags: [nodes, admin]
+      summary: Read panel-side kernel release download proxy settings (password redacted)
+      responses:
+        "200":
+          description: Current panel release proxy settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateKernelReleaseProxy
+      tags: [nodes, admin]
+      summary: Update panel-side HTTP CONNECT or SOCKS5 proxy settings for kernel release downloads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [direct, http, socks5] }
+                scheme: { type: string }
+                address: { type: string }
+                username: { type: string }
+                password: { type: string }
+                clear_password: { type: boolean }
+                timeout_seconds: { type: integer, minimum: 5, maximum: 300 }
+      responses:
+        "200":
+          description: Updated panel release proxy settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/kernel/release-proxy/test:
+    post:
+      operationId: testKernelReleaseProxy
+      tags: [nodes, admin]
+      summary: Test panel direct or proxy connectivity to the Zero release source
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [direct, http, socks5] }
+                scheme: { type: string }
+                address: { type: string }
+                username: { type: string }
+                password: { type: string }
+                timeout_seconds: { type: integer, minimum: 5, maximum: 300 }
+                use_saved: { type: boolean }
+      responses:
+        "200":
+          description: Sanitized connectivity test result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/kernel/cached-artifacts:
+    get:
+      operationId: listCachedKernelArtifacts
+      tags: [nodes, admin]
+      summary: List locally verified Zero kernel release binaries cached on the panel host
+      responses:
+        "200":
+          description: Verified cached release artifact metadata list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
         "403": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/report-credential:
     post:

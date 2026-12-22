@@ -68,6 +68,7 @@ type RuntimeConfigurationLanding struct {
 type RuntimeConfigurationProxyPool struct {
 	ID     uint
 	NodeID uint
+	Name   string
 	Config string
 }
 
@@ -94,11 +95,12 @@ type RuntimePortForward struct {
 }
 
 type RuntimeConfigurationSnapshot struct {
-	PortForwards   []RuntimePortForward
-	SiteURL        string
-	NodeConfig     string
-	Endpoints      []RuntimeConfigurationEndpoint
-	NetworkEntries []RuntimeConfigurationNetworkEntry
+	PortForwards         []RuntimePortForward
+	SiteURL              string
+	NodeConfig           string
+	Endpoints            []RuntimeConfigurationEndpoint
+	NetworkEntries       []RuntimeConfigurationNetworkEntry
+	ControlLinkProxyPool *RuntimeConfigurationProxyPool
 }
 
 type RuntimeConfigurationRepository interface {

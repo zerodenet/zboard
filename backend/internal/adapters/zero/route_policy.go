@@ -7,12 +7,20 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/zerodenet/zboard/backend/internal/capabilities/network"
 )
 
-const DefaultControlLinkConnectTimeoutMS uint64 = 15000
+const (
+	DefaultControlLinkConnectTimeoutMS uint64 = 15000
+
+	ControlLinkDetourPolicyDirect     = "direct"
+	ControlLinkDetourPolicyFixedProxy = "fixed_proxy"
+)
 
 // ControlLinkConnectOptions captures the operator-configurable fields of Zero's
 // `api.control.connect` section. Nil fields are omitted when rendering to keep
@@ -21,6 +29,28 @@ type ControlLinkConnectOptions struct {
 	ConnectTimeoutMS        *uint64   `json:"connect_timeout_ms,omitempty"`
 	AnnounceHealthOnConnect *bool     `json:"announce_health_on_connect,omitempty"`
 	AutoSubscribeEvents     *[]string `json:"auto_subscribe_events,omitempty"`
+	// DetourPolicy selects management-egress behavior for reverse control:
+	// "" / "direct" keeps direct dialing; "fixed_proxy" strictly uses the
+	// configured outbound/group without silent direct fallback.
+	DetourPolicy            string `json:"detour_policy,omitempty"`
+	Detour                  string `json:"detour,omitempty"`
+	DetourProxyPoolID       *uint  `json:"detour_proxy_pool_id,omitempty"`
+	DetourProxyPoolSelector string `json:"detour_proxy_pool_selector,omitempty"`
+}
+
+// EffectiveDetourPolicy returns the normalized management detour policy.
+func (o *ControlLinkConnectOptions) EffectiveDetourPolicy() string {
+	if o == nil {
+		return ControlLinkDetourPolicyDirect
+	}
+	policy := strings.ToLower(strings.TrimSpace(o.DetourPolicy))
+	if policy == "" {
+		if strings.TrimSpace(o.Detour) != "" || (o.DetourProxyPoolID != nil && *o.DetourProxyPoolID > 0) {
+			return ControlLinkDetourPolicyFixedProxy
+		}
+		return ControlLinkDetourPolicyDirect
+	}
+	return policy
 }
 
 // NodeRouteRule represents one operator-managed Zero route rule stored on a
@@ -185,7 +215,108 @@ func ValidateControlLinkConnectOptions(opts *ControlLinkConnectOptions) error {
 			seen[eventType] = true
 		}
 	}
+	policy := strings.ToLower(strings.TrimSpace(opts.DetourPolicy))
+	switch policy {
+	case "", ControlLinkDetourPolicyDirect, ControlLinkDetourPolicyFixedProxy:
+	default:
+		return fmt.Errorf("control_link.detour_policy 不支持 %q（仅支持 direct 或 fixed_proxy）", opts.DetourPolicy)
+	}
+	opts.DetourPolicy = policy
+	opts.Detour = strings.TrimSpace(opts.Detour)
+	if opts.Detour != "" {
+		if len(opts.Detour) > 128 || strings.ContainsAny(opts.Detour, " \t\r\n\x00") {
+			return errors.New("control_link.detour 包含非法字符或超出长度限制")
+		}
+		lower := strings.ToLower(opts.Detour)
+		if lower == "direct" || lower == "reject" || lower == "block" || lower == "zboard-control-bootstrap" ||
+			strings.HasPrefix(lower, "entry-") || strings.HasPrefix(lower, "forward-") ||
+			(strings.HasPrefix(lower, "endpoint-") && !strings.HasSuffix(lower, "-egress")) {
+			return fmt.Errorf("control_link.detour 不能引用内置动作或本机入站 %q（避免循环依赖）", opts.Detour)
+		}
+	}
+	if opts.DetourProxyPoolID != nil && *opts.DetourProxyPoolID == 0 {
+		return errors.New("control_link.detour_proxy_pool_id 必须是有效的代理池 ID")
+	}
+	if strings.TrimSpace(opts.DetourProxyPoolSelector) != "" {
+		if _, _, err := network.NormalizeProxyPoolSelectorJSON(opts.DetourProxyPoolSelector); err != nil {
+			return fmt.Errorf("control_link.detour_proxy_pool_selector 无效: %w", err)
+		}
+	}
+	if policy == ControlLinkDetourPolicyFixedProxy && opts.Detour == "" && (opts.DetourProxyPoolID == nil || *opts.DetourProxyPoolID == 0) {
+		return errors.New("固定代理模式必须选择代理池或指定出站标签")
+	}
 	return nil
+}
+
+// ConditionRequiresASNDatabase reports whether cond (including nested all/any/not)
+// references the `asn` matcher which requires `route.asn_database`.
+func ConditionRequiresASNDatabase(cond map[string]any) bool {
+	if cond == nil {
+		return false
+	}
+	kind, _ := cond["type"].(string)
+	switch strings.TrimSpace(kind) {
+	case "asn":
+		return true
+	case "all", "any":
+		children, _ := cond["conditions"].([]any)
+		for _, item := range children {
+			if child, ok := item.(map[string]any); ok && ConditionRequiresASNDatabase(child) {
+				return true
+			}
+		}
+	case "not":
+		if child, ok := cond["condition"].(map[string]any); ok {
+			return ConditionRequiresASNDatabase(child)
+		}
+	}
+	return false
+}
+
+var (
+	sanitizeURLPattern          = regexp.MustCompile(`https?://[^\s"'<>]+|wss?://[^\s"'<>]+|socks5h?://[^\s"'<>]+`)
+	sanitizeUserinfoPattern     = regexp.MustCompile(`(https?|wss?|socks5h?)://[^/\s"'<>@]+@`)
+	sanitizeBearerHeaderPattern = regexp.MustCompile(`(?i)(authorization|proxy-authorization)\s*[:=]\s*(bearer|basic)\s+[^\s,;"]+`)
+	sanitizeBearerTokenPattern  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+)
+
+// SanitizeDiagnosticError strips temporary signed URL query parameters, embedded
+// userinfo credentials, and Authorization / Proxy-Authorization tokens before
+// errors are persisted to tasks, logs, or API responses.
+func SanitizeDiagnosticError(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := sanitizeURLPattern.ReplaceAllStringFunc(trimmed, func(match string) string {
+		trailing := ""
+		for len(match) > 0 {
+			last := match[len(match)-1]
+			if last == ')' || last == ']' || last == ',' || last == ';' || last == '.' || last == ':' {
+				trailing = string(last) + trailing
+				match = match[:len(match)-1]
+			} else {
+				break
+			}
+		}
+		parsed, err := url.Parse(match)
+		if err != nil || parsed.Host == "" {
+			return sanitizeUserinfoPattern.ReplaceAllString(match, "$1://") + trailing
+		}
+		parsed.User = nil
+		hadQuery := parsed.RawQuery != ""
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		out := parsed.String()
+		if hadQuery {
+			out += "?[redacted]"
+		}
+		return out + trailing
+	})
+	cleaned = sanitizeUserinfoPattern.ReplaceAllString(cleaned, "$1://")
+	cleaned = sanitizeBearerHeaderPattern.ReplaceAllString(cleaned, "$1: $2 [redacted]")
+	cleaned = sanitizeBearerTokenPattern.ReplaceAllString(cleaned, "$1 [redacted]")
+	return cleaned
 }
 
 // ValidateServerTLSOptions validates Zero's `ServerTlsOptionsConfig` mTLS, CRL,

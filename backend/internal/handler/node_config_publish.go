@@ -189,6 +189,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	}
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressControlLinkExtended := h.controlLinkForPublication(node, probe)
+	suppressControlLinkDetour := h.controlLinkDetourSuppressed(node, probe)
 	// Align credentials before creating connector state or rendering a payload.
 	if err := h.services.NodeCredentialReconciliation(h.credentialCipher, true).ReconcileNode(ctx, node.ID); err != nil {
 		cause := fmt.Errorf("reconcile node subscription credentials: %w", err)
@@ -222,7 +223,7 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 		}
 		return err
 	}
-	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended)
+	runtimeConfig, configSHA, targets, err := h.compileNodeRuntimeConfigForCapabilities(ctx, node, credential.Raw, suppressMieruFallback, deviceLoad, controlLink, suppressControlLinkExtended, suppressControlLinkDetour)
 	if err != nil {
 		return fail(err, "")
 	}

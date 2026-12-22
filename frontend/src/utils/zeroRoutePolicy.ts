@@ -17,10 +17,16 @@ export interface ControlLinkSnapshot {
   next_backoff_ms?: number | null
 }
 
+export type ControlLinkDetourPolicy = 'direct' | 'fixed_proxy'
+
 export interface ControlLinkConnectOptions {
   connect_timeout_ms?: number
   announce_health_on_connect?: boolean
   auto_subscribe_events?: string[] | null
+  detour_policy?: ControlLinkDetourPolicy | ''
+  detour?: string
+  detour_proxy_pool_id?: number | null
+  detour_proxy_pool_selector?: string
 }
 
 export interface ServerTlsMtlsOptions {
@@ -236,10 +242,10 @@ export function validateControlLinkConnectOptions(opts?: ControlLinkConnectOptio
   if (!opts) return null
   if (opts.connect_timeout_ms !== undefined) {
     if (!Number.isInteger(opts.connect_timeout_ms) || opts.connect_timeout_ms <= 0) {
-      return 'connect_timeout_ms 必须是大于 0 的整数（毫秒）'
+      return '连接超时必须大于 0 毫秒'
     }
     if (opts.connect_timeout_ms > 600_000) {
-      return 'connect_timeout_ms 不能超过 600000 毫秒'
+      return '连接超时不能超过 600 秒（600000 毫秒）'
     }
   }
   if (Array.isArray(opts.auto_subscribe_events)) {
@@ -248,11 +254,79 @@ export function validateControlLinkConnectOptions(opts?: ControlLinkConnectOptio
       if (seen.has(item)) return `重复的订阅事件 ${item}`
       seen.add(item)
       if (!CONTROL_LINK_EVENT_PRESETS.some(event => event === item)) {
-        return `auto_subscribe_events 包含无效事件名 "${item}"`
+        return `包含不支持的订阅事件 "${item}"`
       }
     }
   }
+  const policy = String(opts.detour_policy || '').trim()
+  if (policy && policy !== 'direct' && policy !== 'fixed_proxy') {
+    return `不支持的管理连接出口策略 "${policy}"`
+  }
+  const detour = String(opts.detour || '').trim()
+  if (detour) {
+    const lower = detour.toLowerCase()
+    if (
+      lower === 'direct'
+      || lower === 'reject'
+      || lower === 'block'
+      || lower === 'zboard-control-bootstrap'
+      || lower.startsWith('entry-')
+      || lower.startsWith('forward-')
+      || (lower.startsWith('endpoint-') && !lower.endsWith('-egress'))
+    ) {
+      return `管理连接代理出口不能指向内置动作或本机入站 "${detour}"（避免循环依赖）`
+    }
+  }
+  if (policy === 'fixed_proxy' && !detour && !(opts.detour_proxy_pool_id && opts.detour_proxy_pool_id > 0)) {
+    return '固定代理模式必须选择代理池或指定出站标签'
+  }
   return null
+}
+
+export function conditionRequiresAsnDatabase(cond?: ZeroRouteCondition | null): boolean {
+  if (!cond || typeof cond !== 'object') return false
+  if (cond.type === 'asn') return true
+  if ((cond.type === 'all' || cond.type === 'any') && Array.isArray(cond.conditions)) {
+    return cond.conditions.some(child => conditionRequiresAsnDatabase(child))
+  }
+  if (cond.type === 'not' && cond.condition) {
+    return conditionRequiresAsnDatabase(cond.condition)
+  }
+  return false
+}
+
+export function conditionDependencyHint(type: ZeroRouteConditionType): string {
+  switch (type) {
+    case 'asn':
+      return '依赖条件：需要在节点上提供 MMDB ASN 数据库文件路径（例如 /var/lib/zerodenet/GeoLite2-ASN.mmdb）。'
+    case 'source_mac':
+      return '适用范围：仅对节点所在局域网内可获取二层 MAC 地址的直连客户端流量生效。'
+    case 'process_name':
+    case 'process_path':
+    case 'process_path_regex':
+    case 'process_uid':
+      return '适用范围：仅对从节点宿主机本机进程发起的透明代理/本机入站流量生效。'
+    case 'geoip':
+    case 'source_geoip':
+      return '依赖条件：需确保节点运行环境包含可用的 GeoIP 数据，否则匹配可能不命中。'
+    case 'principal':
+    case 'spiffe_trust_domain':
+      return '适用范围：仅对启用了零信任身份认证或 mTLS 证书鉴权的入站连接生效。'
+    default:
+      return ''
+  }
+}
+
+export function timeoutMsToSeconds(ms?: number | null): number {
+  const value = Number(ms)
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_CONTROL_LINK_TIMEOUT_MS / 1000
+  return Math.round(value) / 1000
+}
+
+export function timeoutSecondsToMs(seconds: number): number {
+  const value = Number(seconds)
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return Math.round(value * 1000)
 }
 
 export function validateServerTlsMtlsOptions(opts: ServerTlsMtlsOptions): string | null {

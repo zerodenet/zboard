@@ -31,8 +31,11 @@ type RuntimeConfigurationRenderRequest struct {
 	// SuppressControlLinkExtended omits the newer api.control.connect fields
 	// when a binary probe explicitly confirmed they are unsupported.
 	SuppressControlLinkExtended bool
-	Now                         time.Time
-	Snapshot                    network.RuntimeConfigurationSnapshot
+	// SuppressControlLinkDetour omits api.control.connect.detour when a binary
+	// probe explicitly confirmed the installed kernel does not support it.
+	SuppressControlLinkDetour bool
+	Now                       time.Time
+	Snapshot                  network.RuntimeConfigurationSnapshot
 }
 
 type RuntimeConfigurationRenderer struct {
@@ -203,11 +206,39 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		inbounds = append(inbounds, BootstrapControlInbound())
 	}
 	config["inbounds"] = inbounds
+
+	// Resolve management control-link detour independently from business routes
+	// so referenced proxy pools are loaded even when no business entry uses them.
+	resolvedControlDetour := ""
+	if request.ControlLink && controlLinkOpts != nil && !request.SuppressControlLinkDetour && controlLinkOpts.EffectiveDetourPolicy() == ControlLinkDetourPolicyFixedProxy {
+		if controlLinkOpts.DetourProxyPoolID != nil && *controlLinkOpts.DetourProxyPoolID > 0 {
+			if request.Snapshot.ControlLinkProxyPool == nil || request.Snapshot.ControlLinkProxyPool.ID != *controlLinkOpts.DetourProxyPoolID {
+				return nil, "", fmt.Errorf("管理连接引用的代理池 #%d 不存在或未加载", *controlLinkOpts.DetourProxyPoolID)
+			}
+			poolState, err := r.loadOrAppendPoolGraph(config, loadedPools, request.Snapshot.ControlLinkProxyPool)
+			if err != nil {
+				return nil, "", fmt.Errorf("加载管理连接代理池 #%d 失败: %w", *controlLinkOpts.DetourProxyPoolID, err)
+			}
+			target, err := poolState.resolveSelector(config, "control-link", controlLinkOpts.DetourProxyPoolSelector, false)
+			if err != nil {
+				return nil, "", fmt.Errorf("解析管理连接代理池选路失败: %w", err)
+			}
+			resolvedControlDetour = target
+		} else if strings.TrimSpace(controlLinkOpts.Detour) != "" {
+			resolvedControlDetour = strings.TrimSpace(controlLinkOpts.Detour)
+		}
+		if resolvedControlDetour != "" {
+			if err := validateControlLinkDetourTarget(resolvedControlDetour, inbounds, config); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+
 	if err := validatePolicyReferences(nodeZeroCfg.RoutePolicy, inbounds, config); err != nil {
 		return nil, "", err
 	}
 	if request.ConnectorContract == "" || request.ConnectorContract == "zero.event.v1" || request.ConnectorContract == "zero.event.v2" {
-		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts)
+		config["api"] = connectorAPIConfig(panelURL, request.NodeID, request.APIKey, parsedURL.Scheme == "http", request.DeviceLoad, request.ControlLink, controlLinkOpts, resolvedControlDetour)
 	} else if request.ConnectorContract == "legacy.push" {
 		config["api"] = LegacyEventAPIConfig(panelURL, request.NodeID, parsedURL.Scheme == "http")
 		config["push"] = map[string]interface{}{
@@ -781,10 +812,28 @@ func (r RuntimeConfigurationRenderer) decryptNetworkPath(ciphertext, decryptMess
 }
 
 func ConnectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure bool) map[string]interface{} {
-	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false, nil)
+	return connectorAPIConfig(panelURL, nodeID, apiKey, allowInsecure, false, false, nil, "")
 }
 
-func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool, connectOpts *ControlLinkConnectOptions) map[string]interface{} {
+func validateControlLinkDetourTarget(detour string, inbounds []map[string]interface{}, config map[string]interface{}) error {
+	for _, inbound := range inbounds {
+		if tag, _ := inbound["tag"].(string); tag == detour {
+			return fmt.Errorf("管理连接 detour 不能指向本机入站 %q（循环依赖）", detour)
+		}
+	}
+	for _, key := range []string{"outbounds", "outbound_groups"} {
+		entries, _ := config[key].([]interface{})
+		for _, entry := range entries {
+			item, _ := entry.(map[string]interface{})
+			if tag, _ := item["tag"].(string); tag == detour {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("管理连接 detour 引用了不存在的出站或代理组 %q", detour)
+}
+
+func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecure, deviceLoad, controlLink bool, connectOpts *ControlLinkConnectOptions, resolvedDetour string) map[string]interface{} {
 	events := []string{"engine.started", "engine.stopped", "engine.warning", "config.changed", "stats.sampled", "flow.started", "flow.updated", "flow.completed"}
 	if deviceLoad {
 		events = append(events, DeviceLoadEvent)
@@ -811,6 +860,9 @@ func connectorAPIConfig(panelURL string, nodeID uint, apiKey string, allowInsecu
 			}
 			if insecure {
 				connect["allow_insecure"] = true
+			}
+			if strings.TrimSpace(resolvedDetour) != "" {
+				connect["detour"] = strings.TrimSpace(resolvedDetour)
 			}
 			if connectOpts != nil {
 				if connectOpts.ConnectTimeoutMS != nil && *connectOpts.ConnectTimeoutMS > 0 {

@@ -192,11 +192,135 @@ export interface NodeFlowsSnapshot {
   devices: NodeLANDeviceSummary[]
 }
 
+export interface RoutePolicyInboundBinding {
+  tag: string
+  kind: 'protocol_endpoint' | 'network_entry' | 'port_forward' | string
+  label: string
+  listen: string
+  system_egress_kind: 'direct' | 'proxy_pool' | 'custom_egress' | 'forward_target' | string
+  system_egress_target: string
+  system_egress_label: string
+  editable_in_route_policy: boolean
+}
+
+export interface RoutePolicyOutboundOption {
+  tag: string
+  label: string
+  source: 'proxy_pool' | 'endpoint_egress' | 'entry_path' | string
+  kind: 'outbound' | 'group' | string
+  pool_id?: number
+  pool_name?: string
+}
+
+export interface RoutePolicyProxyPoolOption {
+  id: number
+  name: string
+  default_target: string
+  outbounds: Array<{ tag: string; protocol: string; supports_udp: boolean }>
+  groups: Array<{ tag: string; type: string; member_count: number }>
+}
+
+export interface RoutePolicyPublishStatus {
+  state: 'idle' | 'queued' | 'applied' | 'reconciling' | 'failed' | 'disabled' | string
+  label: string
+  last_published_at?: string | null
+  last_error?: string
+  applied_config_sha256?: string
+  desired_config_sha256?: string
+}
+
+export interface RoutePolicyEffectiveSummary {
+  evidence_mode: 'live_control_link' | 'config_preview' | string
+  evidence_note: string
+  default_egress_type: string
+  default_egress_label: string
+  rule_order_note: string
+  dns_relation_note: string
+  inbounds: RoutePolicyInboundBinding[]
+  available_outbounds: RoutePolicyOutboundOption[]
+  available_proxy_pools: RoutePolicyProxyPoolOption[]
+  publish_status: RoutePolicyPublishStatus
+}
+
+export interface ManagementConnectionChannel {
+  channel: 'reverse_control' | 'event_webhook' | 'maintenance_download' | string
+  title: string
+  initiator: string
+  initiator_label: string
+  detour_support: 'supported' | 'unsupported' | 'unknown' | 'panel_managed' | string
+  detour_policy: 'direct' | 'fixed_proxy' | string
+  configured_exit?: string
+  effective_exit: string
+  online?: boolean | null
+  phase?: string
+  last_success_at?: string | null
+  last_error?: string
+  note: string
+}
+
+export interface NodeManagementConnectionsView {
+  channels: ManagementConnectionChannel[]
+  reverse_control_detour_known: boolean
+  reverse_control_detour_ready: boolean
+  ssh_rescue_available: boolean
+  ssh_rescue_summary: string
+  maintenance_notify_supported: boolean
+  kernel_version?: string
+}
+
 export interface NodeRoutePolicyResponse {
   node_id: number
   control_link?: ControlLinkConnectOptions | null
   route_policy: NodeRoutePolicy
   publish_queued?: boolean
+  effective_summary?: RoutePolicyEffectiveSummary
+  management_connections?: NodeManagementConnectionsView
+}
+
+export interface RoutePolicyPreviewIssue {
+  location: string
+  field: string
+  message: string
+  suggestion?: string
+}
+
+export interface RoutePolicyPreviewRule {
+  order: number
+  source: 'custom' | 'system' | 'default' | string
+  name: string
+  condition: string
+  action: string
+  editable: boolean
+}
+
+export interface RoutePolicyPreviewResponse {
+  valid: boolean
+  evidence_mode: 'live_control_link' | 'config_preview' | string
+  validation_errors: RoutePolicyPreviewIssue[]
+  warnings: string[]
+  changes: string[]
+  effective_rule_order: RoutePolicyPreviewRule[]
+  impact_scope: {
+    affects_business_routing: boolean
+    affects_management_connection: boolean
+    affected_inbounds: string[]
+    ssh_rescue_preserved: boolean
+  }
+}
+
+export interface ManagementConnectionTestStep {
+  key: string
+  label: string
+  status: 'ok' | 'warning' | 'error' | 'skipped' | string
+  detail: string
+}
+
+export interface ManagementConnectionTestResponse {
+  node_id: number
+  target: string
+  ok: boolean
+  tested_at: string
+  steps: ManagementConnectionTestStep[]
 }
 
 function authHeaders() {
@@ -280,6 +404,40 @@ export async function updateNodeRoutePolicy(
       { timeout: 20_000, headers: authHeaders() },
     )
     return response.data?.data as NodeRoutePolicyResponse
+  } catch (cause: any) {
+    if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
+    throw cause
+  }
+}
+
+export async function previewNodeRoutePolicy(
+  nodeId: number,
+  payload: { control_link?: ControlLinkConnectOptions | null; route_policy?: NodeRoutePolicy },
+): Promise<RoutePolicyPreviewResponse> {
+  try {
+    const response = await axios.post(
+      `${API_BASE}/nodes/${nodeId}/route-policy/preview`,
+      payload,
+      { timeout: 20_000, headers: authHeaders() },
+    )
+    return response.data?.data as RoutePolicyPreviewResponse
+  } catch (cause: any) {
+    if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
+    throw cause
+  }
+}
+
+export async function testNodeManagementConnection(
+  nodeId: number,
+  payload: { target: 'reverse_control' | 'event_webhook' | 'ssh_rescue'; control_link?: ControlLinkConnectOptions | null },
+): Promise<ManagementConnectionTestResponse> {
+  try {
+    const response = await axios.post(
+      `${API_BASE}/nodes/${nodeId}/management-connection/test`,
+      payload,
+      { timeout: 20_000, headers: authHeaders() },
+    )
+    return response.data?.data as ManagementConnectionTestResponse
   } catch (cause: any) {
     if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
     throw cause

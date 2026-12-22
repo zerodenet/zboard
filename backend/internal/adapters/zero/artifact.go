@@ -32,7 +32,9 @@ type ArtifactRelease struct {
 }
 
 type ArtifactLoader struct {
-	Client *http.Client
+	Client      *http.Client
+	RetryPolicy *ReleaseRetryPolicy
+	ValidateURL func(*url.URL) error
 }
 
 func ValidateReleaseURL(value *url.URL) error {
@@ -90,33 +92,20 @@ func (l ArtifactLoader) loadArchive(parent context.Context, release ArtifactRele
 	}
 	client := l.Client
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+		var buildErr error
+		client, buildErr = NewReleaseHTTPClient(ReleaseProxyConfig{Mode: ReleaseProxyModeDirect}, l.ValidateURL)
+		if buildErr != nil {
+			return nil, buildErr
+		}
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-	defer cancel()
-	parsed, err := url.Parse(release.URL)
-	if err != nil {
-		return nil, err
+	policy := DefaultReleaseRetryPolicy()
+	policy.TotalBudget = 3 * time.Minute
+	if l.RetryPolicy != nil {
+		policy = *l.RetryPolicy
 	}
-	if err := ValidateReleaseURL(parsed); err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, release.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("User-Agent", "zboard-kernel-automation")
-	response, err := client.Do(request)
+	archive, _, err := DoSafeReleaseGet(parent, client, release.URL, nil, artifactMaxBytes, policy, l.ValidateURL)
 	if err != nil {
 		return nil, fmt.Errorf("download Zero artifact: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download Zero artifact returned %s", response.Status)
-	}
-	archive, err := io.ReadAll(io.LimitReader(response.Body, artifactMaxBytes+1))
-	if err != nil {
-		return nil, err
 	}
 	return archive, nil
 }

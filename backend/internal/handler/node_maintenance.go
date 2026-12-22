@@ -738,9 +738,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	var binary []byte
 	var binarySHA string
 	if action.KernelArtifactID != "" {
-		binary, err = h.offlineKernelStore().Load(ctx, action.KernelArtifactID)
+		binary, err = h.loadLocalKernelBinary(ctx, action.KernelArtifactID, action.KernelVersion, "linux", probe.Architecture)
 		if err != nil {
-			return failPreHandoff(fmt.Errorf("load offline kernel artifact: %w", err))
+			return failPreHandoff(fmt.Errorf("load verified local kernel artifact: %w", err))
 		}
 		binarySHA = action.KernelArtifactID
 		release = zeroRelease{
@@ -750,11 +750,13 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 			ArtifactSHA256: action.KernelArtifactID,
 			ArtifactSize:   int64(len(binary)),
 			OfflineID:      action.KernelArtifactID,
+			PlatformOS:     "linux",
+			PlatformArch:   probe.Architecture,
 		}
 	} else {
 		release, err = h.resolveZeroRelease(ctx, probe, action.KernelVersion)
 		if err != nil {
-			return failPreHandoff(fmt.Errorf("resolve Zero release: %w", err))
+			return failPreHandoff(errors.New(zeroadapter.SanitizeDiagnosticError(err.Error())))
 		}
 	}
 	if next, err := state.RecordRelease(ctx, operation, kernelReleaseCapability(release)); err != nil {
@@ -784,8 +786,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	}
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressExtended := h.controlLinkForPublication(node, probe)
+	suppressDetour := h.controlLinkDetourSuppressed(node, probe)
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended,
+		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, suppressDetour,
 	)
 	if err != nil {
 		return failPreHandoff(err)
@@ -800,11 +803,13 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 		return failPreHandoff(err)
 	}
 	if len(binary) == 0 {
-		binary, binarySHA, err = downloadZeroBinary(ctx, release)
+		binary, binarySHA, err = h.downloadZeroBinaryWithCache(ctx, release)
 		if err != nil {
-			return failPreHandoff(err)
+			return failPreHandoff(errors.New(zeroadapter.SanitizeDiagnosticError(err.Error())))
 		}
 	}
+	releaseCacheGuard := h.verifiedReleaseCache().Acquire(binarySHA)
+	defer releaseCacheGuard()
 	cachedSHA, err := h.storeMaintenanceBlob(binary)
 	if err != nil {
 		return failPreHandoff(fmt.Errorf("cache maintenance binary: %w", err))

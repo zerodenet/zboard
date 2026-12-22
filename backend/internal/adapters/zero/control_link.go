@@ -16,20 +16,35 @@ const ControlLinkWSPath = "/api/zero/control/ws"
 // via `config.validate` without SSH.
 var ControlLinkExtendedProbeConfig = []byte(`{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[],"route":{"final":{"type":"direct"},"rules":[]},"api":{"control":{"connect":{"urls":["wss://example.invalid/api/zero/control/ws"],"api_key":"probe","source_id":"node-0","connect_timeout_ms":15000,"announce_health_on_connect":true,"auto_subscribe_events":["config.changed"]}}}}`)
 
+// ControlLinkDetourProbeConfig is a minimal temporary document used to probe
+// whether a Zero kernel supports `api.control.connect.detour` referencing a
+// configured outbound without touching business routing rules.
+var ControlLinkDetourProbeConfig = []byte(`{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[{"tag":"mgmt-probe","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"},"rules":[]},"api":{"control":{"connect":{"urls":["wss://example.invalid/api/zero/control/ws"],"api_key":"probe","source_id":"node-0","detour":"mgmt-probe"}}}}`)
+
 // ProbeControlLinkExtendedWithClient checks whether a live Zero kernel accepts
 // the extended `api.control.connect` schema over its native control API.
 func ProbeControlLinkExtendedWithClient(ctx context.Context, client *ControlClient) (bool, bool) {
+	return probeControlLinkSchemaWithClient(ctx, client, ControlLinkExtendedProbeConfig)
+}
+
+// ProbeControlLinkDetourWithClient checks whether a live Zero kernel accepts
+// `api.control.connect.detour` over its native control API.
+func ProbeControlLinkDetourWithClient(ctx context.Context, client *ControlClient) (bool, bool) {
+	return probeControlLinkSchemaWithClient(ctx, client, ControlLinkDetourProbeConfig)
+}
+
+func probeControlLinkSchemaWithClient(ctx context.Context, client *ControlClient, doc []byte) (bool, bool) {
 	if client == nil {
 		return false, false
 	}
-	err := client.ValidateConfigContext(ctx, ControlLinkExtendedProbeConfig)
+	err := client.ValidateConfigContext(ctx, doc)
 	if err == nil {
 		return true, true
 	}
 	var cmdErr *ControlCommandError
 	if errors.As(err, &cmdErr) {
 		msg := strings.ToLower(cmdErr.Message)
-		if strings.Contains(msg, "unknown field") || strings.Contains(msg, "invalid_argument") {
+		if strings.Contains(msg, "unknown field") || strings.Contains(msg, "invalid_argument") || strings.Contains(msg, "validation") {
 			return false, true
 		}
 	}
@@ -81,6 +96,14 @@ ZBOARD_CONTROL_LINK_EXT
         printf 'ZBOARD_CONTROL_LINK_EXTENDED=1\n'
       else
         printf 'ZBOARD_CONTROL_LINK_EXTENDED=0\n'
+      fi
+      cat > "$link_probe" <<'ZBOARD_CONTROL_LINK_DETOUR'
+{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[{"tag":"mgmt-probe","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"},"rules":[]},"api":{"control":{"connect":{"urls":["wss://example.invalid/api/zero/control/ws"],"api_key":"probe","source_id":"node-0","detour":"mgmt-probe"}}}}
+ZBOARD_CONTROL_LINK_DETOUR
+      if "$load_binary" validate "$link_probe" >/dev/null 2>&1; then
+        printf 'ZBOARD_CONTROL_LINK_DETOUR=1\n'
+      else
+        printf 'ZBOARD_CONTROL_LINK_DETOUR=0\n'
       fi
     else
       case "$link_result" in

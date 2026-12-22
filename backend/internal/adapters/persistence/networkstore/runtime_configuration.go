@@ -2,6 +2,8 @@ package networkstore
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/credentialstore"
@@ -176,6 +178,19 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			}
 			addPoolID(entry.EgressProxyPoolID)
 		}
+		var controlLinkPoolID *uint
+		if trimmedCfg := strings.TrimSpace(result.NodeConfig); trimmedCfg != "" && trimmedCfg != "{}" && trimmedCfg != "null" {
+			var nodeCfg struct {
+				ControlLink *struct {
+					DetourProxyPoolID *uint `json:"detour_proxy_pool_id"`
+				} `json:"control_link"`
+			}
+			if json.Unmarshal([]byte(trimmedCfg), &nodeCfg) == nil && nodeCfg.ControlLink != nil && nodeCfg.ControlLink.DetourProxyPoolID != nil && *nodeCfg.ControlLink.DetourProxyPoolID > 0 {
+				id := *nodeCfg.ControlLink.DetourProxyPoolID
+				controlLinkPoolID = &id
+				addPoolID(controlLinkPoolID)
+			}
+		}
 		var pools []model.NodeProxyPool
 		if len(poolIDs) > 0 {
 			if err := tx.Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
@@ -185,6 +200,11 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 		poolByID := make(map[uint]model.NodeProxyPool, len(pools))
 		for _, pool := range pools {
 			poolByID[pool.ID] = pool
+		}
+		if controlLinkPoolID != nil {
+			if pool, exists := poolByID[*controlLinkPoolID]; exists {
+				result.ControlLinkProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Name: pool.Name, Config: pool.Config}
+			}
 		}
 
 		for _, endpoint := range endpoints {
@@ -204,7 +224,7 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			}
 			if endpoint.EgressProxyPoolID != nil {
 				if pool, exists := poolByID[*endpoint.EgressProxyPoolID]; exists {
-					item.EgressProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Config: pool.Config}
+					item.EgressProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Name: pool.Name, Config: pool.Config}
 				}
 			}
 			result.Endpoints = append(result.Endpoints, item)
@@ -257,7 +277,7 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			}
 			if entry.EgressProxyPoolID != nil {
 				if pool, exists := poolByID[*entry.EgressProxyPoolID]; exists {
-					item.ProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Config: pool.Config}
+					item.ProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Name: pool.Name, Config: pool.Config}
 				}
 			}
 			result.NetworkEntries = append(result.NetworkEntries, item)
