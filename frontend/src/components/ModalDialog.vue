@@ -6,7 +6,7 @@
         class="app-dialog"
         aria-modal="true"
         :class="presentation === 'sheet' ? 'app-dialog-sheet ui-sheet-content' : ['ui-dialog-content', { 'app-dialog-fixed': fixedBody }]"
-        :style="dialogStyle"
+        :style="{ width: widths[size] }"
         :close-on-escape="!busy"
         :disable-outside-pointer-events="true"
         @escape-key-down="handleDismiss"
@@ -29,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { confirmAction } from '../utils/feedback'
 import UiButton from './UiButton.vue'
@@ -51,9 +51,6 @@ const props = withDefaults(defineProps<{
 }>(), { size: 'md', busy: false, fixedBody: false, presentation: 'dialog', dirty: false, discardTitle: '放弃未保存的修改？', discardMessage: '当前表单包含尚未保存的内容，关闭后这些修改将丢失。', returnFocusSelector: '', initialFocusSelector: '' })
 const emit = defineEmits<{ close: [] }>()
 const widths = { sm: '27.5rem', md: '40rem', lg: '51.25rem', xl: '65rem' }
-const dialogStyle = computed(() => props.presentation === 'sheet'
-  ? { width: widths[props.size] }
-  : { width: widths[props.size], maxHeight: '88vh' })
 let previousFocus: HTMLElement | null = null
 let returnFocusSelector = ''
 

@@ -40,8 +40,12 @@ fixtures no longer install PrimeVue, and it is absent from the package manifest.
   or separator. Keep tab names short and name the managed object. Routine
   instructions and implementation details belong in a closed disclosure;
   actionable failures and destructive consequences remain beside their action.
-  The drawer body owns scrolling. Focusing a field or opening a menu must not
-  scroll the outer sheet and move its title or close action out of view.
+  Dialogs, sheets and drawers scroll inside the body. A fixed height should
+  keep the frame stable while the body scrolls. Avoid a second scroll area
+  around an entire form or document. With sections expanded and results or
+  errors visible, check that wheel, touch and keyboard users can reach the
+  end on a short viewport. Keep the heading and actions in view and the
+  underlying page or drawer stationary.
 - Use `StatusBadge` only for textual state. Choose a semantic tone and avoid
   several badges in one cell.
 - Use `BalanceValue` for read-only balances and `BalanceSummary` for grouped

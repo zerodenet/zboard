@@ -182,7 +182,7 @@
 .ui-sheet-overlay { z-index: var(--z-drawer); }
 .ui-dialog-content {
   position: fixed; top: 50%; left: 50%; z-index: calc(var(--z-dialog) + 1);
-  max-width: calc(100vw - 32px); max-height: 88vh; display: flex; flex-direction: column;
+  max-width: calc(100vw - 32px); max-height: 88vh; max-height: 88dvh; display: flex; flex-direction: column;
   transform: translate(-50%, -50%); border: 1px solid var(--border); border-radius: var(--radius-dialog);
   background: var(--card); box-shadow: var(--shadow-md); outline: none;
 }
@@ -192,11 +192,16 @@
 .app-dialog-close { color: var(--muted-foreground); }
 .app-dialog-close:hover:not(:disabled) { color: var(--foreground); }
 .app-dialog-close .ui-icon { width: 16px; height: 16px; }
-.app-dialog-body { min-height: 0; padding: 20px 24px 24px; overflow-y: auto; }
-.app-dialog-footer { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 24px; border-top: 1px solid var(--border); background: var(--surface-subtle); }
+/* The body owns scrolling in dialogs, fixed-height dialogs and sheets. */
+.app-dialog-body {
+  min-width: 0; min-height: 0; padding: 20px 24px 24px;
+  overflow: auto; overscroll-behavior-y: contain;
+}
+.app-dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; padding: 14px 24px; border-top: 1px solid var(--border); background: var(--surface-subtle); }
 .ui-confirm-overlay { z-index: var(--z-confirm); }
 .ui-confirm-content { z-index: calc(var(--z-confirm) + 1); width: min(440px, calc(100vw - 32px)); }
 .ui-confirm-content > .app-dialog-heading { padding: 18px 20px 0; }
+.ui-confirm-content > .app-dialog-body { padding: 0 20px 18px; overflow-wrap: anywhere; }
 .ui-sheet-content {
   position: fixed; top: 0; right: 0; z-index: calc(var(--z-drawer) + 1);
   width: min(720px, 100vw); height: 100vh; min-height: 0;

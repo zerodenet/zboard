@@ -83,5 +83,11 @@ onBeforeUnmount(stopTimer)
 </script>
 
 <style scoped>
+.task-tray {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-height: calc(100dvh - 36px);
+}
+.task-tray-list { min-height: 0; overscroll-behavior-y: contain; }
 .task-tray{position:fixed;right:18px;bottom:18px;z-index:var(--z-toast);width:min(390px,calc(100vw - 28px));overflow:hidden;border:1px solid var(--line-strong);border-radius:13px;background:var(--surface);box-shadow:0 18px 45px var(--floating-shadow)}.task-tray>header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--surface-soft)}.task-tray>header>div{display:flex;align-items:center;gap:7px}.task-tray>header strong{font-size:11px}.task-tray>header span,.task-tray>header a{color:var(--muted);font-size: 12px}.task-tray-list{max-height:420px;overflow:auto}.task-tray-list article{display:grid;gap:8px;padding:12px 14px}.task-tray-list article+article{border-top:1px solid var(--line)}.task-tray-heading,.task-tray-meta,.task-tray-actions,.task-loading{display:flex;align-items:center;justify-content:space-between;gap:10px}.task-tray-heading>div{display:flex;align-items:baseline;gap:6px}.task-tray-heading strong{font-size:11px}.task-tray-heading span,.task-tray-meta{color:var(--muted);font-size: 12px}.task-progress{height:5px;overflow:hidden;border-radius:999px;background:var(--surface-soft)}.task-progress span{display:block;height:100%;border-radius:inherit;background:var(--primary);transition:width .18s ease}.task-tray p{margin:0;color:var(--danger);font-size: 12px;line-height:1.45}.task-tray-actions{justify-content:flex-end}.task-tray-actions a{color:var(--primary);font-size: 12px;font-weight: 600;text-decoration:none}.task-loading{color:var(--muted);font-size: 12px}.task-loading>span:first-child{width:7px;height:7px;border-radius:50%;background:var(--warning)}@media(max-width:680px){.task-tray{right:14px;bottom:14px}}
 </style>

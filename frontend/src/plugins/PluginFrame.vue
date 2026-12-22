@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
 .plugin-state--connection { margin-bottom: 12px; }
 @media (max-width: 520px) { .plugin-state { align-items: flex-start; flex-direction: column; } }
 .plugin-confirm-backdrop { position: fixed; z-index: 10000; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--navigation-scrim); }
-.plugin-confirm { width: min(420px, 100%); padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 60px var(--sidebar-shadow); }
+.plugin-confirm { width: min(420px, 100%); max-height: calc(100dvh - 40px); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 60px var(--sidebar-shadow); }
 .plugin-confirm h2 { margin: 0 0 6px; }
 .plugin-confirm p { padding: 0; margin: 0 0 16px; }
 .plugin-confirm label { display: block; margin-bottom: 6px; font-weight: 650; }
