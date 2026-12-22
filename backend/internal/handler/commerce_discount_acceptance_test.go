@@ -11,9 +11,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,14 +25,7 @@ import (
 
 func discountNativePackage(t *testing.T, public ed25519.PublicKey, private ed25519.PrivateKey) []byte {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "quote-plugin")
-	if raw, err := exec.Command("go", "build", "-p", "1", "-o", binary, "../plugins/testdata/quote").CombinedOutput(); err != nil {
-		t.Fatalf("build signed quote fixture: %v %s", err, raw)
-	}
-	payload, err := os.ReadFile(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := nativeFixtureBinary(t, "quote", "")
 	path := "runtimes/native"
 	manifest := plugins.Manifest{SchemaVersion: 1, ID: "example.quote", Name: "首单优惠", Description: "Signed isolated quote fixture", Version: "1.0.0", Requires: plugins.Requirements{ZBoard: ">=0.0.1", Tested: []string{"0.0.1"}, Protocol: 1, Bridge: 1}, Capabilities: []string{plugins.ConfigCapability, plugins.CommerceQuoteProviderCapability}}
 	manifest.Components.Server = &struct {

@@ -314,6 +314,7 @@ func TestAcknowledgeRepairFailClosedWithoutMaintenanceNotifyOrSSH(t *testing.T) 
 //     status (`{"ok":false}` exit 0), and succeeds only with valid rollback_failed
 //     receipt + healthy JSON status + valid config!
 func TestRealManageScriptFaultInjectionRecoveryAndValidation(t *testing.T) {
+	t.Parallel()
 	shPath, extraPaths := findPOSIXShellForTest(t)
 
 	setupIsolatedHost := func(t *testing.T, panelURL, sourceID, apiKey string, zeroBin []byte) (root, rootPOSIX, managePath, stateDir string, run func(args ...string) (string, error)) {
@@ -406,6 +407,8 @@ func TestRealManageScriptFaultInjectionRecoveryAndValidation(t *testing.T) {
 	// ------------------------------------------------------------------
 	for _, fault := range []string{"receipt", "pending", "after_receipt"} {
 		t.Run("TerminalWriteRecovery/"+fault, func(t *testing.T) {
+			// Each failure uses a private host tree, TLS server and subprocess environment.
+			t.Parallel()
 			var planCalls atomic.Int32
 			var succeededReports atomic.Int32
 			var targetBin []byte

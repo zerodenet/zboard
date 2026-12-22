@@ -7,6 +7,7 @@ import (
 )
 
 func TestRetiredPrincipalRecoverySchemaPreservesEvidence(t *testing.T) {
+	t.Parallel()
 	assertRetiredPrincipalSchema(t, newOrderFixture(t))
 }
 func TestMySQLRetiredPrincipalRecoverySchemaPreservesEvidence(t *testing.T) {

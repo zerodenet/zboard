@@ -22,6 +22,7 @@ import (
 )
 
 func TestSignedPaymentPluginsUseHostOrdersAndIdempotentSettlement(t *testing.T) {
+	t.Parallel()
 	for _, admin := range []bool{false, true} {
 		t.Run(fmt.Sprintf("administrator=%t", admin), func(t *testing.T) { exerciseSignedPaymentPlugins(t, admin) })
 	}

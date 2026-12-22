@@ -11,6 +11,7 @@ import (
 )
 
 func TestEntitlementEpochFormalAndInterruptedUpgradePreservesSources(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"formal", "partial_columns", "partial_index"} {
 		t.Run(mode, func(t *testing.T) { assertEpochUpgrade(t, newOrderFixture(t), mode) })
 	}

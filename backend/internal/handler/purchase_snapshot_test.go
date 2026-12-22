@@ -120,6 +120,7 @@ func assertPurchaseSnapshot(t *testing.T, f orderFixture) {
 }
 
 func TestSQLitePurchaseSnapshotMigrationAndRecovery(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"repeat", "interrupted_after_ddl", "old_schema", "recorded_missing_column"} {
 		t.Run(state, func(t *testing.T) { assertPurchaseSnapshotMigration(t, newOrderFixture(t), state) })
 	}

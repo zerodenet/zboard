@@ -50,6 +50,20 @@ func findPOSIXShellForTest(t *testing.T) (string, []string) {
 	if shPath == "" {
 		t.Skip("POSIX sh is not available in this test environment")
 	}
+	// macOS ships shasum. Keep real digest verification in both the
+	// management script and the mock binary without changing the host PATH.
+	if runtime.GOOS == "darwin" {
+		if _, err := exec.LookPath("sha256sum"); err != nil {
+			if _, err := exec.LookPath("shasum"); err != nil {
+				t.Fatal("node management tests require sha256sum or shasum")
+			}
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "sha256sum"), []byte("#!/bin/sh\nexec shasum -a 256 \"$@\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			extraPaths = append(extraPaths, bin)
+		}
+	}
 	return shPath, extraPaths
 }
 
@@ -194,6 +208,7 @@ exit 0
 //  6. Durable pending-report retry (`flush-reports`)
 //  7. Safe BBR (`apply-bbr`): backup, verification, idempotency, and partial-failure rollback
 func TestZeroNodeManageScriptFullLifecycleE2E(t *testing.T) {
+	t.Parallel()
 	shPath, extraPaths := findPOSIXShellForTest(t)
 
 	f := newOrderFixture(t)

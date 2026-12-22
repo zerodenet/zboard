@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -27,6 +26,11 @@ func openPublishTestHandlers(t *testing.T, path string) *handlers {
 	if err = datastore.RunMigrations(db); err != nil {
 		t.Fatal(err)
 	}
+	return publishTestHandlers(t, db)
+}
+
+func publishTestHandlers(t *testing.T, db *gorm.DB) *handlers {
+	t.Helper()
 	h, err := newTestHandlers(db, "0123456789abcdef0123456789abcdef", newTestCredentialCipher(t), "", "legacy", "")
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +40,8 @@ func openPublishTestHandlers(t *testing.T, path string) *handlers {
 }
 func newPublishFixture(t *testing.T) (*handlers, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "publish.db")
-	h := openPublishTestHandlers(t, path)
+	db, path := newHandlerSQLiteFixture(t)
+	h := publishTestHandlers(t, db)
 	if err := h.db.Create(&model.Node{ID: 1, Name: "publish-test"}).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -8,9 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -19,15 +16,7 @@ import (
 
 func paymentPluginPackage(t *testing.T, id string, pub ed25519.PublicKey, key ed25519.PrivateKey) []byte {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "plugin")
-	command := exec.Command("go", "build", "-ldflags", "-X main.pluginID="+id, "-o", binary, "../plugins/testdata/payment")
-	if raw, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build payment plugin: %v %s", err, raw)
-	}
-	payload, err := os.ReadFile(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := nativeFixtureBinary(t, "payment", "-X main.pluginID="+id)
 	runtimePath := "runtimes/host/plugin"
 	m := plugins.Manifest{SchemaVersion: 1, ID: id, Name: id, Version: "1.0.0", Requires: plugins.Requirements{ZBoard: ">=0.0.1", Tested: []string{"0.0.1"}, Protocol: 1, Bridge: 1}, Capabilities: []string{plugins.CommerceOrdersReadCapability, plugins.CommercePaymentsWriteCapability, plugins.PageCapability, plugins.UISlotCapability, plugins.ConfigCapability, plugins.StorageCapability, plugins.HTTPRouteCapability}, Surfaces: []string{"account"}, Components: plugins.Components{UI: map[string]string{"account": "ui/payment.html"}, Server: &struct {
 		Executables map[string]string `json:"executables"`

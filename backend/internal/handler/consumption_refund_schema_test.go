@@ -8,6 +8,7 @@ import (
 )
 
 func TestConsumptionRefundSchemaRecovery(t *testing.T) {
+	t.Parallel()
 	assertConsumptionRefundSchemaRecovery(t, newOrderFixture(t))
 }
 func TestMySQLConsumptionRefundSchemaRecovery(t *testing.T) {
@@ -52,6 +53,7 @@ func assertConsumptionRefundSchemaRecovery(t *testing.T, f orderFixture) {
 }
 
 func TestConsumptionRefundSchemaPreservesApprovedEvidence(t *testing.T) {
+	t.Parallel()
 	assertConsumptionRefundEvidenceRecovery(t, newOrderFixture(t))
 }
 func TestMySQLConsumptionRefundSchemaPreservesApprovedEvidence(t *testing.T) {

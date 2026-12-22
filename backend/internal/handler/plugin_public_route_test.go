@@ -14,8 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -29,19 +27,7 @@ import (
 func newPublicRouteHTTPFixture(t *testing.T) (*handlers, *plugins.Manager, plugins.Installation) {
 	t.Helper()
 	h, _ := newAnnouncementTestHandlers(t)
-	binary := filepath.Join(t.TempDir(), "route-plugin")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	command := exec.Command("go", "build", "-o", binary, "./testdata/route")
-	command.Dir = "../plugins"
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build route plugin: %v %s", err, output)
-	}
-	payload, err := os.ReadFile(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := nativeFixtureBinary(t, "route", "")
 	manifestBytes, err := os.ReadFile("../../../examples/plugins/welcome/manifest.json")
 	if err != nil {
 		t.Fatal(err)

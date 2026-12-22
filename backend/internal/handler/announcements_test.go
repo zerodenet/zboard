@@ -4,30 +4,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/zerodenet/zboard/backend/internal/datastore"
 	"github.com/zerodenet/zboard/backend/internal/model"
 	"gorm.io/gorm"
 )
 
 func newAnnouncementTestHandlers(t testing.TB) (*handlers, string) {
 	t.Helper()
-	db, err := datastore.OpenWithDriver(datastore.DriverSQLite, filepath.Join(t.TempDir(), "announcements.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := datastore.RunMigrations(db); err != nil {
-		t.Fatal(err)
-	}
+	db, _ := newHandlerSQLiteFixture(t)
 	user := model.User{Email: "reader@example.test", Password: "unused", Status: userStatusActive}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
