@@ -24,7 +24,7 @@
 
         <div class="diagnostic-options">
           <label class="diagnostic-checkbox">
-            <input v-model="includeExternalProbe" type="checkbox" :disabled="loading || !canDiagnose" />
+            <UiCheckbox v-model="includeExternalProbe" :disabled="loading || !canDiagnose" aria-label="同时探测外部 TCP 连通性" />
             <span>同时探测外部 TCP 连通性（单独展示，不根据探测失败重启节点）</span>
           </label>
         </div>
@@ -299,6 +299,7 @@ import OutputBlock from './OutputBlock.vue'
 import PageAlert from './PageAlert.vue'
 import StatusBadge from './StatusBadge.vue'
 import UiButton from './UiButton.vue'
+import UiCheckbox from './UiCheckbox.vue'
 import UiIcon from './UiIcon.vue'
 import UiInput from './UiInput.vue'
 import UiSelect from './UiSelect.vue'

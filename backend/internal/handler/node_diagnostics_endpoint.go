@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
@@ -22,6 +21,7 @@ const (
 	nodeDiagnosticSnapshotTimeout = 15 * time.Second
 	nodeDiagnosticControlTimeout  = 5 * time.Second
 	nodeExternalProbeTimeout      = 2 * time.Second
+	nodeExternalProbeTotalBudget  = 6 * time.Second
 )
 
 type nodeDiagnosticRequest struct {
@@ -213,24 +213,6 @@ func (h *handlers) finishNodeDiagnosticResponse(
 		h.runNodeDiagnosticExternalProbes(ctx, node, targets, snapshot, now)
 	}
 	h.controlLinkHub().RecordDiagnostic(node.ID, *snapshot)
-	// When a fresh valid diagnostic proves the node recovered and has no active
-	// maintenance lock, clear a persisted runtime-only degraded state automatically.
-	if snapshot.Status == nodeDiagnosticHealthy && !snapshot.Stale && h.db != nil {
-		var ks model.NodeKernelState
-		if err := h.db.WithContext(ctx).Where("node_id = ?", node.ID).First(&ks).Error; err == nil {
-			if ks.Status == "degraded" && ks.ActiveOperationID == nil {
-				_ = h.db.WithContext(ctx).Model(&ks).Updates(map[string]any{
-					"status":           "healthy",
-					"phase":            "idle",
-					"service_status":   "active",
-					"control_status":   "healthy",
-					"last_error":       "",
-					"last_detected_at": now,
-					"last_healthy_at":  now,
-				}).Error
-			}
-		}
-	}
 	OK(w, snapshot)
 }
 
@@ -316,48 +298,38 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 	}
 
 	if len(work) > 0 {
-		sem := make(chan struct{}, 8)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
+		budgetCtx, budgetCancel := context.WithTimeout(ctx, nodeExternalProbeTotalBudget)
+		defer budgetCancel()
 		for _, item := range work {
-			wg.Add(1)
-			go func(w probeWork) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				probeCtx, cancel := context.WithTimeout(ctx, nodeExternalProbeTimeout)
-				latency, probeErr := h.probeExternalTCP(probeCtx, host, w.port)
-				cancel()
-				checkedAt := time.Now().UTC()
-				ms := latency.Milliseconds()
-				mu.Lock()
-				defer mu.Unlock()
-				p := &snapshot.Protocols[w.index]
-				if probeErr == nil {
-					p.ExternalProbe = &nodeExternalProbeResult{
-						Status:    "reachable",
-						CheckedAt: &checkedAt,
-						LatencyMS: &ms,
-						Summary:   "外部 TCP 探测连通正常",
-					}
-					summary.ReachableCount++
-				} else {
-					p.ExternalProbe = &nodeExternalProbeResult{
-						Status:    "failed",
-						Reason:    "tcp_connect_failed",
-						CheckedAt: &checkedAt,
-						LatencyMS: &ms,
-						Summary:   "本机已监听，但外部 TCP 探测失败",
-					}
-					p.Status = nodeDiagnosticDegraded
-					p.Reason = "external_probe_failed"
-					p.FaultSegment = "external_reachability"
-					p.NextStep = "本机监听已确认正常，但外部 TCP 探测失败；请检查云安全组、防火墙、NAT 映射或上游链路（不会自动重启节点）"
-					summary.FailedCount++
+			probeCtx, cancel := context.WithTimeout(budgetCtx, nodeExternalProbeTimeout)
+			latency, probeErr := h.probeExternalTCP(probeCtx, host, item.port)
+			cancel()
+			checkedAt := time.Now().UTC()
+			ms := latency.Milliseconds()
+			p := &snapshot.Protocols[item.index]
+			if probeErr == nil {
+				p.ExternalProbe = &nodeExternalProbeResult{
+					Status:    "reachable",
+					CheckedAt: &checkedAt,
+					LatencyMS: &ms,
+					Summary:   "外部 TCP 探测连通正常",
 				}
-			}(item)
+				summary.ReachableCount++
+			} else {
+				p.ExternalProbe = &nodeExternalProbeResult{
+					Status:    "failed",
+					Reason:    "tcp_connect_failed",
+					CheckedAt: &checkedAt,
+					LatencyMS: &ms,
+					Summary:   "本机已监听，但外部 TCP 探测失败",
+				}
+				p.Status = nodeDiagnosticDegraded
+				p.Reason = "external_probe_failed"
+				p.FaultSegment = "external_reachability"
+				p.NextStep = "本机监听已确认正常，但外部 TCP 探测失败；请检查云安全组、防火墙、NAT 映射或上游链路（不会自动重启节点）"
+				summary.FailedCount++
+			}
 		}
-		wg.Wait()
 	}
 
 	switch {

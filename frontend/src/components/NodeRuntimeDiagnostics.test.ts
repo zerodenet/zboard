@@ -311,9 +311,8 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     expect(bodyText).toContain('正在重建监听')
 
     // Enable external probe checkbox and re-run -> recovers to healthy
-    const checkbox = document.body.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    checkbox.checked = true
-    checkbox.dispatchEvent(new Event('change'))
+    const checkbox = document.body.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+    checkbox.click()
     await flushPromises()
 
     const rerunBtn = Array.from(document.body.querySelectorAll('button'))

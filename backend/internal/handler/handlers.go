@@ -1115,13 +1115,28 @@ func enrichModelKernelStateWithRuntimeHealth(state *model.NodeKernelState, nodeI
 		return &copyState
 	}
 
+	hasConfirmedHealthyEvidence := runtimeHealth != nil && runtimeHealth.Status == nodeDiagnosticHealthy && !runtimeHealth.Stale
 	if !link.Online {
+		if copyState.Status == "degraded" && hasConfirmedHealthyEvidence {
+			copyState.Status = "healthy"
+			copyState.Phase = "idle"
+			copyState.ServiceStatus = "active"
+			copyState.ControlStatus = "healthy"
+			copyState.LastError = ""
+			if seenAt != nil {
+				if copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt) {
+					copyState.LastDetectedAt = seenAt
+				}
+				if copyState.LastHealthyAt == nil || copyState.LastHealthyAt.Before(*seenAt) {
+					copyState.LastHealthyAt = seenAt
+				}
+			}
+		}
 		return &copyState
 	}
 
 	// Never let an online control link heartbeat or stale/unverified sample clear
 	// an existing degraded alert without fresh valid healthy evidence.
-	hasConfirmedHealthyEvidence := runtimeHealth != nil && runtimeHealth.Status == nodeDiagnosticHealthy && !runtimeHealth.Stale
 	if copyState.Status == "degraded" && !hasConfirmedHealthyEvidence {
 		copyState.ServiceStatus = "active"
 		copyState.ControlStatus = "healthy"
