@@ -509,6 +509,19 @@ func TestReverseControlLinkKernelUpgradeRollbackAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected maintenance plan: %+v", planKV)
 	}
 
+	// Wait until the server has actually processed the mock client's
+	// maintenance.notify ACK (phase -> maintenance_accepted) before tearing
+	// down the v0.0.3 WS socket; otherwise an instant closeV1() can race ahead
+	// of the server's read loop under CI load and drop the in-flight ACK frame.
+	ackDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(ackDeadline) {
+		var op model.NodeOperation
+		if err := h.db.Where("node_id = ?", node.ID).Order("id desc").First(&op).Error; err == nil && op.Phase == "maintenance_accepted" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
 	// Simulate node stopping v0.0.3, starting new v0.1.0 instance (`core-maint-0.1.0`),
 	// reconnecting reverse WSS, and posting verified succeeded receipt.
 	closeV1()
