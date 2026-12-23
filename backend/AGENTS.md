@@ -22,13 +22,10 @@
 
 ## 验证命令
 
-在 `backend/` 执行。Go 基线见 [go.mod](go.mod)。先验证改动包和边界。节点变更可运行下列命令。
+在 `backend/` 执行。Go 基线见 [go.mod](go.mod)。
 
-```sh
-go test ./architecture -count=1
-go test ./internal/capabilities/network ./internal/adapters/zero -count=1
-```
-
-- 后端交付运行 `go test ./...`、`go vet ./...`，用 `gofmt -l` 检查改动的 Go 文件。构建验证按 CI 运行 `go build ./cmd/zboard`，已有本地二进制时用 `-o` 指向临时目录。
+- 局部修改用 `gofmt -l` 检查改动文件，运行相关测试和改动包的 `go vet`。例如节点诊断先跑 `go test ./internal/handler -run '^TestNodeDiagnostic'`，确认命中用例。改查询或回执解析还要测对应存储包或 Zero 适配器。
+- 改分层、依赖或数据库结构时跑 `go test ./architecture`。改节点可用性判断时，模拟控制在线但一个转发入口缺失，核对受影响的线路和正常入口。
+- 全量验证用 `go test ./...`、`go vet ./...` 和 `go build ./cmd/zboard`。本地构建用 `-o` 指向临时目录，避免覆盖已有二进制。
 - SDK 改动另跑 `(cd pkg/pluginapi && go test ./... && go vet ./...)`。主模块测试不会跨过独立模块边界。
 - 存储改动另跑 `CGO_ENABLED=0 go test ./internal/datastore -run SQLite -count=1`。涉及真实 MySQL 事务、迁移或锁时按 [MySQL 测试说明](architecture/mysql-test-profiles.md) 使用隔离库。明确报告实际执行的 profile，跳过或只列计划无法证明 MySQL 行为。

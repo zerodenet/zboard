@@ -18,6 +18,7 @@
 
 - 在 `src/views` 组合页面，优先复用 `src/components`、`src/composables`、`src/api` 和主题变量。表单用 `FormField` 传递标签和错误关联。复用表格、抽屉、确认、加载和反馈组件，避免在页面重写基础控件外观。
 - 纯图标操作用 `UiButton icon`，按 UI 标准第 11 节提供说明动作和对象的 `aria-label`，用共享 Tooltip 提供简短解释。验证鼠标悬浮、键盘聚焦、Esc 关闭和触屏点按。完全可见的普通文本无需重复提示。
-- 交互测试断言用户实际能看到、点击和恢复的结果。验证“未连接”和“离线”时分别提供从未上报和曾经上报的样本，检查渲染文本或可访问名称。避免把某个页面源码中三元表达式的拼写当成行为契约。覆盖正常、失败、缺少数据及权限受限路径。核对桌面、窄屏、浅色、深色和焦点顺序。表格在窄抽屉内也应能识别对象、主要状态和常用操作。
-- 使用 [CI](../.github/workflows/ci.yml) 指定的 Node 和 [package.json](package.json) 指定的 pnpm。在 `frontend/` 按需运行 `pnpm install --frozen-lockfile`，先跑 `pnpm exec vitest run src/theme/uiStandards.test.ts` 和改动组件测试，再跑 `pnpm test --no-file-parallelism`、`pnpm build`。
+- 交互测试断言用户能看到、点击和恢复的结果。按改动覆盖失败、缺数据、权限与焦点等相关状态。布局问题在原尺寸或设备复现，例如短屏展开全部诊断选项，实际滚到最后一项并操作底部按钮。改共享样式或控件时再核对代表性页面、窄屏、明暗主题和键盘操作。
+- 在 `frontend/` 使用 [CI](../.github/workflows/ci.yml) 指定的 Node 和 [package.json](package.json) 指定的 pnpm。局部改动直接跑相关测试，例如 `pnpm exec vitest run src/components/DialogScrolling.test.ts`。新增管理路由、改共享控件或 UI 规范时加跑 `src/theme/uiStandards.test.ts`。
+- 改共享类型或 API 客户端时补 `pnpm typecheck`。涉及打包配置、资源加载或产物问题时直接跑 `pnpm build`，已含类型检查。全量验证用 `pnpm test --no-file-parallelism` 和 `pnpm build`。
 - [UI 标准测试](src/theme/uiStandards.test.ts) 检查可静态判断的结构，识别 `aria-label` 和 `aria-labelledby`。通过这项检查不代表有可见提示。动态名称是否为空、提示是否被裁切、异常是否让人知道下一步，仍需交互测试或实际操作验证。提供脱敏结果，注明未实测的环境。

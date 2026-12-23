@@ -50,9 +50,8 @@ procedures, and engineering acceptance targets belong in their focused guides.
 - Frontend changes must follow the [UI/UX Standard v2](frontend/docs/ui/STANDARD_V2.md)
   and its [component](frontend/docs/ui/COMPONENT_GUIDELINES.md) and
   [page patterns](frontend/docs/ui/PAGE_PATTERNS.md). New admin routes are covered
-  by `src/theme/uiStandards.test.ts`; run this check with frontend tests.
-  Review keyboard/focus behavior, light/dark appearance, and responsive layouts
-  against the standard before calling a UI change complete.
+  by `src/theme/uiStandards.test.ts`. Run it for new admin routes, shared controls
+  and UI standards changes. Check the affected interactions and layouts in a browser.
 
 - Follow [the project scope](https://docs.zerodenet.org/projects/zboard/): preserve
   the existing working flows, fix defects in small verified changes, measure
@@ -66,5 +65,6 @@ procedures, and engineering acceptance targets belong in their focused guides.
 - Database structure is owned by the embedded SQL migrations, not runtime GORM
   `AutoMigrate`. Review `backend/migrations/` and preserve published migrations;
   use the [maintenance guide](https://docs.zerodenet.org/projects/zboard/guides/maintenance) for database switching.
-- Run backend tests and vet for backend changes, and frontend tests plus the
-  production build for frontend changes. Record any check that could not run.
+- Follow the [verification scope](AGENTS.md) for local work. Test the affected
+  behavior and its consumers. CI and release checks still apply. Report any
+  missing coverage and distinguish focused results from full verification.
