@@ -133,10 +133,17 @@ type ProtocolDeploymentPage struct {
 }
 
 type NodeDiagnosticEndpoint struct {
-	ID, NodeID uint
-	Name       string
-	Protocol   string
-	Port       int
+	ID, NodeID      uint
+	Name            string
+	ServiceKind     string // "listener" | "forward" | "port_forward"
+	InboundTag      string
+	Protocol        string
+	LandingProtocol string
+	LandingName     string
+	Transport       string // "tcp" | "udp" | "tcp+udp"
+	Port            int
+	PublicPort      int
+	PendingPublish  bool
 }
 
 type SubscriptionDeliveryRelation struct {
@@ -168,6 +175,7 @@ type InventoryRepository interface {
 	RuntimeNodes(context.Context, []uint) (map[uint]NodeRuntimeRecord, error)
 	Endpoint(context.Context, uint) (ProtocolEndpointRecord, error)
 	NodeDiagnosticEndpoints(context.Context, uint) ([]NodeDiagnosticEndpoint, error)
+	NodeDiagnosticEndpointsByNodes(context.Context, []uint) (map[uint][]NodeDiagnosticEndpoint, error)
 	AuthorizedProtocolEndpoints(context.Context, uint, time.Time) ([]ProtocolEndpointRecord, error)
 	SubscriptionDeliveryRelations(context.Context, []uint) ([]SubscriptionDeliveryRelation, error)
 	ListProtocolEndpoints(context.Context, ProtocolEndpointInventoryQuery) (ProtocolEndpointInventoryPage, error)
@@ -213,6 +221,12 @@ func (s Inventory) DiagnosticEndpoints(ctx context.Context, nodeID uint) ([]Node
 		return nil, ErrInventoryNotFound
 	}
 	return s.Repository.NodeDiagnosticEndpoints(ctx, nodeID)
+}
+func (s Inventory) DiagnosticEndpointsByNodes(ctx context.Context, nodeIDs []uint) (map[uint][]NodeDiagnosticEndpoint, error) {
+	if len(nodeIDs) == 0 {
+		return map[uint][]NodeDiagnosticEndpoint{}, nil
+	}
+	return s.Repository.NodeDiagnosticEndpointsByNodes(ctx, nodeIDs)
 }
 func (s Inventory) AuthorizedProtocolEndpoints(ctx context.Context, userID uint, now time.Time) ([]ProtocolEndpointRecord, error) {
 	if userID == 0 {

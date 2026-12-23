@@ -2,7 +2,7 @@
   <ModalDialog
     :open="open"
     title="运行诊断"
-    :description="nodeName ? `${nodeName} · 检查 Zero 协议服务与远程路由命中` : '检查 Zero 协议服务与远程路由命中'"
+    :description="nodeName ? `${nodeName} · 检查本机转发入口、协议落地与远程路由命中` : '检查本机转发入口、协议落地与远程路由命中'"
     size="lg"
     :busy="loading || traceLoading"
     fixed-body
@@ -22,29 +22,81 @@
         <PageAlert v-if="error" tone="danger" title="运行诊断失败">{{ error }}</PageAlert>
         <PageAlert v-if="!canDiagnose" tone="warning" title="需要已验证的 SSH 或在线的 Zero 控制面">先完成节点 SSH 验证，或待节点建立 Zero 反向控制通道 / Connector 上报后再运行诊断。</PageAlert>
 
+        <div class="diagnostic-options">
+          <label class="diagnostic-checkbox">
+            <input v-model="includeExternalProbe" type="checkbox" :disabled="loading || !canDiagnose" />
+            <span>同时探测外部 TCP 连通性（单独展示，不根据探测失败重启节点）</span>
+          </label>
+        </div>
+
         <div v-if="loading" class="diagnostic-loading">
           <UiIcon name="activity" />
-          <div><strong>正在检查运行状态</strong><span>确认控制通道、Zero 和 ZBoard 当前分配到该节点的协议服务。</span></div>
+          <div><strong>正在检查运行状态</strong><span>确认控制通道、Zero 与当前已发布的转发入口及协议落地本机监听状态。</span></div>
         </div>
 
         <template v-else-if="snapshot">
           <section class="diagnostic-summary">
-            <div>
-              <StatusBadge :tone="statusTone(snapshot.status)" :icon="snapshot.status === 'healthy' ? 'check' : 'alert'">
-                {{ statusLabel(snapshot.status) }}
-              </StatusBadge>
-              <strong>{{ snapshot.status === 'healthy' ? '当前已分配服务运行正常' : '发现需要检查的服务状态' }}</strong>
-              <span v-if="snapshot.source === 'control_link'" class="muted">诊断来源：Zero 反向控制通道（实时免 SSH）</span>
-              <span v-else-if="snapshot.source === 'connector'" class="muted">诊断来源：Zero 事件遥测（免 SSH）</span>
+            <div class="diagnostic-summary-main">
+              <div class="diagnostic-summary-badges">
+                <StatusBadge :tone="statusTone(snapshot.status)" :icon="statusIcon(snapshot.status)">
+                  {{ statusLabel(snapshot.status) }}
+                </StatusBadge>
+                <StatusBadge v-if="snapshot.stale" tone="warning" icon="clock">数据已过期</StatusBadge>
+              </div>
+              <strong>{{ snapshot.summary || fallbackSummary(snapshot) }}</strong>
+              <div class="diagnostic-meta-line">
+                <span>证据来源：{{ evidenceSourceLabel(snapshot.evidence_source || snapshot.source) }}</span>
+                <span>最近检测：<span class="mono">{{ snapshot.checked_at ? formatExactDateTime(snapshot.checked_at) : '未知' }}</span></span>
+              </div>
+              <p v-if="snapshot.next_step" class="diagnostic-next-step">下一步：{{ snapshot.next_step }}</p>
             </div>
             <UiButton variant="secondary" size="sm" type="button" :disabled="!canDiagnose" @click="run">
               <UiIcon name="refresh" />重新诊断
             </UiButton>
           </section>
 
+          <PageAlert v-if="snapshot.legacy_isolation_without_details" tone="warning" title="有入口被隔离，具体端口待确认">
+            当前节点内核仅上报了隔离入口数量（隔离 {{ snapshot.isolated_inbounds || 0 }} / 缺失 {{ snapshot.missing_inbounds || 0 }}），未提供逐入口监听状态。请升级 Zero 内核，或配置并验证 SSH 后重新诊断以定位具体端口。
+          </PageAlert>
+
           <section class="diagnostic-facts" aria-label="节点运行状态">
-            <div><span>SSH</span><StatusBadge :tone="statusTone(snapshot.checks.ssh)" :icon="snapshot.checks.ssh === 'healthy' ? 'check' : snapshot.checks.ssh === 'skipped' ? 'minus' : 'alert'">{{ statusLabel(snapshot.checks.ssh) }}</StatusBadge></div>
-            <div><span>Zero</span><StatusBadge :tone="statusTone(snapshot.checks.zero)" :icon="snapshot.checks.zero === 'healthy' ? 'check' : 'alert'">{{ statusLabel(snapshot.checks.zero) }}</StatusBadge></div>
+            <div><span>SSH 复核</span><StatusBadge :tone="statusTone(snapshot.checks.ssh)" :icon="statusIcon(snapshot.checks.ssh)">{{ statusLabel(snapshot.checks.ssh) }}</StatusBadge></div>
+            <div><span>Zero 控制</span><StatusBadge :tone="statusTone(snapshot.checks.zero)" :icon="statusIcon(snapshot.checks.zero)">{{ statusLabel(snapshot.checks.zero) }}</StatusBadge></div>
+            <div v-if="snapshot.forwarding_ready !== undefined && snapshot.forwarding_ready !== null">
+              <span>转发就绪</span>
+              <StatusBadge :tone="snapshot.forwarding_ready ? 'success' : 'danger'" :icon="snapshot.forwarding_ready ? 'check' : 'alert'">
+                {{ snapshot.forwarding_ready ? '可用' : '不可用' }}
+              </StatusBadge>
+            </div>
+            <div v-if="(snapshot.isolated_inbounds || 0) > 0 || (snapshot.missing_inbounds || 0) > 0">
+              <span>隔离 / 缺失入口</span>
+              <strong>{{ snapshot.isolated_inbounds || 0 }} / {{ snapshot.missing_inbounds || 0 }}</strong>
+            </div>
+          </section>
+
+          <section v-if="snapshot.degraded_reasons?.length" class="diagnostic-section">
+            <header><div><strong>内核降级原因</strong><span>来自 Zero 控制通道健康帧的脱敏原因码。</span></div></header>
+            <div class="diagnostic-reason-chips">
+              <span v-for="reason in snapshot.degraded_reasons" :key="reason" class="diagnostic-chip mono">{{ reason }}</span>
+            </div>
+          </section>
+
+          <section v-if="snapshot.external_probe?.attempted" class="diagnostic-section" data-testid="external-probe-section">
+            <header>
+              <div>
+                <strong>外部连通性探测（独立展示）</strong>
+                <span>仅反映面板侧到节点公开入口的 TCP 连通性，与本机监听状态分开展示，不会触发自动重启。</span>
+              </div>
+              <StatusBadge :tone="statusTone(snapshot.external_probe.status as NodeDiagnosticStatus)">
+                {{ statusLabel(snapshot.external_probe.status as NodeDiagnosticStatus) }}
+              </StatusBadge>
+            </header>
+            <dl class="trace-facts">
+              <div><dt>探测结论</dt><dd>{{ snapshot.external_probe.summary || '—' }}</dd></div>
+              <div><dt>连通 / 失败 / 跳过</dt><dd>{{ snapshot.external_probe.reachable_count }} / {{ snapshot.external_probe.failed_count }} / {{ snapshot.external_probe.skipped_count }}</dd></div>
+              <div><dt>探测时间</dt><dd class="mono">{{ snapshot.external_probe.checked_at ? formatExactDateTime(snapshot.external_probe.checked_at) : '—' }}</dd></div>
+              <div><dt>重启策略</dt><dd>绝不因外部探测失败重启节点</dd></div>
+            </dl>
           </section>
 
           <section v-if="snapshot.control_link" class="diagnostic-section">
@@ -58,23 +110,72 @@
           </section>
 
           <section class="diagnostic-section">
-            <header><div><strong>协议服务</strong><span>只检查 ZBoard 当前启用并分配到该节点的协议，不展示主机端口或其他宿主机信息。</span></div></header>
-            <DataTable v-if="snapshot.protocols.length" caption="当前分配协议的运行状态" :row-count="snapshot.protocols.length" :min-width="520">
-              <thead><tr><th class="table-primary-column">服务</th><th>协议</th><th>状态</th><th data-column-priority="2">说明</th></tr></thead>
+            <header>
+              <div>
+                <strong>本机监听服务（转发入口与协议落地）</strong>
+                <span>覆盖已发布且启用的托管转发入口、协议落地与端口转发；禁用项、远端逻辑目标和待发布变更不计为监听缺失，且不回传原始主机日志或完整监听表。</span>
+              </div>
+            </header>
+            <DataTable v-if="snapshot.protocols.length" caption="当前节点已分配服务的本机监听与运行状态" :row-count="snapshot.protocols.length" :min-width="640">
+              <thead>
+                <tr>
+                  <th class="table-primary-column">受影响线路 / 服务</th>
+                  <th>类型 / 传输</th>
+                  <th>状态</th>
+                  <th>故障段</th>
+                  <th data-column-priority="2">说明与下一步</th>
+                </tr>
+              </thead>
               <tbody>
-                <tr v-for="protocol in snapshot.protocols" :key="`${protocol.name}-${protocol.protocol}`">
-                  <td class="table-primary-column"><strong>{{ protocol.name || protocolLabel(protocol.protocol) }}</strong></td>
-                  <td>{{ protocolLabel(protocol.protocol) }}</td>
-                  <td><StatusBadge :tone="statusTone(protocol.status)" :icon="protocol.status === 'healthy' ? 'check' : 'alert'">{{ statusLabel(protocol.status) }}</StatusBadge></td>
-                  <td data-column-priority="2"><TableText :value="protocol.status === 'healthy' ? '运行正常' : reasonLabel(protocol.reason)" /></td>
+                <tr v-for="(protocol, idx) in snapshot.protocols" :key="`${protocol.inbound_tag || protocol.name}-${protocol.protocol}-${idx}`">
+                  <td class="table-primary-column">
+                    <div class="route-cell">
+                      <strong>{{ protocol.name || protocolLabel(protocol.protocol) }}</strong>
+                      <span v-if="protocol.landing_name" class="route-sub">落地：{{ protocol.landing_name }}<template v-if="protocol.landing_protocol">（{{ protocolLabel(protocol.landing_protocol) }}）</template></span>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="route-cell">
+                      <span>{{ serviceKindLabel(protocol.service_kind) }} · {{ protocolLabel(protocol.protocol) }}</span>
+                      <span class="route-sub">{{ transportLabel(protocol.transport) }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <StatusBadge :tone="statusTone(protocol.status)" :icon="statusIcon(protocol.status)">
+                      {{ statusLabel(protocol.status) }}
+                    </StatusBadge>
+                  </td>
+                  <td>{{ protocol.status === 'healthy' ? '无异常' : faultSegmentLabel(protocol.fault_segment) }}</td>
+                  <td data-column-priority="2">
+                    <div class="route-detail-cell">
+                      <TableText :value="protocol.status === 'healthy' ? '本机监听正常' : reasonLabel(protocol.reason)" />
+                      <span v-if="protocol.recovery_phase" class="route-sub">恢复进度：{{ recoveryPhaseLabel(protocol.recovery_phase) }}</span>
+                      <span v-if="protocol.external_probe && protocol.external_probe.status !== 'skipped'" class="route-sub">
+                        外部探测：{{ protocol.external_probe.summary }}<template v-if="protocol.external_probe.latency_ms != null">（{{ protocol.external_probe.latency_ms }} ms）</template>
+                      </span>
+                      <details v-if="protocol.next_step || protocol.evidence_source || protocol.checked_at" class="route-expand">
+                        <summary>查看诊断依据与下一步</summary>
+                        <dl class="route-expand-facts">
+                          <div v-if="protocol.evidence_source"><dt>证据来源</dt><dd>{{ evidenceSourceLabel(protocol.evidence_source) }}</dd></div>
+                          <div v-if="protocol.checked_at"><dt>最近检测</dt><dd class="mono">{{ formatExactDateTime(protocol.checked_at) }}</dd></div>
+                          <div v-if="protocol.next_step"><dt>下一步</dt><dd>{{ protocol.next_step }}</dd></div>
+                        </dl>
+                      </details>
+                    </div>
+                  </td>
                 </tr>
               </tbody>
             </DataTable>
-            <EmptyState v-else icon="activity" title="没有需要诊断的协议服务" description="当前节点没有启用的协议分配。" />
+            <EmptyState
+              v-else
+              icon="activity"
+              title="当前节点没有已发布的本机监听服务"
+              description="空检查集合不会判定为全部正常；请先为该节点启用并发布托管转发入口或协议落地。"
+            />
           </section>
         </template>
 
-        <EmptyState v-else-if="canDiagnose && !error" icon="activity" title="尚未运行诊断" description="检查当前分配到该节点的 Zero 协议服务状态。">
+        <EmptyState v-else-if="canDiagnose && !error" icon="activity" title="尚未运行诊断" description="检查当前分配到该节点的转发入口与协议落地本机监听状态。">
           <template #actions><UiButton type="button" @click="run"><UiIcon name="activity" />运行诊断</UiButton></template>
         </EmptyState>
       </template>
@@ -178,6 +279,17 @@ import {
   type TraceRouteResponse,
 } from '../api/nodeDiagnostics'
 import { normalizeApiErrorMessage } from '../utils/apiError'
+import { formatExactDateTime } from '../utils/format'
+import {
+  diagnosticReasonLabel,
+  evidenceSourceLabel,
+  faultSegmentLabel,
+  recoveryPhaseLabel,
+  runtimeHealthStatusLabel,
+  runtimeHealthStatusTone,
+  serviceKindLabel,
+  transportLabel,
+} from '../utils/nodeRuntimeHealth'
 import { splitListInput } from '../utils/zeroRoutePolicy'
 import DataTable from './DataTable.vue'
 import EmptyState from './EmptyState.vue'
@@ -202,6 +314,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 const canDiagnose = computed(() => Boolean(props.sshReady || props.controlReady))
 const activeTab = ref<'status' | 'trace'>('status')
+const includeExternalProbe = ref(false)
 const loading = ref(false)
 const error = ref('')
 const snapshot = ref<NodeDiagnosticSnapshot | null>(null)
@@ -246,6 +359,7 @@ watch(() => [props.open, props.nodeId] as const, ([open, nodeId], previous) => {
   if (!open || !nodeId) return
   if (!previous || !previous[0] || previous[1] !== nodeId) {
     activeTab.value = 'status'
+    includeExternalProbe.value = false
     snapshot.value = null
     error.value = ''
     traceResponse.value = null
@@ -260,7 +374,9 @@ async function run() {
   loading.value = true
   error.value = ''
   try {
-    const result = await runNodeDiagnostics(props.nodeId)
+    const result = await runNodeDiagnostics(props.nodeId, {
+      include_external_probe: includeExternalProbe.value,
+    })
     if (sequence === requestSequence) snapshot.value = result
   } catch (cause: any) {
     if (sequence === requestSequence) error.value = normalizeApiErrorMessage(cause, '节点运行诊断失败，请确认 SSH 和 Zero 服务。')
@@ -316,17 +432,30 @@ async function runTrace() {
 }
 
 function statusLabel(value: NodeDiagnosticStatus) {
-  if (value === 'skipped') return '免 SSH 跳过'
-  return value === 'healthy' ? '正常' : '异常'
+  return runtimeHealthStatusLabel(value)
 }
 
-function statusTone(value: NodeDiagnosticStatus): 'success' | 'danger' | 'neutral' {
-  if (value === 'skipped') return 'neutral'
-  return value === 'healthy' ? 'success' : 'danger'
+function statusTone(value: NodeDiagnosticStatus): 'success' | 'warning' | 'danger' | 'neutral' {
+  return runtimeHealthStatusTone(value)
+}
+
+function statusIcon(value: NodeDiagnosticStatus): 'check' | 'alert' | 'clock' | 'minus' {
+  if (value === 'healthy') return 'check'
+  if (value === 'skipped' || value === 'unknown') return 'minus'
+  if (value === 'pending' || value === 'stale') return 'clock'
+  return 'alert'
+}
+
+function fallbackSummary(snap: NodeDiagnosticSnapshot) {
+  if (snap.status === 'healthy') return '当前已发布本机监听服务运行正常'
+  if (snap.status === 'unknown') return '尚缺有效运行监听证据，无法确认正常'
+  if (snap.status === 'stale') return '运行检测数据已过期，请重新诊断'
+  return '发现需要检查的服务监听状态'
 }
 
 function protocolLabel(value: string) {
   const labels: Record<string, string> = {
+    direct: 'L4 转发',
     shadowsocks: 'Shadowsocks',
     hysteria2: 'Hysteria2',
     anytls: 'AnyTLS',
@@ -340,30 +469,36 @@ function protocolLabel(value: string) {
 }
 
 function reasonLabel(reason?: NodeDiagnosticReason) {
-  switch (reason) {
-    case 'ssh_unavailable': return 'SSH 通道不可用'
-    case 'zero_unavailable': return 'Zero 服务不可用'
-    case 'listener_unavailable': return '服务监听异常'
-    case 'publish_pending': return '等待配置下发完成'
-    case 'config_invalid': return '服务配置异常'
-    case 'not_checked': return '未完成检查'
-    default: return '运行状态异常'
-  }
+  return diagnosticReasonLabel(reason)
 }
 </script>
 
 <style scoped>
 .diagnostic-stack{display:grid;gap:14px;min-width:0}
+.diagnostic-options{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.diagnostic-checkbox{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);cursor:pointer}
 .diagnostic-loading{min-height:150px;display:flex;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
 .diagnostic-loading>.ui-icon{width:26px;height:26px;color:var(--primary)}
 .diagnostic-loading>div{display:grid;gap:4px}.diagnostic-loading strong{color:var(--text-strong);font-size:12px}.diagnostic-loading span{max-width:520px;font-size: 12px;line-height:1.55}
 .diagnostic-summary{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:13px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft)}
-.diagnostic-summary>div{display:grid;justify-items:start;gap:6px}.diagnostic-summary strong{color:var(--text-strong);font-size:12px}
+.diagnostic-summary-main{display:grid;justify-items:start;gap:6px}.diagnostic-summary strong{color:var(--text-strong);font-size:12px}
+.diagnostic-summary-badges{display:flex;flex-wrap:wrap;gap:6px}
+.diagnostic-meta-line{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)}
+.diagnostic-next-step{margin:0;font-size:12px;color:var(--text-body)}
 .diagnostic-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .diagnostic-facts>div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
 .diagnostic-facts span{color:var(--muted);font-size: 12px}
 .diagnostic-section{display:grid;gap:10px}.diagnostic-section>header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .diagnostic-section>header>div{display:grid;gap:3px}.diagnostic-section>header strong{color:var(--text-strong);font-size:11px}.diagnostic-section>header span{color:var(--muted);font-size: 12px;line-height:1.5}
+.diagnostic-reason-chips{display:flex;flex-wrap:wrap;gap:6px}
+.diagnostic-chip{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface-soft);color:var(--text-strong)}
+.route-cell,.route-detail-cell{display:grid;gap:3px}
+.route-sub{font-size:11px;color:var(--muted)}
+.route-expand{margin-top:4px;font-size:11px}
+.route-expand summary{cursor:pointer;color:var(--primary);font-weight:500}
+.route-expand-facts{display:grid;gap:4px;margin:6px 0 0;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft)}
+.route-expand-facts>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:6px}
+.route-expand-facts dt{color:var(--muted)}.route-expand-facts dd{margin:0;color:var(--text-strong)}
 .trace-optional{padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft)}
 .trace-optional summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--text-strong)}
 .trace-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}

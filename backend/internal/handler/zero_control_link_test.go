@@ -118,6 +118,18 @@ func TestZeroControlLinkWSAuthPublishRevokeAndDiagnostics(t *testing.T) {
 							"core_instance_id": "core-ws-1",
 							"engine_build_id":  "0.1.0-dev.test",
 							"healthy":          true,
+							"forwarding_ready": true,
+							"inbound_listeners": []map[string]any{
+								{
+									"tag":            "endpoint-1",
+									"protocol":       "vless",
+									"transport":      "tcp",
+									"listen_address": "0.0.0.0",
+									"listen_port":    14443,
+									"state":          "ready",
+									"ready":          true,
+								},
+							},
 						},
 					}
 				} else if req.Request["capabilities"] != nil {

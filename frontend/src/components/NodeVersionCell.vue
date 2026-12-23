@@ -21,11 +21,23 @@
           </header>
           <dl class="version-facts">
             <div><dt>当前 / 失败阶段</dt><dd>{{ anomaly.phaseLabel }}</dd></div>
-            <div><dt>发生 / 检测时间</dt><dd class="mono">{{ anomaly.occurredText }}</dd></div>
+            <div><dt>最近检测时间</dt><dd class="mono">{{ anomaly.occurredText }}</dd></div>
+            <div v-if="anomaly.evidenceSource"><dt>证据来源</dt><dd>{{ anomaly.evidenceSource }}</dd></div>
+            <div v-if="anomaly.faultSegment"><dt>故障段</dt><dd>{{ anomaly.faultSegment }}</dd></div>
             <div v-if="installedVersion"><dt>已安装版本</dt><dd class="mono">{{ installedVersion }}</dd></div>
             <div v-if="runningVersion"><dt>实际运行版本</dt><dd class="mono">{{ runningVersion }}</dd></div>
             <div v-if="desiredVersion"><dt>目标版本</dt><dd class="mono">{{ desiredVersion }}</dd></div>
           </dl>
+          <div v-if="anomaly.affectedRoutes?.length" class="anomaly-block">
+            <span class="anomaly-label">受影响线路</span>
+            <ul class="anomaly-route-list">
+              <li v-for="route in anomaly.affectedRoutes" :key="`${route.inbound_tag || route.name}-${route.protocol}`">
+                <strong>{{ route.name || route.protocol }}</strong>
+                <span class="anomaly-route-meta">{{ serviceKindLabel(route.service_kind) }} · {{ transportLabel(route.transport) }} · {{ faultSegmentLabel(route.fault_segment) }}</span>
+                <span class="anomaly-route-reason">{{ diagnosticReasonLabel(route.reason) }}</span>
+              </li>
+            </ul>
+          </div>
           <div class="anomaly-block">
             <span class="anomaly-label">原因说明</span>
             <p class="anomaly-reason">{{ anomaly.reason }}</p>
@@ -114,7 +126,15 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import type { AdminNodeListItem } from '../api/client'
+import type { NodeDiagnosticProtocol } from '../api/nodeDiagnostics'
 import { formatExactDateTime } from '../utils/format'
+import {
+  diagnosticReasonLabel,
+  evidenceSourceLabel,
+  faultSegmentLabel,
+  serviceKindLabel,
+  transportLabel,
+} from '../utils/nodeRuntimeHealth'
 import {
   compareZeroVersions,
   compactZeroBuildTag,
@@ -222,6 +242,9 @@ interface AnomalyInfo {
   icon: 'alert' | 'clock' | 'minus'
   phaseLabel: string
   occurredText: string
+  evidenceSource?: string
+  faultSegment?: string
+  affectedRoutes?: NodeDiagnosticProtocol[]
   reason: string
   impact: string
   nextStep: string
@@ -229,9 +252,8 @@ interface AnomalyInfo {
 
 const anomaly = computed<AnomalyInfo | null>(() => {
   const state = props.node.kernel_state
+  const runtime = props.node.runtime_health
   const status = state?.status || 'unknown'
-  if (status === 'healthy') return null
-
   const phase = state?.phase || 'idle'
   const phaseLabel = phaseLabels[phase] || '阶段待核对'
   const occurredAt = state?.updated_at || state?.last_detected_at || null
@@ -239,6 +261,58 @@ const anomaly = computed<AnomalyInfo | null>(() => {
   const sanitizedError = sanitizeKernelError(state?.last_error)
   const down = state?.service_status === 'inactive' || state?.service_status === 'failed'
   const active = state?.service_status === 'active'
+
+  const hasMaintenanceLock = status === 'rollback_failed' ||
+    phase === 'outcome_unknown' ||
+    status === 'reconciling' ||
+    status === 'publishing' ||
+    status === 'apply_failed' ||
+    status === 'failed'
+
+  const runtimeHasIssue = Boolean(
+    runtime && (
+      runtime.status === 'degraded' ||
+      runtime.status === 'error' ||
+      runtime.status === 'stale' ||
+      runtime.legacy_isolation_without_details
+    ),
+  )
+
+  if (!hasMaintenanceLock && runtimeHasIssue && runtime) {
+    const affectedRoutes = (runtime.routes || []).filter(
+      route => route.status === 'error' || route.status === 'degraded' || route.status === 'unknown',
+    )
+    const firstSegment = affectedRoutes.find(route => route.fault_segment)?.fault_segment
+    const checkedText = runtime.checked_at ? formatExactDateTime(runtime.checked_at) : occurredText
+    const isStale = Boolean(runtime.stale || runtime.status === 'stale')
+    const isPartial = runtime.healthy_count > 0 && (runtime.error_count > 0 || runtime.degraded_count > 0)
+    return {
+      shortLabel: runtime.summary || (isStale ? '运行证据过期' : isPartial ? '部分入口异常' : '监听异常'),
+      headline: runtime.legacy_isolation_without_details
+        ? '有入口被隔离，具体端口待确认'
+        : isStale
+          ? '运行检测数据已过期'
+          : isPartial
+            ? '控制在线，但部分转发或协议入口异常'
+            : '本机监听状态异常',
+      tone: runtime.status === 'error' ? 'danger' : 'warning',
+      icon: isStale ? 'clock' : 'alert',
+      phaseLabel: runtime.control_online ? '控制通道在线' : '控制通道未在线',
+      occurredText: checkedText,
+      evidenceSource: evidenceSourceLabel(runtime.evidence_source),
+      faultSegment: firstSegment ? faultSegmentLabel(firstSegment) : undefined,
+      affectedRoutes: affectedRoutes.slice(0, 6),
+      reason: runtime.summary || diagnosticReasonLabel(runtime.reason),
+      impact: affectedRoutes.length > 0
+        ? `共检测到 ${affectedRoutes.length} 条异常或待确认线路，${runtime.healthy_count} 条正常。`
+        : runtime.legacy_isolation_without_details
+          ? '旧版内核已隔离至少一个入站监听，无法确认受影响的具体端口。'
+          : '可能存在转发或协议入口不可用，请以运行诊断为准。',
+      nextStep: runtime.next_step || '点击下方「快速诊断」定位受影响线路与故障段。',
+    }
+  }
+
+  if (status === 'healthy') return null
 
   if (status === 'rollback_failed') {
     return {
@@ -450,14 +524,41 @@ const anomaly = computed<AnomalyInfo | null>(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid transparent;
   font-size: 11px;
   font-weight: 600;
   line-height: 1.4;
-  white-space: nowrap;
+  text-align: left;
   cursor: pointer;
+}
+.kernel-anomaly-pill > span {
+  overflow-wrap: anywhere;
+}
+.anomaly-route-list {
+  display: grid;
+  gap: 6px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.anomaly-route-list > li {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-soft);
+}
+.anomaly-route-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.anomaly-route-reason {
+  font-size: 11px;
+  color: var(--text-strong);
 }
 .kernel-anomaly-pill.is-warning {
   color: var(--warning);

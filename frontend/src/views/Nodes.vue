@@ -154,6 +154,46 @@
             <dd v-if="selectedNode.traffic_usage?.reset_at" class="node-traffic-reset-time">重置于 <TimeBadge :value="selectedNode.traffic_usage.reset_at" /></dd>
           </dl>
           <StatusOverviewItem icon="activity" label="Zero 内核" :description="kernelDescription" :tone="kernelTone" :status="kernelStatusLabel" />
+          <article v-if="selectedNode.runtime_health" class="node-runtime-health-card" data-testid="node-runtime-health-card">
+            <header class="node-runtime-health-header">
+              <div>
+                <strong>运行监听与转发状态</strong>
+                <p class="node-runtime-health-summary">{{ selectedNode.runtime_health.summary }}</p>
+              </div>
+              <div class="node-runtime-health-actions">
+                <StatusBadge :tone="runtimeHealthStatusTone(selectedNode.runtime_health.status)">
+                  {{ runtimeHealthStatusLabel(selectedNode.runtime_health.status) }}
+                </StatusBadge>
+                <UiButton
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online"
+                  @click="diagnosticsOpen = true"
+                ><UiIcon name="activity" />运行诊断</UiButton>
+              </div>
+            </header>
+            <dl class="node-runtime-health-facts">
+              <div><dt>最近检测时间</dt><dd><TimeBadge v-if="selectedNode.runtime_health.checked_at" :value="selectedNode.runtime_health.checked_at" /><span v-else>未知</span></dd></div>
+              <div><dt>证据来源</dt><dd>{{ evidenceSourceLabel(selectedNode.runtime_health.evidence_source) }}</dd></div>
+              <div><dt>正常 / 异常 / 待确认</dt><dd>{{ selectedNode.runtime_health.healthy_count }} / {{ selectedNode.runtime_health.error_count + selectedNode.runtime_health.degraded_count }} / {{ selectedNode.runtime_health.unknown_count + selectedNode.runtime_health.pending_count }}</dd></div>
+              <div v-if="selectedNode.runtime_health.next_step"><dt>下一步</dt><dd>{{ selectedNode.runtime_health.next_step }}</dd></div>
+            </dl>
+            <ul v-if="selectedNode.runtime_health.routes?.length" class="node-runtime-route-list">
+              <li v-for="(route, idx) in selectedNode.runtime_health.routes" :key="`${route.inbound_tag || route.name}-${idx}`" class="node-runtime-route-item">
+                <div class="node-runtime-route-head">
+                  <strong>{{ route.name || route.protocol }}</strong>
+                  <span class="muted">{{ serviceKindLabel(route.service_kind) }} · {{ transportLabel(route.transport) }}<template v-if="route.landing_name"> · 落地 {{ route.landing_name }}</template></span>
+                  <StatusBadge :tone="runtimeHealthStatusTone(route.status)">{{ runtimeHealthStatusLabel(route.status) }}</StatusBadge>
+                </div>
+                <div v-if="route.status !== 'healthy'" class="node-runtime-route-detail">
+                  <span>故障段：{{ faultSegmentLabel(route.fault_segment) }}</span>
+                  <span>原因：{{ diagnosticReasonLabel(route.reason) }}</span>
+                  <span v-if="route.next_step">建议：{{ route.next_step }}</span>
+                </div>
+              </li>
+            </ul>
+          </article>
           <SystemLoadPanel :key="selectedNode.id" :node-id="selectedNode.id">
           <article class="node-load-summary">
             <header><div><strong>主机资源</strong></div><UiButton v-if="selectedNode.ssh_host && selectedNode.ssh_user" variant="secondary" size="sm" type="button" title="页面不会自动采样" :loading="nodeLoadLoading" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton><span v-else-if="selectedNode.control_link_online" class="muted">等待 Zero 自动上报（免 SSH）</span></header>
@@ -531,6 +571,15 @@ import NodeVersionCell from '../components/NodeVersionCell.vue'
 import NodeFlowsPanel from '../components/NodeFlowsPanel.vue'
 import NodeManagementConnectionPanel from '../components/NodeManagementConnectionPanel.vue'
 import NodeRoutePolicyPanel from '../components/NodeRoutePolicyPanel.vue'
+import {
+  diagnosticReasonLabel,
+  evidenceSourceLabel,
+  faultSegmentLabel,
+  runtimeHealthStatusLabel,
+  runtimeHealthStatusTone,
+  serviceKindLabel,
+  transportLabel,
+} from '../utils/nodeRuntimeHealth'
 import { DEFAULT_CONTROL_LINK_TIMEOUT_MS, type ControlLinkSubscription } from '../utils/zeroRoutePolicy'
 import OutputBlock from '../components/OutputBlock.vue'
 import PageAlert from '../components/PageAlert.vue'
@@ -834,8 +883,10 @@ const {
 const effectiveKernelState = computed<NodeKernelState | null>(() => {
   const base = kernelState.value || selectedNode.value?.kernel_state || null
   const node = selectedNode.value
+  const runtime = node?.runtime_health
   if (!node?.control_link_online) return base
   if (base && (
+    base.status === 'degraded' ||
     base.status === 'reconciling' ||
     base.status === 'publishing' ||
     base.status === 'rollback_failed' ||
@@ -843,6 +894,28 @@ const effectiveKernelState = computed<NodeKernelState | null>(() => {
     (base.status === 'unknown' && base.phase === 'outcome_unknown') ||
     (base.status === 'failed' && Boolean(base.last_error || base.phase === 'rolled_back' || (base.desired_version && base.desired_version !== base.installed_version)))
   )) return base
+  if (runtime && (runtime.status === 'degraded' || runtime.status === 'error')) {
+    return {
+      node_id: node.id,
+      phase: 'idle',
+      recommended_action: 'detect',
+      platform_os: '',
+      architecture: '',
+      libc: '',
+      desired_version: '',
+      desired_sha256: '',
+      installed_sha256: '',
+      desired_config_sha256: '',
+      applied_config_sha256: '',
+      ...(base || {}),
+      status: 'degraded',
+      service_status: 'active',
+      control_status: 'healthy',
+      installed_version: base?.installed_version || node.control_link_version || node.version || '',
+      last_error: runtime.summary || base?.last_error || '',
+      last_detected_at: runtime.checked_at || base?.last_detected_at || node.control_link_health_updated_at || node.control_link_connected_at,
+    }
+  }
   const version = base?.installed_version || node.control_link_version || node.version || ''
   if (base && base.status === 'healthy') {
     return version && !base.installed_version ? { ...base, installed_version: version } : base
@@ -1562,6 +1635,20 @@ onBeforeUnmount(stopKernelPolling)
 .credential-identity h2 { margin: 0; font-size: 14px; font-weight: 500; }
 .credential-identity code,.credential-identity > span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .node-connection-details { padding: 16px 20px; }
+.node-runtime-health-card { grid-column: 1 / -1; display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+.node-runtime-health-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.node-runtime-health-header strong { font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.node-runtime-health-summary { margin: 4px 0 0; font-size: 13px; color: var(--text-body); }
+.node-runtime-health-actions { display: flex; align-items: center; gap: 8px; }
+.node-runtime-health-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
+.node-runtime-health-facts > div { display: grid; gap: 3px; }
+.node-runtime-health-facts dt { font-size: 11px; color: var(--muted); }
+.node-runtime-health-facts dd { margin: 0; font-size: 12px; color: var(--text-strong); overflow-wrap: anywhere; }
+.node-runtime-route-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.node-runtime-route-item { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
+.node-runtime-route-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.node-runtime-route-head strong { color: var(--text-strong); }
+.node-runtime-route-detail { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text-secondary); }
 .node-load-summary { display: grid; gap: 14px; padding: 18px 20px; }
 .node-load-summary > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .node-load-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }

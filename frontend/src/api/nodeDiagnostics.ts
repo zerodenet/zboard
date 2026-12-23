@@ -3,32 +3,121 @@ import { API_BASE, getAuthToken } from './client'
 import { normalizeApiErrorPayload } from '../utils/apiError'
 import type { ControlLinkConnectOptions, ControlLinkSnapshot, NodeRoutePolicy } from '../utils/zeroRoutePolicy'
 
-export type NodeDiagnosticStatus = 'healthy' | 'error' | 'skipped'
+export type NodeDiagnosticStatus = 'healthy' | 'degraded' | 'error' | 'unknown' | 'stale' | 'pending' | 'skipped'
+export type NodeServiceKind = 'listener' | 'forward' | 'port_forward' | string
+export type NodeFaultSegment =
+  | 'local_listener'
+  | 'admission_capacity'
+  | 'external_reachability'
+  | 'control_plane'
+  | 'publication'
+  | 'unknown'
+  | ''
+
 export type NodeDiagnosticReason =
   | 'ssh_unavailable'
   | 'zero_unavailable'
   | 'listener_unavailable'
+  | 'listener_isolated'
+  | 'listener_recovering'
+  | 'listener_circuit_open'
+  | 'capacity_waiting'
+  | 'external_probe_failed'
+  | 'legacy_isolated_unknown'
+  | 'unverified_legacy_kernel'
+  | 'health_timeout'
+  | 'control_health_failed'
+  | 'no_runtime_evidence'
+  | 'stale_evidence'
+  | 'no_diagnostic_endpoints'
   | 'config_invalid'
   | 'publish_pending'
   | 'not_checked'
   | string
 
+export interface NodeExternalProbeResult {
+  status: 'reachable' | 'failed' | 'skipped' | string
+  reason?: string
+  checked_at?: string | null
+  latency_ms?: number | null
+  summary?: string
+}
+
+export interface NodeExternalProbeSummary {
+  attempted: boolean
+  status: 'healthy' | 'degraded' | 'skipped' | string
+  checked_at?: string | null
+  reachable_count: number
+  failed_count: number
+  skipped_count: number
+  summary?: string
+  auto_restart_policy?: 'never' | string
+}
+
 export interface NodeDiagnosticProtocol {
   name: string
+  service_kind?: NodeServiceKind
   protocol: string
+  transport?: 'tcp' | 'udp' | 'tcp+udp' | string
+  inbound_tag?: string
+  landing_name?: string
+  landing_protocol?: string
   status: NodeDiagnosticStatus
   reason?: NodeDiagnosticReason
+  fault_segment?: NodeFaultSegment
+  evidence_source?: string
+  checked_at?: string | null
+  next_step?: string
+  recovery_phase?: string
+  capacity_waiting?: boolean
+  external_probe?: NodeExternalProbeResult | null
+}
+
+export interface NodeRuntimeHealthSummary {
+  status: NodeDiagnosticStatus
+  reason?: NodeDiagnosticReason
+  summary: string
+  next_step?: string
+  evidence_source?: string
+  checked_at?: string | null
+  stale?: boolean
+  control_online: boolean
+  forwarding_ready?: boolean | null
+  isolated_inbounds?: number
+  missing_inbounds?: number
+  degraded_reasons?: string[]
+  legacy_isolation_without_details?: boolean
+  total_count: number
+  healthy_count: number
+  degraded_count: number
+  error_count: number
+  pending_count: number
+  unknown_count: number
+  external_probe?: NodeExternalProbeSummary | null
+  routes?: NodeDiagnosticProtocol[]
 }
 
 export interface NodeDiagnosticSnapshot {
   node_id: number
   source?: 'ssh' | 'connector' | 'control_link'
   status: NodeDiagnosticStatus
+  reason?: NodeDiagnosticReason
+  summary?: string
+  next_step?: string
+  evidence_source?: string
+  checked_at?: string | null
+  stale?: boolean
+  forwarding_ready?: boolean | null
+  isolated_inbounds?: number
+  missing_inbounds?: number
+  degraded_reasons?: string[]
+  legacy_isolation_without_details?: boolean
   checks: {
     ssh: NodeDiagnosticStatus
     zero: NodeDiagnosticStatus
   }
   control_link?: ControlLinkSnapshot | null
+  external_probe?: NodeExternalProbeSummary | null
   protocols: NodeDiagnosticProtocol[]
 }
 
@@ -329,11 +418,14 @@ function authHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : undefined
 }
 
-export async function runNodeDiagnostics(nodeId: number): Promise<NodeDiagnosticSnapshot> {
+export async function runNodeDiagnostics(
+  nodeId: number,
+  options: { include_external_probe?: boolean } = {},
+): Promise<NodeDiagnosticSnapshot> {
   try {
     const response = await axios.post(
       `${API_BASE}/nodes/${nodeId}/diagnostics`,
-      {},
+      options.include_external_probe ? { include_external_probe: true } : {},
       { timeout: 30_000, headers: authHeaders() },
     )
     return response.data?.data as NodeDiagnosticSnapshot

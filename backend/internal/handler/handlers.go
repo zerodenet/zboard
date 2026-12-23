@@ -362,6 +362,7 @@ type handlers struct {
 	sshTerminal             *sshTerminalRuntime
 	controlLinkOnce         sync.Once
 	controlLink             *zeroControlLinkHub
+	externalTCPProbe        func(ctx context.Context, address string, port int) (time.Duration, error)
 	maintenanceOnce         sync.Once
 	maintenanceHub          *maintenanceReportHub
 	releaseCacheOnce        sync.Once
@@ -788,6 +789,7 @@ type nodeListItem struct {
 	SSHJumpNodeID              *uint                        `json:"ssh_jump_node_id,omitempty"`
 	SSHVerifiedAt              *time.Time                   `json:"ssh_verified_at,omitempty"`
 	KernelState                *model.NodeKernelState       `json:"kernel_state,omitempty"`
+	RuntimeHealth              *nodeRuntimeHealthSummary    `json:"runtime_health,omitempty"`
 	Observation                networkcap.CounterEvidence   `json:"observation"`
 	EnabledProtocolCount       int64                        `json:"enabled_protocol_count"`
 	TrafficUsage               *networkcap.NodeTrafficUsage `json:"traffic_usage"`
@@ -941,6 +943,12 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		ServerError(w, err)
 		return
 	}
+	now := time.Now().UTC()
+	nodeIDs := make([]uint, 0, len(page.Items))
+	for _, item := range page.Items {
+		nodeIDs = append(nodeIDs, item.Node.ID)
+	}
+	diagTargetsByNode, _ := h.services.NetworkInventory.DiagnosticEndpointsByNodes(r.Context(), nodeIDs)
 	items := make([]nodeListItem, 0, len(page.Items))
 	for _, item := range page.Items {
 		row := newNodeListItem(nodeInventoryModel(item), item.EnabledProtocolCount, cutoff)
@@ -965,7 +973,8 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 			if link.ControlLink != nil {
 				row.ControlLinkPhase = link.ControlLink.Phase
 			}
-			row.KernelState = enrichModelKernelStateFromControlLink(row.KernelState, row.ID, item.Node.Version, link)
+			row.RuntimeHealth = synthesizeNodeRuntimeHealth(row.ID, diagTargetsByNode[row.ID], link, hub.LastDiagnostic(row.ID), now)
+			row.KernelState = enrichModelKernelStateWithRuntimeHealth(row.KernelState, row.ID, item.Node.Version, link, row.RuntimeHealth)
 		}
 		items = append(items, row)
 	}
@@ -999,7 +1008,8 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 		detail.ManagementCapabilities.KernelCapabilities = caps
 	}
 	if caps.SupportsControlLink {
-		link := h.controlLinkHub().Status(detail.ID)
+		hub := h.controlLinkHub()
+		link := hub.Status(detail.ID)
 		detail.ControlLinkOnline = link.Online
 		detail.ControlLinkConnectedAt = link.ConnectedAt
 		detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
@@ -1016,13 +1026,27 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 		if link.ControlLink != nil {
 			detail.ControlLinkPhase = link.ControlLink.Phase
 		}
-		detail.KernelState = enrichModelKernelStateFromControlLink(detail.KernelState, detail.ID, detail.Version, link)
+		diagTargets, _ := h.services.NetworkInventory.DiagnosticEndpoints(r.Context(), detail.ID)
+		detail.RuntimeHealth = synthesizeNodeRuntimeHealth(detail.ID, diagTargets, link, hub.LastDiagnostic(detail.ID), time.Now().UTC())
+		detail.KernelState = enrichModelKernelStateWithRuntimeHealth(detail.KernelState, detail.ID, detail.Version, link, detail.RuntimeHealth)
 	}
 	OK(w, detail)
 }
 
 func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID uint, nodeVersion string, link zeroControlLinkStatus) *model.NodeKernelState {
-	if !link.Online {
+	var runtimeHealth *nodeRuntimeHealthSummary
+	if link.Online && link.Health != nil {
+		ts := time.Now().UTC()
+		if link.HealthUpdatedAt != nil {
+			ts = *link.HealthUpdatedAt
+		}
+		runtimeHealth = synthesizeNodeRuntimeHealth(nodeID, nil, link, nil, ts)
+	}
+	return enrichModelKernelStateWithRuntimeHealth(state, nodeID, nodeVersion, link, runtimeHealth)
+}
+
+func enrichModelKernelStateWithRuntimeHealth(state *model.NodeKernelState, nodeID uint, nodeVersion string, link zeroControlLinkStatus, runtimeHealth *nodeRuntimeHealthSummary) *model.NodeKernelState {
+	if !link.Online && runtimeHealth == nil {
 		return state
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(link.Version), "v")
@@ -1030,6 +1054,9 @@ func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID 
 		ver = strings.TrimPrefix(strings.TrimSpace(nodeVersion), "v")
 	}
 	seenAt := link.HealthUpdatedAt
+	if seenAt == nil && runtimeHealth != nil {
+		seenAt = runtimeHealth.CheckedAt
+	}
 	if seenAt == nil {
 		seenAt = link.ConnectedAt
 	}
@@ -1047,10 +1074,55 @@ func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID 
 	}
 	// Never mask an active/unresolved maintenance lock (`rollback_failed`, `outcome_unknown`,
 	// `reconciling`, `publishing`, `apply_failed`) or an explicit failed upgrade
-	// (where the old version may still be running) as healthy simply because a
-	// control link session happens to be online.
-	preserveFailure := copyState.Status == "failed" && (strings.TrimSpace(copyState.LastError) != "" || copyState.Phase == "rolled_back" || (copyState.DesiredVersion != "" && copyState.DesiredVersion != copyState.InstalledVersion))
-	if preserveFailure {
+	// (where the old version may still be running) simply because a control link
+	// session happens to be online.
+	preserveMaintenanceFailure := copyState.ActiveOperationID != nil ||
+		copyState.Status == "reconciling" ||
+		copyState.Status == "publishing" ||
+		copyState.Status == "rollback_failed" ||
+		copyState.Status == "apply_failed" ||
+		(copyState.Status == "unknown" && copyState.Phase == "outcome_unknown") ||
+		(copyState.Status == "failed" && (strings.TrimSpace(copyState.LastError) != "" || copyState.Phase == "rolled_back" || (copyState.DesiredVersion != "" && copyState.DesiredVersion != copyState.InstalledVersion)))
+	if preserveMaintenanceFailure {
+		if link.Online {
+			copyState.ServiceStatus = "active"
+			copyState.ControlStatus = "healthy"
+		}
+		if seenAt != nil && (copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt)) {
+			copyState.LastDetectedAt = seenAt
+		}
+		return &copyState
+	}
+
+	// Live or cached runtime health explicitly reporting degraded/error listeners,
+	// isolated inbounds, or capacity pressure MUST override any optimistic healthy state.
+	if runtimeHealth != nil && (runtimeHealth.Status == nodeDiagnosticDegraded || runtimeHealth.Status == nodeDiagnosticError) {
+		copyState.Status = "degraded"
+		copyState.Phase = "idle"
+		if link.Online {
+			copyState.ServiceStatus = "active"
+			copyState.ControlStatus = "healthy"
+		}
+		if runtimeHealth.ForwardingReady != nil && !*runtimeHealth.ForwardingReady && !link.Online {
+			copyState.ControlStatus = "unavailable"
+		}
+		if strings.TrimSpace(runtimeHealth.Summary) != "" {
+			copyState.LastError = runtimeHealth.Summary
+		}
+		if seenAt != nil && (copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt)) {
+			copyState.LastDetectedAt = seenAt
+		}
+		return &copyState
+	}
+
+	if !link.Online {
+		return &copyState
+	}
+
+	// Never let an online control link heartbeat or stale/unverified sample clear
+	// an existing degraded alert without fresh valid healthy evidence.
+	hasConfirmedHealthyEvidence := runtimeHealth != nil && runtimeHealth.Status == nodeDiagnosticHealthy && !runtimeHealth.Stale
+	if copyState.Status == "degraded" && !hasConfirmedHealthyEvidence {
 		copyState.ServiceStatus = "active"
 		copyState.ControlStatus = "healthy"
 		if seenAt != nil && (copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt)) {
@@ -1058,27 +1130,34 @@ func enrichModelKernelStateFromControlLink(state *model.NodeKernelState, nodeID 
 		}
 		return &copyState
 	}
-	if copyState.ActiveOperationID == nil &&
-		copyState.Status != "reconciling" &&
-		copyState.Status != "publishing" &&
-		copyState.Status != "rollback_failed" &&
-		copyState.Status != "apply_failed" &&
-		!(copyState.Status == "unknown" && copyState.Phase == "outcome_unknown") {
-		copyState.Status = "healthy"
-		copyState.Phase = "idle"
-		if copyState.RecommendedAction == "" || copyState.RecommendedAction == "detect" || copyState.RecommendedAction == "install" || copyState.RecommendedAction == "repair" || copyState.RecommendedAction == "retry" {
-			copyState.RecommendedAction = "check_release"
-		}
+
+	// If we have an explicit unknown/stale runtime health with published routes
+	// (e.g., old kernel without per-inbound details or expired evidence), keep
+	// control_status=healthy while avoiding claiming fresh data-plane health when
+	// previously degraded or stale.
+	if runtimeHealth != nil && runtimeHealth.Stale {
 		copyState.ServiceStatus = "active"
 		copyState.ControlStatus = "healthy"
-		copyState.LastError = ""
-		if seenAt != nil {
-			if copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt) {
-				copyState.LastDetectedAt = seenAt
-			}
-			if copyState.LastHealthyAt == nil || copyState.LastHealthyAt.Before(*seenAt) {
-				copyState.LastHealthyAt = seenAt
-			}
+		if seenAt != nil && (copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt)) {
+			copyState.LastDetectedAt = seenAt
+		}
+		return &copyState
+	}
+
+	copyState.Status = "healthy"
+	copyState.Phase = "idle"
+	if copyState.RecommendedAction == "" || copyState.RecommendedAction == "detect" || copyState.RecommendedAction == "install" || copyState.RecommendedAction == "repair" || copyState.RecommendedAction == "retry" {
+		copyState.RecommendedAction = "check_release"
+	}
+	copyState.ServiceStatus = "active"
+	copyState.ControlStatus = "healthy"
+	copyState.LastError = ""
+	if seenAt != nil {
+		if copyState.LastDetectedAt == nil || copyState.LastDetectedAt.Before(*seenAt) {
+			copyState.LastDetectedAt = seenAt
+		}
+		if copyState.LastHealthyAt == nil || copyState.LastHealthyAt.Before(*seenAt) {
+			copyState.LastHealthyAt = seenAt
 		}
 	}
 	return &copyState

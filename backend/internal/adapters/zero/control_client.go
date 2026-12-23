@@ -95,6 +95,54 @@ type ControlLinkSnapshot struct {
 	NextBackoffMS        *uint64                  `json:"next_backoff_ms,omitempty"`
 }
 
+// ControlInboundListenerFailure mirrors Zero's redacted
+// `InboundListenerFailureSnapshot` on `HealthSnapshot.inbound_listeners`.
+type ControlInboundListenerFailure struct {
+	Operation      string `json:"operation,omitempty"`
+	Stage          string `json:"stage,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Impact         string `json:"impact,omitempty"`
+	IOKind         string `json:"io_kind,omitempty"`
+	OSError        *int32 `json:"os_error,omitempty"`
+	Summary        string `json:"summary,omitempty"`
+	RecordedAtUnix uint64 `json:"recorded_at_unix_ms,omitempty"`
+}
+
+// ControlInboundListenerRecovery mirrors Zero's bounded automatic recovery
+// state (`InboundListenerRecoverySnapshot`) for an inbound listener.
+type ControlInboundListenerRecovery struct {
+	Phase         string  `json:"phase,omitempty"`
+	Attempts      uint32  `json:"attempts,omitempty"`
+	MaxAttempts   uint32  `json:"max_attempts,omitempty"`
+	RecoveryCount uint64  `json:"recovery_count,omitempty"`
+	NextRetryUnix *uint64 `json:"next_retry_at_unix_ms,omitempty"`
+	RecoveredUnix *uint64 `json:"recovered_at_unix_ms,omitempty"`
+	LastError     string  `json:"last_error,omitempty"`
+}
+
+// ControlInboundListenerHealth mirrors Zero's per-inbound listener health
+// snapshot (`HealthSnapshot.inbound_listeners`, introduced in Core #149).
+type ControlInboundListenerHealth struct {
+	Tag                     string                          `json:"tag"`
+	Protocol                string                          `json:"protocol,omitempty"`
+	Transport               string                          `json:"transport,omitempty"`
+	ListenAddress           string                          `json:"listen_address,omitempty"`
+	ListenPort              uint16                          `json:"listen_port,omitempty"`
+	State                   string                          `json:"state,omitempty"`
+	Ready                   *bool                           `json:"ready,omitempty"`
+	Isolated                bool                            `json:"isolated,omitempty"`
+	Missing                 bool                            `json:"missing,omitempty"`
+	InstanceComponent       *uint64                         `json:"instance_component,omitempty"`
+	InstanceGeneration      *uint64                         `json:"instance_generation,omitempty"`
+	LastFailure             *ControlInboundListenerFailure  `json:"last_failure,omitempty"`
+	Recovery                *ControlInboundListenerRecovery `json:"recovery,omitempty"`
+	CapacityWaiting         bool                            `json:"capacity_waiting,omitempty"`
+	CapacityWaitCount       uint64                          `json:"capacity_wait_count,omitempty"`
+	CapacityWaitSinceUnixMS *uint64                         `json:"capacity_wait_since_unix_ms,omitempty"`
+	RetainedFailures        int                             `json:"retained_failures,omitempty"`
+	UnhandedOffFailures     int                             `json:"unhanded_off_failures,omitempty"`
+}
+
 // ControlHealth holds the structured result of Zero's native `health` query
 // across both zero.api.v1 and zero.api.v2.
 type ControlHealth struct {
@@ -104,9 +152,144 @@ type ControlHealth struct {
 	EngineBuildID  string `json:"engine_build_id"`
 	BinarySHA256   string `json:"binary_sha256,omitempty"`
 	// ConfigRevision is populated on zero.api.v1 and intentionally omitted on zero.api.v2.
-	ConfigRevision uint64               `json:"config_revision"`
-	Healthy        *bool                `json:"healthy,omitempty"`
-	ControlLink    *ControlLinkSnapshot `json:"control_link,omitempty"`
+	ConfigRevision     uint64                         `json:"config_revision"`
+	ConfigGeneration   *uint64                        `json:"config_generation,omitempty"`
+	Healthy            *bool                          `json:"healthy,omitempty"`
+	ProcessAlive       *bool                          `json:"process_alive,omitempty"`
+	ForwardingReady    *bool                          `json:"forwarding_ready,omitempty"`
+	DegradedReasons    []string                       `json:"degraded_reasons,omitempty"`
+	IsolatedComponents int                            `json:"isolated_components,omitempty"`
+	IsolatedInbounds   int                            `json:"isolated_inbounds,omitempty"`
+	MissingInbounds    int                            `json:"missing_inbounds,omitempty"`
+	PendingCleanup     bool                           `json:"pending_cleanup,omitempty"`
+	InboundListeners   []ControlInboundListenerHealth `json:"inbound_listeners,omitempty"`
+	ControlLink        *ControlLinkSnapshot           `json:"control_link,omitempty"`
+}
+
+func (l ControlInboundListenerHealth) NormalizedState() string {
+	return strings.ToLower(strings.TrimSpace(l.State))
+}
+
+func (l ControlInboundListenerHealth) IsListeningReady() bool {
+	if l.Isolated || l.Missing {
+		return false
+	}
+	switch l.NormalizedState() {
+	case "isolated", "missing", "recovering", "circuit_open", "starting":
+		return false
+	case "ready":
+		if l.Ready != nil {
+			return *l.Ready
+		}
+		return true
+	}
+	if l.Ready != nil {
+		return *l.Ready
+	}
+	return true
+}
+
+func (h ControlHealth) Clone() ControlHealth {
+	out := h
+	if h.ConfigGeneration != nil {
+		v := *h.ConfigGeneration
+		out.ConfigGeneration = &v
+	}
+	if h.Healthy != nil {
+		v := *h.Healthy
+		out.Healthy = &v
+	}
+	if h.ProcessAlive != nil {
+		v := *h.ProcessAlive
+		out.ProcessAlive = &v
+	}
+	if h.ForwardingReady != nil {
+		v := *h.ForwardingReady
+		out.ForwardingReady = &v
+	}
+	if len(h.DegradedReasons) > 0 {
+		out.DegradedReasons = append([]string(nil), h.DegradedReasons...)
+	}
+	if len(h.InboundListeners) > 0 {
+		out.InboundListeners = make([]ControlInboundListenerHealth, len(h.InboundListeners))
+		for i, item := range h.InboundListeners {
+			copied := item
+			if item.Ready != nil {
+				v := *item.Ready
+				copied.Ready = &v
+			}
+			if item.InstanceComponent != nil {
+				v := *item.InstanceComponent
+				copied.InstanceComponent = &v
+			}
+			if item.InstanceGeneration != nil {
+				v := *item.InstanceGeneration
+				copied.InstanceGeneration = &v
+			}
+			if item.CapacityWaitSinceUnixMS != nil {
+				v := *item.CapacityWaitSinceUnixMS
+				copied.CapacityWaitSinceUnixMS = &v
+			}
+			if item.LastFailure != nil {
+				f := *item.LastFailure
+				if item.LastFailure.OSError != nil {
+					v := *item.LastFailure.OSError
+					f.OSError = &v
+				}
+				copied.LastFailure = &f
+			}
+			if item.Recovery != nil {
+				r := *item.Recovery
+				if item.Recovery.NextRetryUnix != nil {
+					v := *item.Recovery.NextRetryUnix
+					r.NextRetryUnix = &v
+				}
+				if item.Recovery.RecoveredUnix != nil {
+					v := *item.Recovery.RecoveredUnix
+					r.RecoveredUnix = &v
+				}
+				copied.Recovery = &r
+			}
+			out.InboundListeners[i] = copied
+		}
+	}
+	if h.ControlLink != nil {
+		copied := *h.ControlLink
+		if h.ControlLink.ActiveSubscription != nil {
+			subCopy := *h.ControlLink.ActiveSubscription
+			if h.ControlLink.ActiveSubscription.Events != nil {
+				subCopy.Events = append([]string(nil), h.ControlLink.ActiveSubscription.Events...)
+			}
+			copied.ActiveSubscription = &subCopy
+		}
+		if h.ControlLink.ConnectedSinceUnixMS != nil {
+			v := *h.ControlLink.ConnectedSinceUnixMS
+			copied.ConnectedSinceUnixMS = &v
+		}
+		if h.ControlLink.NextBackoffMS != nil {
+			v := *h.ControlLink.NextBackoffMS
+			copied.NextBackoffMS = &v
+		}
+		out.ControlLink = &copied
+	}
+	return out
+}
+
+func (h ControlHealth) HasInboundListenerDetails() bool {
+	return len(h.InboundListeners) > 0
+}
+
+func (h ControlHealth) HasLegacyIsolationWithoutDetails() bool {
+	return (h.IsolatedInbounds > 0 || h.MissingInbounds > 0) && len(h.InboundListeners) == 0
+}
+
+func (h ControlHealth) HasCapacityPressure() bool {
+	for _, listener := range h.InboundListeners {
+		if listener.CapacityWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseControlHealthAnnouncement parses a proactive `id: null` `ApiResponse`
@@ -238,8 +421,19 @@ func (h ControlHealth) IsHealthy() bool {
 	if h.CoreInstanceID == "" {
 		return false
 	}
-	if h.Healthy != nil {
-		return *h.Healthy
+	if h.Healthy != nil && !*h.Healthy {
+		return false
+	}
+	if h.ForwardingReady != nil && !*h.ForwardingReady {
+		return false
+	}
+	if h.IsolatedComponents > 0 || h.IsolatedInbounds > 0 || h.MissingInbounds > 0 || len(h.DegradedReasons) > 0 {
+		return false
+	}
+	for _, listener := range h.InboundListeners {
+		if !listener.IsListeningReady() {
+			return false
+		}
 	}
 	return true
 }

@@ -3254,6 +3254,37 @@ paths:
                       data: { $ref: "#/components/schemas/NodeDeviceLoad" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/diagnostics:
+    post:
+      operationId: runNodeDiagnostics
+      tags: [nodes, admin]
+      summary: Run read-only listener and forwarding diagnostics on a node
+      description: Admin only. Checks published protocol landings, managed forward entries, and port forwards via reverse control link health first and on-demand SSH verification when needed. Never returns raw host logs, credentials, or full listener tables.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                include_external_probe:
+                  type: boolean
+                  default: false
+                  description: Optionally run bounded external TCP reachability probes separately from local listener checks without triggering restarts.
+      responses:
+        "200":
+          description: Read-only runtime diagnostic snapshot
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiResponse"
+                  - properties:
+                      data: { $ref: "#/components/schemas/NodeDiagnosticSnapshot" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/diagnostics/trace-route:
     post:
       operationId: traceNodeRoute
@@ -8123,6 +8154,7 @@ components:
         ssh_jump_node_id: { type: integer, format: int64, minimum: 1 }
         ssh_verified_at: { type: string, format: date-time, nullable: true }
         kernel_state: { type: object, nullable: true }
+        runtime_health: { $ref: "#/components/schemas/NodeRuntimeHealthSummary" }
         traffic_usage:
           description: Cumulative Zero upstream and downstream bytes. Null until the first applied sample.
           anyOf:
@@ -8144,6 +8176,98 @@ components:
         used_bytes: { type: integer, format: int64, minimum: 0 }
         sampled_at: { type: string, format: date-time }
         reset_at: { type: string, format: date-time }
+    NodeExternalProbeResult:
+      type: object
+      properties:
+        status: { type: string, enum: [reachable, failed, skipped] }
+        reason: { type: string }
+        checked_at: { type: string, format: date-time, nullable: true }
+        latency_ms: { type: integer, format: int64, nullable: true }
+        summary: { type: string }
+    NodeExternalProbeSummary:
+      type: object
+      properties:
+        attempted: { type: boolean }
+        status: { type: string, enum: [healthy, degraded, skipped] }
+        checked_at: { type: string, format: date-time, nullable: true }
+        reachable_count: { type: integer, minimum: 0 }
+        failed_count: { type: integer, minimum: 0 }
+        skipped_count: { type: integer, minimum: 0 }
+        summary: { type: string }
+        auto_restart_policy: { type: string, enum: [never] }
+    NodeDiagnosticRoute:
+      type: object
+      properties:
+        name: { type: string }
+        service_kind: { type: string, enum: [listener, forward, port_forward] }
+        protocol: { type: string }
+        transport: { type: string, enum: [tcp, udp, tcp+udp] }
+        inbound_tag: { type: string }
+        landing_name: { type: string }
+        landing_protocol: { type: string }
+        status: { type: string, enum: [healthy, degraded, error, unknown, stale, pending] }
+        reason: { type: string }
+        fault_segment: { type: string, enum: [local_listener, admission_capacity, external_reachability, control_plane, publication, unknown, ""] }
+        evidence_source: { type: string }
+        checked_at: { type: string, format: date-time, nullable: true }
+        next_step: { type: string }
+        recovery_phase: { type: string }
+        capacity_waiting: { type: boolean }
+        external_probe: { $ref: "#/components/schemas/NodeExternalProbeResult" }
+    NodeRuntimeHealthSummary:
+      type: object
+      nullable: true
+      properties:
+        status: { type: string, enum: [healthy, degraded, error, unknown, stale] }
+        reason: { type: string }
+        summary: { type: string }
+        next_step: { type: string }
+        evidence_source: { type: string }
+        checked_at: { type: string, format: date-time, nullable: true }
+        stale: { type: boolean }
+        control_online: { type: boolean }
+        forwarding_ready: { type: boolean, nullable: true }
+        isolated_inbounds: { type: integer, minimum: 0 }
+        missing_inbounds: { type: integer, minimum: 0 }
+        degraded_reasons: { type: array, items: { type: string } }
+        legacy_isolation_without_details: { type: boolean }
+        total_count: { type: integer, minimum: 0 }
+        healthy_count: { type: integer, minimum: 0 }
+        degraded_count: { type: integer, minimum: 0 }
+        error_count: { type: integer, minimum: 0 }
+        pending_count: { type: integer, minimum: 0 }
+        unknown_count: { type: integer, minimum: 0 }
+        external_probe: { $ref: "#/components/schemas/NodeExternalProbeSummary" }
+        routes:
+          type: array
+          items: { $ref: "#/components/schemas/NodeDiagnosticRoute" }
+    NodeDiagnosticSnapshot:
+      type: object
+      properties:
+        node_id: { type: integer, format: int64 }
+        source: { type: string, enum: [control_link, ssh, connector] }
+        status: { type: string, enum: [healthy, degraded, error, unknown, stale] }
+        reason: { type: string }
+        summary: { type: string }
+        next_step: { type: string }
+        evidence_source: { type: string }
+        checked_at: { type: string, format: date-time, nullable: true }
+        stale: { type: boolean }
+        forwarding_ready: { type: boolean, nullable: true }
+        isolated_inbounds: { type: integer, minimum: 0 }
+        missing_inbounds: { type: integer, minimum: 0 }
+        degraded_reasons: { type: array, items: { type: string } }
+        legacy_isolation_without_details: { type: boolean }
+        checks:
+          type: object
+          properties:
+            ssh: { type: string }
+            zero: { type: string }
+        control_link: { $ref: "#/components/schemas/ControlLinkSnapshot" }
+        external_probe: { $ref: "#/components/schemas/NodeExternalProbeSummary" }
+        protocols:
+          type: array
+          items: { $ref: "#/components/schemas/NodeDiagnosticRoute" }
     ControlLinkSnapshot:
       type: object
       nullable: true

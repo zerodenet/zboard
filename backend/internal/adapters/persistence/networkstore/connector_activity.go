@@ -62,15 +62,18 @@ func (s ConnectorActivity) TouchControlLink(ctx context.Context, nodeID uint, at
 		return err
 	}
 	if state.ActiveOperationID != nil ||
+		state.Status == "degraded" ||
+		state.Status == "failed" ||
 		state.Status == "reconciling" ||
 		state.Status == "publishing" ||
 		state.Status == "rollback_failed" ||
 		state.Status == "apply_failed" ||
 		(state.Status == "unknown" && state.Phase == "outcome_unknown") {
+		updates := map[string]any{"last_detected_at": at}
 		if ver != "" && state.InstalledVersion == "" {
-			return s.DB.WithContext(ctx).Model(&state).Update("installed_version", ver).Error
+			updates["installed_version"] = ver
 		}
-		return nil
+		return s.DB.WithContext(ctx).Model(&state).Updates(updates).Error
 	}
 	stateUpdates := map[string]any{
 		"status":             "healthy",

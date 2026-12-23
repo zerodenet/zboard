@@ -44,6 +44,7 @@ type zeroControlLinkStatus struct {
 	CoreInstanceID             string
 	Version                    string
 	Healthy                    *bool
+	Health                     *zeroadapter.ControlHealth
 	ConfigRevision             uint64
 	HealthAnnounced            bool
 	HealthUpdatedAt            *time.Time
@@ -57,6 +58,7 @@ type zeroControlLinkHub struct {
 	sessions     map[uint]*zeroControlLinkSession
 	applied      map[uint]zeroControlLinkApplied
 	capabilities map[uint]zeroControlLinkCapability
+	diagnostics  map[uint]nodeDiagnosticSnapshot
 }
 
 func newZeroControlLinkHub() *zeroControlLinkHub {
@@ -64,6 +66,7 @@ func newZeroControlLinkHub() *zeroControlLinkHub {
 		sessions:     make(map[uint]*zeroControlLinkSession),
 		applied:      make(map[uint]zeroControlLinkApplied),
 		capabilities: make(map[uint]zeroControlLinkCapability),
+		diagnostics:  make(map[uint]nodeDiagnosticSnapshot),
 	}
 }
 
@@ -101,6 +104,42 @@ func (hub *zeroControlLinkHub) Status(nodeID uint) zeroControlLinkStatus {
 		return zeroControlLinkStatus{}
 	}
 	return session.Status()
+}
+
+func (hub *zeroControlLinkHub) RecordDiagnostic(nodeID uint, snapshot nodeDiagnosticSnapshot) {
+	if nodeID == 0 {
+		return
+	}
+	copied := cloneNodeDiagnosticSnapshot(snapshot)
+	hub.mu.Lock()
+	if hub.diagnostics == nil {
+		hub.diagnostics = make(map[uint]nodeDiagnosticSnapshot)
+	}
+	hub.diagnostics[nodeID] = copied
+	hub.mu.Unlock()
+}
+
+func (hub *zeroControlLinkHub) LastDiagnostic(nodeID uint) *nodeDiagnosticSnapshot {
+	if nodeID == 0 {
+		return nil
+	}
+	hub.mu.RLock()
+	snap, ok := hub.diagnostics[nodeID]
+	hub.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	copied := cloneNodeDiagnosticSnapshot(snap)
+	return &copied
+}
+
+func (hub *zeroControlLinkHub) ClearDiagnostic(nodeID uint) {
+	if nodeID == 0 {
+		return
+	}
+	hub.mu.Lock()
+	delete(hub.diagnostics, nodeID)
+	hub.mu.Unlock()
 }
 
 func (hub *zeroControlLinkHub) SupportsMaintenanceNotify(nodeID uint) bool {
@@ -299,6 +338,7 @@ type zeroControlLinkSession struct {
 	kernelVersion              string
 	coreInstanceID             string
 	healthy                    *bool
+	lastHealth                 *zeroadapter.ControlHealth
 	configRevision             uint64
 	healthAnnounced            bool
 	healthUpdatedAt            *time.Time
@@ -386,48 +426,47 @@ func (s *zeroControlLinkSession) RefreshCapabilities(ctx context.Context) (zeroa
 	return caps, nil
 }
 
+func (s *zeroControlLinkSession) HasHealth() bool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.lastHealth != nil
+}
+
 func (s *zeroControlLinkSession) RecordHealth(health zeroadapter.ControlHealth, announced bool) {
-	now := time.Now().UTC()
+	s.RecordHealthAt(health, announced, time.Now().UTC())
+}
+
+func (s *zeroControlLinkSession) RecordHealthAt(health zeroadapter.ControlHealth, announced bool, now time.Time) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	cloned := health.Clone()
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
-	if health.APIID != "" {
-		s.apiID = health.APIID
+	if cloned.APIID != "" {
+		s.apiID = cloned.APIID
 	}
-	if v := strings.TrimSpace(health.EngineBuildID); v != "" {
+	if v := strings.TrimSpace(cloned.EngineBuildID); v != "" {
 		s.kernelVersion = v
-	} else if v := strings.TrimSpace(health.Version); v != "" {
+	} else if v := strings.TrimSpace(cloned.Version); v != "" {
 		s.kernelVersion = v
 	}
-	if health.CoreInstanceID != "" {
-		s.coreInstanceID = health.CoreInstanceID
+	if cloned.CoreInstanceID != "" {
+		s.coreInstanceID = cloned.CoreInstanceID
 	}
-	if health.ConfigRevision > 0 {
-		s.configRevision = health.ConfigRevision
+	if cloned.ConfigRevision > 0 {
+		s.configRevision = cloned.ConfigRevision
 	}
-	hVal := health.IsHealthy()
+	hVal := cloned.IsHealthy()
 	s.healthy = &hVal
+	s.lastHealth = &cloned
 	if announced {
 		s.healthAnnounced = true
 	}
-	s.healthUpdatedAt = &now
-	if health.ControlLink != nil {
-		copied := *health.ControlLink
-		if health.ControlLink.ActiveSubscription != nil {
-			subCopy := *health.ControlLink.ActiveSubscription
-			if health.ControlLink.ActiveSubscription.Events != nil {
-				subCopy.Events = append([]string(nil), health.ControlLink.ActiveSubscription.Events...)
-			}
-			copied.ActiveSubscription = &subCopy
-		}
-		if health.ControlLink.ConnectedSinceUnixMS != nil {
-			v := *health.ControlLink.ConnectedSinceUnixMS
-			copied.ConnectedSinceUnixMS = &v
-		}
-		if health.ControlLink.NextBackoffMS != nil {
-			v := *health.ControlLink.NextBackoffMS
-			copied.NextBackoffMS = &v
-		}
-		s.controlLink = &copied
+	ts := now.UTC()
+	s.healthUpdatedAt = &ts
+	if cloned.ControlLink != nil {
+		s.controlLink = cloned.ControlLink
 	}
 }
 
@@ -450,6 +489,10 @@ func (s *zeroControlLinkSession) Status() zeroControlLinkStatus {
 	if s.healthy != nil {
 		v := *s.healthy
 		status.Healthy = &v
+	}
+	if s.lastHealth != nil {
+		cloned := s.lastHealth.Clone()
+		status.Health = &cloned
 	}
 	if s.healthUpdatedAt != nil {
 		t := *s.healthUpdatedAt
@@ -776,6 +819,15 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 		recCtx, recCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer recCancel()
 		_ = h.reconcilePendingMaintenanceForNode(recCtx, eventNode.ID)
+		// If the kernel did not announce health on connect, capture one bounded
+		// initial health snapshot so node list/detail reflect per-inbound state.
+		if !session.HasHealth() && !session.IsClosed() {
+			healthCtx, healthCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if health, err := session.Client().HealthContext(healthCtx); err == nil {
+				session.RecordHealth(health, false)
+			}
+			healthCancel()
+		}
 	}()
 
 	onHealth := func(health zeroadapter.ControlHealth) {

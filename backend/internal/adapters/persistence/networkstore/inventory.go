@@ -3,6 +3,7 @@ package networkstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -219,11 +220,202 @@ func (s Inventory) Endpoint(ctx context.Context, id uint) (network.ProtocolEndpo
 }
 
 func (s Inventory) NodeDiagnosticEndpoints(ctx context.Context, nodeID uint) ([]network.NodeDiagnosticEndpoint, error) {
-	var rows []network.NodeDiagnosticEndpoint
-	err := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{}).
-		Select("id, node_id, name, protocol, port").Where("node_id = ? AND is_active = ? AND service_kind <> ?", nodeID, true, "forward").
-		Order("sort_order asc, id asc").Scan(&rows).Error
-	return rows, err
+	byNode, err := s.NodeDiagnosticEndpointsByNodes(ctx, []uint{nodeID})
+	if err != nil {
+		return nil, err
+	}
+	rows := byNode[nodeID]
+	if rows == nil {
+		return []network.NodeDiagnosticEndpoint{}, nil
+	}
+	return rows, nil
+}
+
+func (s Inventory) NodeDiagnosticEndpointsByNodes(ctx context.Context, nodeIDs []uint) (map[uint][]network.NodeDiagnosticEndpoint, error) {
+	result := make(map[uint][]network.NodeDiagnosticEndpoint, len(nodeIDs))
+	if len(nodeIDs) == 0 {
+		return result, nil
+	}
+
+	// Track per-node pending publication state and latest confirmed publish timestamp
+	// so newly created/edited unpublished changes are not misreported as missing local
+	// listeners while already-published entries on the same node remain strictly checked.
+	pendingNode := make(map[uint]bool, len(nodeIDs))
+	if s.DB.Migrator().HasTable(&model.NodeConfigPublish{}) {
+		var pendingIDs []uint
+		if err := s.DB.WithContext(ctx).Model(&model.NodeConfigPublish{}).
+			Where("node_id IN ? AND phase <> ?", nodeIDs, "connections").
+			Distinct("node_id").Pluck("node_id", &pendingIDs).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range pendingIDs {
+			pendingNode[id] = true
+		}
+	}
+	if s.DB.Migrator().HasTable(&model.NodeKernelState{}) {
+		var states []struct {
+			NodeID              uint
+			DesiredConfigSHA256 string
+			AppliedConfigSHA256 string
+		}
+		if err := s.DB.WithContext(ctx).Model(&model.NodeKernelState{}).
+			Select("node_id, desired_config_sha256, applied_config_sha256").
+			Where("node_id IN ?", nodeIDs).Scan(&states).Error; err != nil {
+			return nil, err
+		}
+		for _, st := range states {
+			desired := strings.TrimSpace(st.DesiredConfigSHA256)
+			applied := strings.TrimSpace(st.AppliedConfigSHA256)
+			if desired != "" && desired != applied {
+				pendingNode[st.NodeID] = true
+			}
+		}
+	}
+	lastPublishedAt := make(map[uint]time.Time, len(nodeIDs))
+	if s.DB.Migrator().HasTable(&model.ProtocolDeployment{}) {
+		var depRows []struct {
+			NodeID     uint
+			FinishedAt *time.Time
+		}
+		if err := s.DB.WithContext(ctx).Model(&model.ProtocolDeployment{}).
+			Select("node_id, MAX(COALESCE(finished_at, updated_at)) AS finished_at").
+			Where("node_id IN ? AND status = ?", nodeIDs, "succeeded").
+			Group("node_id").Scan(&depRows).Error; err != nil {
+			return nil, err
+		}
+		for _, dep := range depRows {
+			if dep.FinishedAt != nil && !dep.FinishedAt.IsZero() {
+				lastPublishedAt[dep.NodeID] = dep.FinishedAt.UTC()
+			}
+		}
+	}
+
+	isItemPending := func(nodeID uint, createdAt, updatedAt time.Time) bool {
+		if !pendingNode[nodeID] {
+			return false
+		}
+		publishedAt, ok := lastPublishedAt[nodeID]
+		if !ok {
+			return true
+		}
+		return updatedAt.UTC().After(publishedAt) || createdAt.UTC().After(publishedAt)
+	}
+
+	// 1. Active protocol landing endpoints hosted on these nodes.
+	var listeners []model.ProtocolEndpoint
+	if err := s.DB.WithContext(ctx).Model(&model.ProtocolEndpoint{}).
+		Select("id, node_id, name, protocol, port, public_port, created_at, updated_at").
+		Where("node_id IN ? AND is_active = ? AND service_kind <> ?", nodeIDs, true, "forward").
+		Order("sort_order asc, id asc").Find(&listeners).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range listeners {
+		proto := strings.ToLower(strings.TrimSpace(row.Protocol))
+		result[row.NodeID] = append(result[row.NodeID], network.NodeDiagnosticEndpoint{
+			ID:             row.ID,
+			NodeID:         row.NodeID,
+			Name:           strings.TrimSpace(row.Name),
+			ServiceKind:    "listener",
+			InboundTag:     fmt.Sprintf("endpoint-%d", row.ID),
+			Protocol:       proto,
+			Transport:      diagnosticProtocolTransport(proto),
+			Port:           row.Port,
+			PublicPort:     row.PublicPort,
+			PendingPublish: isItemPending(row.NodeID, row.CreatedAt, row.UpdatedAt),
+		})
+	}
+
+	// 2. Active managed forward entries whose landing endpoint and landing node are
+	// active/enabled (matching runtime_configuration.go's appendNetworkEntries rules).
+	// Disabled entries, external/remote logical forwards, and entries whose landing is
+	// inactive or closed do not bind a local Zero listener and are intentionally excluded.
+	type forwardRow struct {
+		ID              uint
+		LegacyEntryID   *uint
+		NodeID          uint
+		Name            string
+		ForwardNetwork  string
+		Port            int
+		PublicPort      int
+		CreatedAt       time.Time
+		UpdatedAt       time.Time
+		LandingProtocol string
+		LandingName     string
+	}
+	var forwards []forwardRow
+	if err := s.DB.WithContext(ctx).Table("protocol_endpoints AS entry").
+		Select(`entry.id, entry.legacy_entry_id, entry.node_id, entry.name, entry.forward_network,
+			entry.port, entry.public_port, entry.created_at, entry.updated_at,
+			landing.protocol AS landing_protocol, landing.name AS landing_name`).
+		Joins("JOIN protocol_endpoints AS landing ON landing.id = entry.parent_protocol_id AND landing.deleted_at IS NULL").
+		Joins("JOIN nodes AS landing_node ON landing_node.id = landing.node_id").
+		Where("entry.node_id IN ? AND entry.deleted_at IS NULL AND entry.is_active = ? AND entry.service_kind = ? AND entry.deployment_mode = ?", nodeIDs, true, "forward", "managed").
+		Where("landing.is_active = ? AND landing_node.is_enabled = ? AND landing_node.lifecycle_status NOT IN ?", true, true, []string{"retired", "deleting", "archived"}).
+		Order("entry.sort_order asc, COALESCE(entry.legacy_entry_id, entry.id) asc").
+		Scan(&forwards).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range forwards {
+		publicID := row.ID
+		if row.LegacyEntryID != nil && *row.LegacyEntryID != 0 {
+			publicID = *row.LegacyEntryID
+		}
+		transport := "tcp+udp"
+		if strings.EqualFold(strings.TrimSpace(row.ForwardNetwork), "tcp") {
+			transport = "tcp"
+		}
+		result[row.NodeID] = append(result[row.NodeID], network.NodeDiagnosticEndpoint{
+			ID:              publicID,
+			NodeID:          row.NodeID,
+			Name:            strings.TrimSpace(row.Name),
+			ServiceKind:     "forward",
+			InboundTag:      fmt.Sprintf("entry-%d", publicID),
+			Protocol:        "direct",
+			LandingProtocol: strings.ToLower(strings.TrimSpace(row.LandingProtocol)),
+			LandingName:     strings.TrimSpace(row.LandingName),
+			Transport:       transport,
+			Port:            row.Port,
+			PublicPort:      row.PublicPort,
+			PendingPublish:  isItemPending(row.NodeID, row.CreatedAt, row.UpdatedAt),
+		})
+	}
+
+	// 3. Enabled L4 port forwards hosted on these nodes.
+	if s.DB.Migrator().HasTable(&model.PortForward{}) {
+		var portForwards []model.PortForward
+		if err := s.DB.WithContext(ctx).Model(&model.PortForward{}).
+			Select("id, node_id, port, created_at").
+			Where("node_id IN ? AND enabled = ?", nodeIDs, true).
+			Order("id asc").Find(&portForwards).Error; err != nil {
+			return nil, err
+		}
+		for _, pf := range portForwards {
+			result[pf.NodeID] = append(result[pf.NodeID], network.NodeDiagnosticEndpoint{
+				ID:             pf.ID,
+				NodeID:         pf.NodeID,
+				Name:           fmt.Sprintf("端口转发 #%d", pf.ID),
+				ServiceKind:    "port_forward",
+				InboundTag:     network.PortForwardTag(pf.ID),
+				Protocol:       "direct",
+				Transport:      "tcp+udp",
+				Port:           pf.Port,
+				PendingPublish: isItemPending(pf.NodeID, pf.CreatedAt, pf.CreatedAt),
+			})
+		}
+	}
+
+	return result, nil
+}
+
+func diagnosticProtocolTransport(protocol string) string {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "shadowsocks":
+		return "tcp+udp"
+	case "hysteria2", "hysteria", "tuic", "quic":
+		return "udp"
+	default:
+		return "tcp"
+	}
 }
 
 func (s Inventory) AuthorizedProtocolEndpoints(ctx context.Context, userID uint, now time.Time) ([]network.ProtocolEndpointRecord, error) {
