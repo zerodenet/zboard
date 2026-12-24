@@ -542,7 +542,7 @@ func sanitizeDegradedReasons(reasons []string) []string {
 		}
 		// Core appends counts or inbound tags. Never return the free-form suffix.
 		switch prefix, _, _ := strings.Cut(code, ":"); prefix {
-		case "inbound_missing":
+		case "missing_inbounds", "inbound_missing":
 			code = "inbound_listener_missing"
 		case "inbound_capacity_waiting":
 			code = "inbound_capacity_waiting"
@@ -1544,7 +1544,7 @@ func applyIndependentExternalProbe(snapshot *nodeDiagnosticSnapshot, extCache *n
 	matched := false
 	for i, target := range snapshot.targets {
 		p := &snapshot.Protocols[i]
-		epCopy, ok := extCache.byTarget[target]
+		epCopy, ok := extCache.byTarget[probeTarget(target)]
 		if !ok {
 			continue
 		}

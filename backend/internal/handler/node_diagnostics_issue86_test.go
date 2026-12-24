@@ -1375,6 +1375,7 @@ func TestIssue86MixedExternalProbeTargets(t *testing.T) {
 	}
 	record(now, "failed", "failed")
 	later := now.Add(time.Second)
+	targets[0].Name = "renamed"
 	record(later, "skipped", "reachable")
 	_, cache := hub.diagnosticEvidence(1, host)
 	snap := newNodeDiagnosticSnapshotFromTargets(1, targets, later)
@@ -1395,8 +1396,20 @@ func TestIssue86MixedExternalProbeTargets(t *testing.T) {
 	} {
 		changed := targets[0]
 		change(&changed)
-		if _, ok := cache.byTarget[changed]; ok || snap.matches(1, []networkcap.NodeDiagnosticEndpoint{changed, targets[1]}) {
+		if _, ok := cache.byTarget[probeTarget(changed)]; ok || snap.matches(1, []networkcap.NodeDiagnosticEndpoint{changed, targets[1]}) {
 			t.Fatal("reused evidence for changed target")
 		}
+	}
+}
+
+// Core v0.0.3-dev.202612231338 reports aggregate counts. Later builds
+// may name individual tags. Keep one safe code for each operator action.
+func TestIssue86CoreDegradedReasonCompatibility(t *testing.T) {
+	got := sanitizeDegradedReasons([]string{"missing_inbounds:2", "isolated_inbounds:1", "isolated_components:1", "pending_resource_cleanup", "inbound_capacity_waiting:PRIVATE_TAG"})
+	if strings.Join(got, ",") != "inbound_listener_missing,inbound_listener_isolated,isolated_components,pending_cleanup,inbound_capacity_waiting" {
+		t.Fatalf("unexpected Core reason mapping: %v", got)
+	}
+	if got := sanitizeDegradedReasons([]string{"inbound_missing:PRIVATE_TAG", "missing_inbounds:2"}); len(got) != 1 || got[0] != "inbound_listener_missing" {
+		t.Fatalf("duplicate or unsafe missing-listener reason: %v", got)
 	}
 }

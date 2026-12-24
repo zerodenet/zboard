@@ -208,7 +208,7 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
         forwarding_ready: true,
         isolated_inbounds: 1,
         missing_inbounds: 1,
-        degraded_reasons: ['inbound_listener_isolated'],
+        degraded_reasons: ['inbound_listener_isolated', 'inbound_listener_missing'],
         checks: { ssh: 'skipped', zero: 'degraded' },
         external_probe: {
           attempted: true,
@@ -310,6 +310,7 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     expect(bodyText).toContain('外部连通性探测（独立展示）')
     expect(bodyText).toContain('绝不因外部探测失败重启节点')
     expect(bodyText).toContain('inbound_listener_isolated')
+    expect(bodyText).toContain('入站监听缺失 (inbound_listener_missing)')
     expect(bodyText).toContain('正在重建监听')
     expect(bodyText).toContain(`外探时间 ${formatExactDateTime('2026-12-23T15:01:01Z')}`)
 

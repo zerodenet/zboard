@@ -62,6 +62,12 @@ type listenerObservation struct {
 	at     time.Time
 }
 
+// A display-name edit does not change where the probe connected.
+func probeTarget(t networkcap.NodeDiagnosticEndpoint) networkcap.NodeDiagnosticEndpoint {
+	t.Name, t.LandingName = "", ""
+	return t
+}
+
 type nodeExternalProbeCache struct {
 	host     string
 	byTarget map[networkcap.NodeDiagnosticEndpoint]nodeExternalProbeResult
@@ -157,6 +163,7 @@ func (hub *zeroControlLinkHub) RecordDiagnostic(snapshot *nodeDiagnosticSnapshot
 		// that exact target, including its original timestamp, even in mixed batches.
 		byTarget := make(map[networkcap.NodeDiagnosticEndpoint]nodeExternalProbeResult)
 		for i, target := range snapshot.targets {
+			target = probeTarget(target)
 			result := snapshot.Protocols[i].ExternalProbe
 			if result != nil && (result.Status == "failed" || result.Status == "reachable") {
 				byTarget[target] = *result
