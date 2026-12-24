@@ -469,14 +469,16 @@ func TestControlLinkSSHFreeKernelStateDetectionDeviceLoadAndDashboard(t *testing
 	for time.Now().Before(deadline) {
 		if h.controlLinkHub().Status(node.ID).Online {
 			var ks model.NodeKernelState
-			if err := h.db.Where("node_id = ?", node.ID).First(&ks).Error; err == nil && ks.Status == "healthy" {
+			if err := h.db.Where("node_id = ?", node.ID).First(&ks).Error; err == nil && ks.ServiceStatus == "active" && ks.ControlStatus == "healthy" {
 				break
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// 1. GET /api/v1/nodes/{id} must report healthy kernel_state (never "unknown" / 未检测) without SSH!
+	// 1. GET /api/v1/nodes/{id} must surface control_link_online, service=active,
+	// control=healthy, and version without SSH, while NOT claiming status="healthy"
+	// or writing last_healthy_at when no published per-inbound listener evidence exists (#86).
 	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d", node.ID), nil)
 	detailReq.Header.Set("Authorization", "Bearer "+token)
 	detailRec := httptest.NewRecorder()
@@ -488,10 +490,11 @@ func TestControlLinkSSHFreeKernelStateDetectionDeviceLoadAndDashboard(t *testing
 		Data struct {
 			ControlLinkOnline bool `json:"control_link_online"`
 			KernelState       *struct {
-				Status           string `json:"status"`
-				InstalledVersion string `json:"installed_version"`
-				ServiceStatus    string `json:"service_status"`
-				ControlStatus    string `json:"control_status"`
+				Status           string     `json:"status"`
+				InstalledVersion string     `json:"installed_version"`
+				ServiceStatus    string     `json:"service_status"`
+				ControlStatus    string     `json:"control_status"`
+				LastHealthyAt    *time.Time `json:"last_healthy_at"`
 			} `json:"kernel_state"`
 		} `json:"data"`
 	}
@@ -499,11 +502,12 @@ func TestControlLinkSSHFreeKernelStateDetectionDeviceLoadAndDashboard(t *testing
 		t.Fatal(err)
 	}
 	if !detailEnv.Data.ControlLinkOnline || detailEnv.Data.KernelState == nil ||
-		detailEnv.Data.KernelState.Status != "healthy" ||
+		detailEnv.Data.KernelState.Status != "unknown" ||
+		detailEnv.Data.KernelState.LastHealthyAt != nil ||
 		detailEnv.Data.KernelState.InstalledVersion != "0.0.3" ||
 		detailEnv.Data.KernelState.ServiceStatus != "active" ||
 		detailEnv.Data.KernelState.ControlStatus != "healthy" {
-		t.Fatalf("expected healthy kernel_state from control link without SSH, got %+v", detailEnv.Data)
+		t.Fatalf("expected online control_link with unverified status=unknown and nil LastHealthyAt without listener evidence, got %+v (kernel=%+v)", detailEnv.Data, detailEnv.Data.KernelState)
 	}
 
 	// 2. POST /api/v1/nodes/{id}/kernel/detect must succeed via reverse control link with ZERO SSH!

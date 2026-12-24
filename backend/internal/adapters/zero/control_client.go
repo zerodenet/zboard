@@ -174,19 +174,17 @@ func (l ControlInboundListenerHealth) IsListeningReady() bool {
 	if l.Isolated || l.Missing {
 		return false
 	}
-	switch l.NormalizedState() {
-	case "isolated", "missing", "recovering", "circuit_open", "starting":
-		return false
-	case "ready":
+	state := l.NormalizedState()
+	if state != "" {
+		if state != "ready" {
+			return false
+		}
 		if l.Ready != nil {
 			return *l.Ready
 		}
 		return true
 	}
-	if l.Ready != nil {
-		return *l.Ready
-	}
-	return true
+	return l.Ready != nil && *l.Ready
 }
 
 func (h ControlHealth) Clone() ControlHealth {

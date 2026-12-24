@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,9 @@ type nodeDiagnosticSnapshot struct {
 	EvidenceSource                string                           `json:"evidence_source,omitempty"`
 	CheckedAt                     *time.Time                       `json:"checked_at,omitempty"`
 	Stale                         bool                             `json:"stale,omitempty"`
+	LastAnomalySummary            string                           `json:"last_anomaly_summary,omitempty"`
+	LastAnomalyReason             string                           `json:"last_anomaly_reason,omitempty"`
+	LastAnomalyAt                 *time.Time                       `json:"last_anomaly_at,omitempty"`
 	ForwardingReady               *bool                            `json:"forwarding_ready,omitempty"`
 	IsolatedInbounds              int                              `json:"isolated_inbounds,omitempty"`
 	MissingInbounds               int                              `json:"missing_inbounds,omitempty"`
@@ -116,6 +120,9 @@ type nodeRuntimeHealthSummary struct {
 	EvidenceSource                string                         `json:"evidence_source,omitempty"`
 	CheckedAt                     *time.Time                     `json:"checked_at,omitempty"`
 	Stale                         bool                           `json:"stale,omitempty"`
+	LastAnomalySummary            string                         `json:"last_anomaly_summary,omitempty"`
+	LastAnomalyReason             string                         `json:"last_anomaly_reason,omitempty"`
+	LastAnomalyAt                 *time.Time                     `json:"last_anomaly_at,omitempty"`
 	ControlOnline                 bool                           `json:"control_online"`
 	ForwardingReady               *bool                          `json:"forwarding_ready,omitempty"`
 	IsolatedInbounds              int                            `json:"isolated_inbounds,omitempty"`
@@ -142,6 +149,10 @@ func cloneNodeDiagnosticSnapshot(in nodeDiagnosticSnapshot) nodeDiagnosticSnapsh
 	if in.CheckedAt != nil {
 		t := *in.CheckedAt
 		out.CheckedAt = &t
+	}
+	if in.LastAnomalyAt != nil {
+		t := *in.LastAnomalyAt
+		out.LastAnomalyAt = &t
 	}
 	if in.ForwardingReady != nil {
 		v := *in.ForwardingReady
@@ -331,8 +342,178 @@ func newNodeDiagnosticSnapshotFromTargets(nodeID uint, targets []networkcap.Node
 	}
 }
 
+var canonicalDegradedReasonCodes = map[string]struct{}{
+	"config_rollback_failed":        {},
+	"config_rollback_unconfirmed":   {},
+	"inbound_listener_isolated":     {},
+	"inbound_listener_missing":      {},
+	"inbound_listener_recovering":   {},
+	"inbound_listener_circuit_open": {},
+	"inbound_listener_degraded":     {},
+	"inbound_capacity_waiting":      {},
+	"forwarding_not_ready":          {},
+	"isolated_components":           {},
+	"pending_cleanup":               {},
+	"control_link_degraded":         {},
+	"kernel_degraded":               {},
+	"unknown_degraded_reason":       {},
+}
+
+var canonicalControlLinkPhases = map[string]struct{}{
+	"connected":    {},
+	"connecting":   {},
+	"reconnecting": {},
+	"disconnected": {},
+	"backoff":      {},
+	"stopped":      {},
+	"idle":         {},
+	"degraded":     {},
+	"error":        {},
+	"unknown":      {},
+}
+
+var canonicalControlLinkSchemes = map[string]struct{}{
+	"ws":    {},
+	"wss":   {},
+	"http":  {},
+	"https": {},
+	"grpc":  {},
+	"grpcs": {},
+	"unix":  {},
+}
+
+var canonicalControlLinkErrors = map[string]struct{}{
+	"connection_refused":          {},
+	"handshake_failed":            {},
+	"auth_failed":                 {},
+	"timeout":                     {},
+	"tls_error":                   {},
+	"dns_error":                   {},
+	"disconnected":                {},
+	"protocol_error":              {},
+	"control_link_error_redacted": {},
+}
+
+var canonicalControlLinkEvents = map[string]struct{}{
+	"config.changed":            {},
+	"flow.started":              {},
+	"flow.updated":              {},
+	"flow.completed":            {},
+	"stats.device_load_sampled": {},
+	"health.changed":            {},
+	"maintenance.changed":       {},
+	"inbound.changed":           {},
+}
+
+var canonicalRecoveryPhases = map[string]struct{}{
+	"scheduled":    {},
+	"closing_old":  {},
+	"rebuilding":   {},
+	"recovered":    {},
+	"circuit_open": {},
+	"idle":         {},
+}
+
+func sanitizeRecoveryPhase(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ""
+	}
+	if _, ok := canonicalRecoveryPhases[trimmed]; ok {
+		return trimmed
+	}
+	return "unknown"
+}
+
+func sanitizeControlLinkURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	switch scheme {
+	case "ws", "wss", "http", "https", "grpc", "grpcs":
+	default:
+		return ""
+	}
+	clean := url.URL{
+		Scheme: scheme,
+		Host:   parsed.Host,
+		Path:   parsed.Path,
+	}
+	return clean.String()
+}
+
+func sanitizeControlLinkSnapshot(in *zeroadapter.ControlLinkSnapshot, forDiagnostics bool) *zeroadapter.ControlLinkSnapshot {
+	if in == nil {
+		return nil
+	}
+	out := &zeroadapter.ControlLinkSnapshot{
+		ConnectAttempts:     in.ConnectAttempts,
+		SuccessfulConnects:  in.SuccessfulConnects,
+		Disconnects:         in.Disconnects,
+		ConsecutiveFailures: in.ConsecutiveFailures,
+	}
+	if phase := strings.ToLower(strings.TrimSpace(in.Phase)); phase != "" {
+		if _, ok := canonicalControlLinkPhases[phase]; ok {
+			out.Phase = phase
+		} else {
+			out.Phase = "unknown"
+		}
+	}
+	if scheme := strings.ToLower(strings.TrimSpace(in.ActiveScheme)); scheme != "" {
+		if _, ok := canonicalControlLinkSchemes[scheme]; ok {
+			out.ActiveScheme = scheme
+		}
+	}
+	if !forDiagnostics {
+		out.ConnectedURL = sanitizeControlLinkURL(in.ConnectedURL)
+	}
+	if lastErr := strings.TrimSpace(in.LastError); lastErr != "" {
+		lower := strings.ToLower(lastErr)
+		if _, ok := canonicalControlLinkErrors[lower]; ok {
+			out.LastError = lower
+		} else {
+			out.LastError = "control_link_error_redacted"
+		}
+	}
+	if in.ConnectedSinceUnixMS != nil {
+		v := *in.ConnectedSinceUnixMS
+		out.ConnectedSinceUnixMS = &v
+	}
+	if in.NextBackoffMS != nil {
+		v := *in.NextBackoffMS
+		out.NextBackoffMS = &v
+	}
+	if in.ActiveSubscription != nil {
+		sub := &zeroadapter.ControlLinkSubscription{
+			Enabled: in.ActiveSubscription.Enabled,
+		}
+		if len(in.ActiveSubscription.Events) > 0 {
+			seen := make(map[string]struct{}, len(in.ActiveSubscription.Events))
+			for _, evt := range in.ActiveSubscription.Events {
+				code := strings.ToLower(strings.TrimSpace(evt))
+				if _, ok := canonicalControlLinkEvents[code]; !ok {
+					continue
+				}
+				if _, dup := seen[code]; dup {
+					continue
+				}
+				seen[code] = struct{}{}
+				sub.Events = append(sub.Events, code)
+			}
+		}
+		out.ActiveSubscription = sub
+	}
+	return out
+}
+
 func applyControlHealthMetadata(snapshot *nodeDiagnosticSnapshot, health zeroadapter.ControlHealth) {
-	snapshot.ControlLink = health.ControlLink
+	snapshot.ControlLink = sanitizeControlLinkSnapshot(health.ControlLink, true)
 	if health.ForwardingReady != nil {
 		v := *health.ForwardingReady
 		snapshot.ForwardingReady = &v
@@ -349,18 +530,18 @@ func sanitizeDegradedReasons(reasons []string) []string {
 	out := make([]string, 0, len(reasons))
 	seen := make(map[string]struct{}, len(reasons))
 	for _, r := range reasons {
-		trimmed := strings.TrimSpace(r)
-		if trimmed == "" {
+		code := strings.ToLower(strings.TrimSpace(r))
+		if code == "" {
 			continue
 		}
-		if len(trimmed) > 96 {
-			trimmed = trimmed[:96]
+		if _, ok := canonicalDegradedReasonCodes[code]; !ok {
+			code = "unknown_degraded_reason"
 		}
-		if _, ok := seen[trimmed]; ok {
+		if _, ok := seen[code]; ok {
 			continue
 		}
-		seen[trimmed] = struct{}{}
-		out = append(out, trimmed)
+		seen[code] = struct{}{}
+		out = append(out, code)
 	}
 	return out
 }
@@ -495,25 +676,39 @@ func evaluateNodeDiagnosticFromControlHealth(
 	}
 	snapshot.EvidenceSource = "control_health"
 
-	byTag := make(map[string]zeroadapter.ControlInboundListenerHealth, len(health.InboundListeners))
+	byTag := make(map[string][]zeroadapter.ControlInboundListenerHealth, len(health.InboundListeners))
+	var untagged []zeroadapter.ControlInboundListenerHealth
 	for _, item := range health.InboundListeners {
 		tag := strings.TrimSpace(item.Tag)
 		if tag != "" {
-			byTag[tag] = item
+			byTag[tag] = append(byTag[tag], item)
+		} else {
+			untagged = append(untagged, item)
 		}
 	}
 
 	matchListener := func(target networkcap.NodeDiagnosticEndpoint) (zeroadapter.ControlInboundListenerHealth, bool) {
 		if target.InboundTag != "" {
-			if item, ok := byTag[target.InboundTag]; ok {
-				return item, true
+			candidates := byTag[target.InboundTag]
+			if len(candidates) == 0 {
+				return zeroadapter.ControlInboundListenerHealth{}, false
 			}
-		}
-		for _, item := range health.InboundListeners {
-			if int(item.ListenPort) == target.Port && target.Port > 0 {
-				if listenerMatchesTargetTransport(item, target) {
+			for _, item := range candidates {
+				if int(item.ListenPort) == target.Port && listenerMatchesTargetTransport(item, target) {
 					return item, true
 				}
+			}
+			for _, item := range candidates {
+				if int(item.ListenPort) == target.Port {
+					return item, true
+				}
+			}
+			return candidates[0], true
+		}
+		// Defensive fallback only for synthetic untagged targets: never cross-match a tagged listener.
+		for _, item := range untagged {
+			if int(item.ListenPort) == target.Port && target.Port > 0 && listenerMatchesTargetTransport(item, target) {
+				return item, true
 			}
 		}
 		return zeroadapter.ControlInboundListenerHealth{}, false
@@ -523,7 +718,7 @@ func evaluateNodeDiagnosticFromControlHealth(
 		p := &snapshot.Protocols[index]
 		p.CheckedAt = &ts
 		p.EvidenceSource = "control_health"
-		if target.Port <= 0 || target.Port > 65535 {
+		if (target.NodeID != 0 && snapshot.NodeID != 0 && target.NodeID != snapshot.NodeID) || target.Port <= 0 || target.Port > 65535 {
 			p.Status = nodeDiagnosticError
 			p.Reason = "config_invalid"
 			p.FaultSegment = "publication"
@@ -546,10 +741,34 @@ func evaluateNodeDiagnosticFromControlHealth(
 			continue
 		}
 
+		portPresent := listener.ListenPort > 0
+		portMatches := portPresent && int(listener.ListenPort) == target.Port
+		hasTCP, hasUDP := parseTransportNetworks(listener.Transport)
+		transportPresent := hasTCP || hasUDP
+		transportMatches := transportPresent && listenerMatchesTargetTransport(listener, target)
+
+		// Separate pending unpublished changes from the old running listener on a
+		// different port or transport (even if the old port is missing/isolated or ready).
+		if target.PendingPublish && (!portMatches || !transportMatches) {
+			p.Status = nodeDiagnosticPending
+			p.Reason = "publish_pending"
+			p.FaultSegment = "publication"
+			p.NextStep = "该条目有待发布变更，当前运行监听与新端口或传输协议尚未同步，等待发布完成后复检"
+			continue
+		}
+
 		if listener.Recovery != nil {
-			p.RecoveryPhase = strings.TrimSpace(listener.Recovery.Phase)
+			p.RecoveryPhase = sanitizeRecoveryPhase(listener.Recovery.Phase)
 		}
 		p.CapacityWaiting = listener.CapacityWaiting
+
+		if portPresent && !portMatches {
+			p.Status = nodeDiagnosticError
+			p.Reason = "listener_unavailable"
+			p.FaultSegment = "local_listener"
+			p.NextStep = "当前运行监听端口与已发布配置不一致，请核对配置发布或在内核页检查状态"
+			continue
+		}
 
 		state := listener.NormalizedState()
 		switch {
@@ -573,6 +792,21 @@ func evaluateNodeDiagnosticFromControlHealth(
 			p.Reason = "listener_unavailable"
 			p.FaultSegment = "local_listener"
 			p.NextStep = "该入口本机监听未就绪，请检查端口冲突或重新下发配置"
+		case !portPresent || !transportPresent:
+			p.Status = nodeDiagnosticUnknown
+			p.Reason = "incomplete_listener_evidence"
+			p.FaultSegment = "unknown"
+			p.NextStep = "控制通道健康帧缺少该入口的端口或传输协议证据，无法确认监听正常；请升级 Zero 内核或通过 SSH 复核"
+		case !transportMatches:
+			p.Status = nodeDiagnosticError
+			p.Reason = "listener_unavailable"
+			p.FaultSegment = "local_listener"
+			p.NextStep = "本机运行监听未覆盖该入口所需的全部传输协议（TCP/UDP），请检查端口占用并重新发布配置"
+		case !listenerHasExplicitReadyProof(listener):
+			p.Status = nodeDiagnosticUnknown
+			p.Reason = "incomplete_listener_evidence"
+			p.FaultSegment = "unknown"
+			p.NextStep = "控制通道健康帧未明确报告该入口就绪状态，无法确认监听正常；请稍后重试或通过 SSH 复核"
 		case listener.CapacityWaiting:
 			p.Status = nodeDiagnosticDegraded
 			p.Reason = "capacity_waiting"
@@ -589,14 +823,59 @@ func evaluateNodeDiagnosticFromControlHealth(
 	finalizeNodeDiagnosticSummary(snapshot, true)
 }
 
-func listenerMatchesTargetTransport(listener zeroadapter.ControlInboundListenerHealth, target networkcap.NodeDiagnosticEndpoint) bool {
-	tr := strings.ToLower(strings.TrimSpace(listener.Transport))
-	if tr == "" {
+func parseTransportNetworks(raw string) (hasTCP, hasUDP bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return false, false
+	}
+	tokens := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '+' || r == ',' || r == '/' || r == ' ' || r == '\t'
+	})
+	for _, token := range tokens {
+		switch token {
+		case "tcp":
+			hasTCP = true
+		case "udp":
+			hasUDP = true
+		}
+	}
+	return hasTCP, hasUDP
+}
+
+func listenerHasExplicitReadyProof(listener zeroadapter.ControlInboundListenerHealth) bool {
+	if listener.Isolated || listener.Missing {
+		return false
+	}
+	state := listener.NormalizedState()
+	if state != "" {
+		if state != "ready" {
+			return false
+		}
+		if listener.Ready != nil {
+			return *listener.Ready
+		}
 		return true
+	}
+	return listener.Ready != nil && *listener.Ready
+}
+
+func listenerMatchesTargetTransport(listener zeroadapter.ControlInboundListenerHealth, target networkcap.NodeDiagnosticEndpoint) bool {
+	hasTCP, hasUDP := parseTransportNetworks(listener.Transport)
+	if !hasTCP && !hasUDP {
+		return false
 	}
 	want := diagnosticTargetNetworks(target)
 	for _, netName := range want {
-		if !strings.Contains(tr, netName) {
+		switch netName {
+		case "tcp":
+			if !hasTCP {
+				return false
+			}
+		case "udp":
+			if !hasUDP {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -1019,6 +1298,8 @@ func formatDiagnosticRouteProblem(p nodeDiagnosticProtocolResult) string {
 		return label + " 监听待确认"
 	case "health_timeout":
 		return label + " 采样超时"
+	case "incomplete_listener_evidence":
+		return label + " 监听证据不足"
 	case "unverified_legacy_kernel":
 		return label + " 未核验"
 	case "no_runtime_evidence":
@@ -1064,10 +1345,19 @@ func buildDiagnosticHeadlineAndNextStep(
 	}
 
 	if snapshot.Reason == "health_timeout" {
+		if strings.TrimSpace(snapshot.LastAnomalySummary) != "" {
+			return prefix + " · 健康采样超时，待核对（保留上次异常）", "控制通道健康查询超时，未清除上次异常，请检查节点负载、网络延迟或通过 SSH 复核"
+		}
 		return prefix + " · 健康采样超时，无有效监听证据", "控制通道健康查询超时，请检查节点负载、网络延迟或通过 SSH 复核"
 	}
 	if snapshot.Reason == "control_health_failed" {
+		if strings.TrimSpace(snapshot.LastAnomalySummary) != "" {
+			return prefix + " · 控制健康查询失败，待核对（保留上次异常）", "无法从控制通道读取监听状态，未清除上次异常，请重试或通过 SSH 复核"
+		}
 		return prefix + " · 控制健康查询失败，无有效监听证据", "无法从控制通道读取监听状态，请重试或通过 SSH 复核"
+	}
+	if snapshot.Reason == "incomplete_listener_evidence" && errorCount == 0 && degradedCount == 0 {
+		return prefix + " · 监听证据不完整，状态待核对", "健康帧缺少完整的端口、传输或就绪确认，请升级 Zero 内核或通过 SSH 复核"
 	}
 	if snapshot.Reason == "no_runtime_evidence" {
 		return "仅收到心跳 · 无有效监听证据", "在线心跳无法证明本机监听正常，请建立反向控制通道或验证 SSH 后运行诊断"
@@ -1117,6 +1407,9 @@ func buildDiagnosticHeadlineAndNextStep(
 	if pendingCount > 0 {
 		parts = append(parts, fmt.Sprintf("%d 项待发布", pendingCount))
 	}
+	if len(problems) == 0 && (snapshot.IsolatedInbounds > 0 || snapshot.MissingInbounds > 0) {
+		parts = append(parts, fmt.Sprintf("现有运行监听存在 %d 项隔离/缺失", snapshot.IsolatedInbounds+snapshot.MissingInbounds))
+	}
 	if unknownCount > 0 && len(problems) == 0 {
 		parts = append(parts, fmt.Sprintf("%d 项待确认", unknownCount))
 	}
@@ -1131,6 +1424,102 @@ func buildDiagnosticHeadlineAndNextStep(
 	return strings.Join(parts, " · "), firstNextStep
 }
 
+func diagnosticRouteKey(p nodeDiagnosticProtocolResult) string {
+	if tag := strings.TrimSpace(p.InboundTag); tag != "" {
+		return tag
+	}
+	return strings.TrimSpace(p.ServiceKind) + "|" + strings.TrimSpace(p.Protocol) + "|" + strings.TrimSpace(p.Name)
+}
+
+func hasConfirmedHealthySnapshot(snapshot nodeDiagnosticSnapshot) bool {
+	if snapshot.Stale || snapshot.Status != nodeDiagnosticHealthy || snapshot.LegacyIsolationWithoutDetails {
+		return false
+	}
+	if snapshot.IsolatedInbounds > 0 || snapshot.MissingInbounds > 0 || len(snapshot.DegradedReasons) > 0 {
+		return false
+	}
+	if snapshot.EvidenceSource != "control_health" && snapshot.EvidenceSource != "ssh_listeners" {
+		return false
+	}
+	if len(snapshot.Protocols) == 0 {
+		return false
+	}
+	for _, p := range snapshot.Protocols {
+		if p.Status != nodeDiagnosticHealthy {
+			return false
+		}
+	}
+	return true
+}
+
+func hasConfirmedHealthyRuntimeEvidence(summary *nodeRuntimeHealthSummary) bool {
+	if summary == nil || summary.Stale || summary.Status != nodeDiagnosticHealthy || summary.LegacyIsolationWithoutDetails {
+		return false
+	}
+	if summary.IsolatedInbounds > 0 || summary.MissingInbounds > 0 || len(summary.DegradedReasons) > 0 {
+		return false
+	}
+	if summary.EvidenceSource != "control_health" && summary.EvidenceSource != "ssh_listeners" {
+		return false
+	}
+	return summary.TotalCount > 0 && summary.HealthyCount == summary.TotalCount
+}
+
+func attachLastAnomalyToSnapshot(snapshot *nodeDiagnosticSnapshot, prev nodeLastAnomalyRecord) {
+	if snapshot == nil || strings.TrimSpace(prev.Summary) == "" {
+		return
+	}
+	snapshot.LastAnomalySummary = prev.Summary
+	snapshot.LastAnomalyReason = prev.Reason
+	if !prev.CheckedAt.IsZero() {
+		t := prev.CheckedAt.UTC()
+		snapshot.LastAnomalyAt = &t
+	}
+}
+
+func applyIndependentExternalProbe(snapshot *nodeDiagnosticSnapshot, extCache *nodeExternalProbeCache, controlOnline bool) {
+	if snapshot == nil || extCache == nil || !extCache.Summary.Attempted {
+		return
+	}
+	if snapshot.ExternalProbe != nil && snapshot.ExternalProbe.Attempted {
+		return
+	}
+	summaryCopy := extCache.Summary
+	if extCache.Summary.CheckedAt != nil {
+		t := *extCache.Summary.CheckedAt
+		summaryCopy.CheckedAt = &t
+	}
+	snapshot.ExternalProbe = &summaryCopy
+	appliedFailure := false
+	for i := range snapshot.Protocols {
+		p := &snapshot.Protocols[i]
+		ep, ok := extCache.ByRoute[diagnosticRouteKey(*p)]
+		if !ok {
+			continue
+		}
+		epCopy := ep
+		if ep.CheckedAt != nil {
+			t := *ep.CheckedAt
+			epCopy.CheckedAt = &t
+		}
+		if ep.LatencyMS != nil {
+			v := *ep.LatencyMS
+			epCopy.LatencyMS = &v
+		}
+		p.ExternalProbe = &epCopy
+		if p.Status == nodeDiagnosticHealthy && epCopy.Status == "failed" {
+			p.Status = nodeDiagnosticDegraded
+			p.Reason = "external_probe_failed"
+			p.FaultSegment = "external_reachability"
+			p.NextStep = "本机监听已确认正常，但外部 TCP 探测失败；请检查云安全组、防火墙、NAT 映射或重新执行含外部探测的诊断（不会自动重启节点）"
+			appliedFailure = true
+		}
+	}
+	if appliedFailure {
+		finalizeNodeDiagnosticSummary(snapshot, controlOnline)
+	}
+}
+
 func summarizeNodeDiagnosticSnapshot(snapshot nodeDiagnosticSnapshot, controlOnline bool) nodeRuntimeHealthSummary {
 	summary := nodeRuntimeHealthSummary{
 		Status:                        snapshot.Status,
@@ -1140,6 +1529,9 @@ func summarizeNodeDiagnosticSnapshot(snapshot nodeDiagnosticSnapshot, controlOnl
 		EvidenceSource:                snapshot.EvidenceSource,
 		CheckedAt:                     snapshot.CheckedAt,
 		Stale:                         snapshot.Stale,
+		LastAnomalySummary:            snapshot.LastAnomalySummary,
+		LastAnomalyReason:             snapshot.LastAnomalyReason,
+		LastAnomalyAt:                 snapshot.LastAnomalyAt,
 		ControlOnline:                 controlOnline,
 		ForwardingReady:               snapshot.ForwardingReady,
 		IsolatedInbounds:              snapshot.IsolatedInbounds,
@@ -1178,6 +1570,18 @@ func synthesizeNodeRuntimeHealth(
 	cachedDiag *nodeDiagnosticSnapshot,
 	now time.Time,
 ) *nodeRuntimeHealthSummary {
+	return synthesizeNodeRuntimeHealthWithContext(nodeID, targets, link, cachedDiag, nil, nil, now)
+}
+
+func synthesizeNodeRuntimeHealthWithContext(
+	nodeID uint,
+	targets []networkcap.NodeDiagnosticEndpoint,
+	link zeroControlLinkStatus,
+	cachedDiag *nodeDiagnosticSnapshot,
+	lastAnomaly *nodeLastAnomalyRecord,
+	extCache *nodeExternalProbeCache,
+	now time.Time,
+) *nodeRuntimeHealthSummary {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -1191,16 +1595,15 @@ func synthesizeNodeRuntimeHealth(
 		return nil
 	}
 
-	// Prefer the fresher authoritative evidence. A newer healthy live snapshot
-	// with per-inbound listener details (or healthy zero-endpoint status) clears
-	// prior anomalies automatically; an old kernel heartbeat/health WITHOUT
-	// inbound_listeners does NOT erase a newer/concrete SSH listener anomaly.
+	// Prefer the fresher authoritative evidence. On equal timestamp (e.g., same-request
+	// POST /diagnostics that also ran external probes or SSH checks), keep the richer
+	// cached diagnostic instead of discarding it via strict After().
 	useCached := false
 	if hasCachedDiag && !hasLiveHealth {
 		useCached = true
 	} else if hasCachedDiag && hasLiveHealth {
-		cachedAfterHealth := cachedDiag.CheckedAt.After(*link.HealthUpdatedAt)
-		if cachedAfterHealth {
+		cachedAtLeastAsFresh := !cachedDiag.CheckedAt.Before(*link.HealthUpdatedAt)
+		if cachedAtLeastAsFresh {
 			useCached = true
 		} else if cachedDiag.EvidenceSource == "ssh_listeners" &&
 			(cachedDiag.Status == nodeDiagnosticError || cachedDiag.Status == nodeDiagnosticDegraded) &&
@@ -1209,33 +1612,29 @@ func synthesizeNodeRuntimeHealth(
 		}
 	}
 
+	var snap nodeDiagnosticSnapshot
 	if useCached {
-		snap := cloneNodeDiagnosticSnapshot(*cachedDiag)
-		if snap.CheckedAt != nil && now.Sub(*snap.CheckedAt) > nodeRuntimeHealthStaleWindow {
-			snap.Stale = true
+		snap = cloneNodeDiagnosticSnapshot(*cachedDiag)
+		applyIndependentExternalProbe(&snap, extCache, link.Online)
+	} else {
+		snap = newNodeDiagnosticSnapshotFromTargets(nodeID, targets, *link.HealthUpdatedAt)
+		snap.Source = "control_link"
+		if link.Health.HasInboundListenerDetails() {
+			evaluateNodeDiagnosticFromControlHealth(&snap, targets, *link.Health, *link.HealthUpdatedAt)
+		} else {
+			evaluateNodeDiagnosticFromLegacyControlHealth(&snap, targets, *link.Health, nil, *link.HealthUpdatedAt)
 		}
-		finalizeNodeDiagnosticSummary(&snap, link.Online)
-		out := summarizeNodeDiagnosticSnapshot(snap, link.Online)
-		return &out
+		applyIndependentExternalProbe(&snap, extCache, link.Online)
 	}
 
-	// Evaluate from live control link HealthSnapshot.
-	snap := newNodeDiagnosticSnapshotFromTargets(nodeID, targets, *link.HealthUpdatedAt)
-	snap.Source = "control_link"
-	if link.Health.HasInboundListenerDetails() {
-		evaluateNodeDiagnosticFromControlHealth(&snap, targets, *link.Health, *link.HealthUpdatedAt)
-	} else if link.Health.HasLegacyIsolationWithoutDetails() || !link.Health.IsHealthy() {
-		evaluateNodeDiagnosticFromLegacyControlHealth(&snap, targets, *link.Health, nil, *link.HealthUpdatedAt)
-	} else {
-		// Old kernel reporting healthy=true without per-inbound details:
-		// if the node has published listeners, we cannot prove live listening
-		// from config/heartbeat alone, so surface unknown unless empty.
-		evaluateNodeDiagnosticFromLegacyControlHealth(&snap, targets, *link.Health, nil, *link.HealthUpdatedAt)
-	}
 	if snap.CheckedAt != nil && now.Sub(*snap.CheckedAt) > nodeRuntimeHealthStaleWindow {
 		snap.Stale = true
-		finalizeNodeDiagnosticSummary(&snap, link.Online)
 	}
+	if lastAnomaly != nil && !hasConfirmedHealthySnapshot(snap) &&
+		snap.Status != nodeDiagnosticError && snap.Status != nodeDiagnosticDegraded {
+		attachLastAnomalyToSnapshot(&snap, *lastAnomaly)
+	}
+	finalizeNodeDiagnosticSummary(&snap, link.Online)
 	out := summarizeNodeDiagnosticSnapshot(snap, link.Online)
 	return &out
 }

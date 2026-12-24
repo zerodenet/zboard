@@ -158,9 +158,11 @@ func TestIssue86PartialForwardListenerLossListDetailAndRecovery(t *testing.T) {
 
 	var mu sync.Mutex
 	entryARecovered := false
+	localTag := "endpoint-local"
 	healthFn := func() (map[string]any, time.Duration) {
 		mu.Lock()
 		recovered := entryARecovered
+		tag := localTag
 		mu.Unlock()
 		if !recovered {
 			return map[string]any{
@@ -174,7 +176,7 @@ func TestIssue86PartialForwardListenerLossListDetailAndRecovery(t *testing.T) {
 				"inbound_listeners": []map[string]any{
 					{"tag": "entry-701", "protocol": "direct", "transport": "tcp+udp", "listen_port": 24001, "state": "isolated", "ready": false, "isolated": true, "missing": true, "recovery": map[string]any{"phase": "rebuilding", "attempts": 1, "max_attempts": 8}},
 					{"tag": "entry-702", "protocol": "direct", "transport": "tcp", "listen_port": 24002, "state": "ready", "ready": true},
-					{"tag": "endpoint-local", "protocol": "vless", "transport": "tcp", "listen_port": 24443, "state": "ready", "ready": true},
+					{"tag": tag, "protocol": "vless", "transport": "tcp", "listen_port": 24443, "state": "ready", "ready": true},
 				},
 			}, 0
 		}
@@ -186,7 +188,7 @@ func TestIssue86PartialForwardListenerLossListDetailAndRecovery(t *testing.T) {
 			"inbound_listeners": []map[string]any{
 				{"tag": "entry-701", "protocol": "direct", "transport": "tcp+udp", "listen_port": 24001, "state": "ready", "ready": true},
 				{"tag": "entry-702", "protocol": "direct", "transport": "tcp", "listen_port": 24002, "state": "ready", "ready": true},
-				{"tag": "endpoint-local", "protocol": "vless", "transport": "tcp", "listen_port": 24443, "state": "ready", "ready": true},
+				{"tag": tag, "protocol": "vless", "transport": "tcp", "listen_port": 24443, "state": "ready", "ready": true},
 			},
 		}, 0
 	}
@@ -206,6 +208,9 @@ func TestIssue86PartialForwardListenerLossListDetailAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	mu.Lock()
+	localTag = fmt.Sprintf("endpoint-%d", localLanding.ID)
+	mu.Unlock()
 
 	// 1. Run diagnostics: must pinpoint 转发入口 A while keeping B & local landing healthy, and exclude external forward.
 	diagReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), nil)
@@ -514,11 +519,667 @@ func TestIssue86LegacyKernelIsolatedCountOnlyAndHealthTimeoutAndConnectorOnly(t 
 		t.Fatalf("expected stale runtime health summary for 10m old sample, got %+v", staleSummary)
 	}
 
-	// 6. Non-admin permission boundary: regular user must be rejected on diagnostics endpoint.
+	// 6. Non-admin permission boundary: unauthenticated request must be rejected.
 	nonAdminReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", legacyNode.ID), nil)
 	nonAdminRec := httptest.NewRecorder()
 	h.NodeRuntimeDiagnosticsHandler(nonAdminRec, nonAdminReq)
 	if nonAdminRec.Code != http.StatusUnauthorized && nonAdminRec.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated/non-admin diagnostics request must be rejected, got %d", nonAdminRec.Code)
+		t.Fatalf("unauthenticated diagnostics request must be rejected, got %d", nonAdminRec.Code)
+	}
+}
+
+func TestIssue86ListenerOwnershipStrictMatchingPendingAndRecovery(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	token := f.token
+
+	landingNode := model.Node{Name: "hk-land-audit1", Region: "HK", Address: "198.51.100.60", Config: "{}", IsEnabled: true, LifecycleStatus: "active"}
+	if err := h.db.Create(&landingNode).Error; err != nil {
+		t.Fatal(err)
+	}
+	remoteLanding := model.ProtocolEndpoint{NodeID: landingNode.ID, Name: "HK VLESS", RuntimeKey: "rk-audit1-land", ServiceKind: "listener", Protocol: "vless", Address: "198.51.100.60", Port: 443, IsActive: true}
+	if err := h.db.Create(&remoteLanding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var currentHealth map[string]any
+	setHealth := func(p map[string]any) {
+		mu.Lock()
+		currentHealth = p
+		mu.Unlock()
+	}
+
+	node, cleanup := setupIssue86NodeAndWS(t, h, model.Node{
+		Name: "ix-audit-1", Region: "SZ", Address: "198.51.100.61", IsEnabled: true, LifecycleStatus: "active",
+	}, func() (map[string]any, time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		return currentHealth, 0
+	}, nil)
+	defer cleanup()
+
+	legacyA := uint(801)
+	entryA := model.ProtocolEndpoint{
+		NodeID: node.ID, Name: "转发入口 A", RuntimeKey: "rk-audit1-a",
+		ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp+udp",
+		Port: 25001, Address: "198.51.100.61", ParentProtocolID: &remoteLanding.ID,
+		LegacyEntryID: &legacyA, IsActive: true,
+	}
+	if err := h.db.Create(&entryA).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	postDiag := func() nodeDiagnosticSnapshot {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.NodeRuntimeDiagnosticsHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST diagnostics status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data nodeDiagnosticSnapshot `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data
+	}
+	getDetail := func() nodeDetailItem {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d", node.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.NodeDetailHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET node detail status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data nodeDetailItem `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data
+	}
+
+	mismatchCases := []struct {
+		name           string
+		listener       map[string]any
+		wantDiagStatus string
+		wantReason     string
+	}{
+		{
+			name:           "tcp_only_for_tcp_udp_target",
+			listener:       map[string]any{"tag": "entry-801", "protocol": "direct", "transport": "tcp", "listen_port": 25001, "state": "ready", "ready": true},
+			wantDiagStatus: nodeDiagnosticError,
+			wantReason:     "listener_unavailable",
+		},
+		{
+			name:           "same_tag_wrong_port",
+			listener:       map[string]any{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25099, "state": "ready", "ready": true},
+			wantDiagStatus: nodeDiagnosticError,
+			wantReason:     "listener_unavailable",
+		},
+		{
+			name:           "wrong_tag_same_port",
+			listener:       map[string]any{"tag": "entry-999", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "ready", "ready": true},
+			wantDiagStatus: nodeDiagnosticError,
+			wantReason:     "listener_unavailable",
+		},
+		{
+			name:           "tag_only_no_port_transport_state_ready",
+			listener:       map[string]any{"tag": "entry-801"},
+			wantDiagStatus: nodeDiagnosticUnknown,
+			wantReason:     "incomplete_listener_evidence",
+		},
+		{
+			name:           "missing_ready_and_state_defaults_not_healthy",
+			listener:       map[string]any{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001},
+			wantDiagStatus: nodeDiagnosticUnknown,
+			wantReason:     "incomplete_listener_evidence",
+		},
+	}
+
+	for _, tc := range mismatchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h.controlLinkHub().ClearDiagnostic(node.ID)
+			setHealth(map[string]any{
+				"core_instance_id":  "core-audit1",
+				"engine_build_id":   "0.0.3-dev.202612231338",
+				"healthy":           true,
+				"forwarding_ready":  true,
+				"inbound_listeners": []map[string]any{tc.listener},
+			})
+			snap := postDiag()
+			if snap.Status != tc.wantDiagStatus || len(snap.Protocols) != 1 || snap.Protocols[0].Reason != tc.wantReason {
+				t.Fatalf("%s: expected diag status=%s reason=%s, got snap=%+v", tc.name, tc.wantDiagStatus, tc.wantReason, snap)
+			}
+			detail := getDetail()
+			if detail.RuntimeHealth == nil || detail.RuntimeHealth.Status == nodeDiagnosticHealthy {
+				t.Fatalf("%s: GET runtime_health must never report healthy, got %+v", tc.name, detail.RuntimeHealth)
+			}
+			if detail.KernelState == nil || detail.KernelState.Status == "healthy" || detail.KernelState.LastHealthyAt != nil {
+				t.Fatalf("%s: GET kernel_state must never report healthy or set LastHealthyAt, got %+v", tc.name, detail.KernelState)
+			}
+		})
+	}
+
+	// Pending publish new port (25088) encountering same-tag old port (25001) missing must report publish_pending, NOT listener_unavailable.
+	h.controlLinkHub().ClearDiagnostic(node.ID)
+	t1 := time.Now().UTC().Add(-2 * time.Minute)
+	if err := h.db.Create(&model.ProtocolDeployment{
+		NodeID: node.ID, ProtocolEndpointID: entryA.ID, Status: "succeeded",
+		DesiredConfigSHA256: "sha-old", AppliedConfigSHA256: "sha-old", FinishedAt: &t1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.Model(&entryA).Updates(map[string]any{"port": 25088, "updated_at": time.Now().UTC()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.Create(&model.NodeConfigPublish{
+		NodeID: node.ID, Phase: "config", Generation: 2, NextAttemptAt: time.Now().UTC(), LeaseUntil: time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	setHealth(map[string]any{
+		"core_instance_id":  "core-audit1",
+		"engine_build_id":   "0.0.3-dev.202612231338",
+		"healthy":           false,
+		"forwarding_ready":  true,
+		"missing_inbounds":  1,
+		"inbound_listeners": []map[string]any{
+			{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "missing", "ready": false, "missing": true},
+		},
+	})
+	pendingSnap := postDiag()
+	if len(pendingSnap.Protocols) != 1 || pendingSnap.Protocols[0].Status != nodeDiagnosticPending || pendingSnap.Protocols[0].Reason != "publish_pending" {
+		t.Fatalf("pending new port encountering old-port missing must report publish_pending, got %+v", pendingSnap.Protocols)
+	}
+
+	// Publish finishes and Core reports exact match on new port 25088 tcp+udp ready -> recovers to healthy!
+	if err := h.db.Where("node_id = ?", node.ID).Delete(&model.NodeConfigPublish{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	setHealth(map[string]any{
+		"core_instance_id": "core-audit1",
+		"engine_build_id":  "0.0.3-dev.202612231338",
+		"healthy":          true,
+		"forwarding_ready": true,
+		"inbound_listeners": []map[string]any{
+			{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25088, "state": "ready", "ready": true},
+		},
+	})
+	recSnap := postDiag()
+	if recSnap.Status != nodeDiagnosticHealthy || recSnap.Protocols[0].Status != nodeDiagnosticHealthy {
+		t.Fatalf("exact tag+port+transport ready must recover to healthy, got %+v", recSnap)
+	}
+	recDetail := getDetail()
+	if recDetail.RuntimeHealth == nil || recDetail.RuntimeHealth.Status != nodeDiagnosticHealthy ||
+		recDetail.KernelState == nil || recDetail.KernelState.Status != "healthy" || recDetail.KernelState.LastHealthyAt == nil {
+		t.Fatalf("recovered node detail must be healthy with LastHealthyAt set, got runtime=%+v kernel=%+v", recDetail.RuntimeHealth, recDetail.KernelState)
+	}
+}
+
+func TestIssue86SequentialMissingTimeoutRecoveryAndNoEvidenceNeverHealthy(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	token := f.token
+
+	landingNode := model.Node{Name: "hk-land-audit2", Region: "HK", Address: "198.51.100.62", Config: "{}", IsEnabled: true, LifecycleStatus: "active"}
+	if err := h.db.Create(&landingNode).Error; err != nil {
+		t.Fatal(err)
+	}
+	remoteLanding := model.ProtocolEndpoint{NodeID: landingNode.ID, Name: "HK VLESS", RuntimeKey: "rk-audit2-land", ServiceKind: "listener", Protocol: "vless", Address: "198.51.100.62", Port: 443, IsActive: true}
+	if err := h.db.Create(&remoteLanding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	mode := "empty"
+	node, cleanup := setupIssue86NodeAndWS(t, h, model.Node{
+		Name: "ix-audit-2", Region: "SZ", Address: "198.51.100.63", IsEnabled: true, LifecycleStatus: "active",
+	}, func() (map[string]any, time.Duration) {
+		mu.Lock()
+		m := mode
+		mu.Unlock()
+		switch m {
+		case "empty", "legacy":
+			return map[string]any{
+				"core_instance_id": "core-audit2",
+				"engine_build_id":  "0.0.3-dev.202612231338",
+				"healthy":          true,
+			}, 0
+		case "missing":
+			return map[string]any{
+				"core_instance_id": "core-audit2",
+				"engine_build_id":  "0.0.3-dev.202612231338",
+				"healthy":          false,
+				"forwarding_ready": true,
+				"missing_inbounds": 1,
+				"inbound_listeners": []map[string]any{
+					{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "missing", "ready": false, "missing": true},
+				},
+			}, 0
+		case "timeout":
+			return nil, 0
+		case "ready":
+			return map[string]any{
+				"core_instance_id": "core-audit2",
+				"engine_build_id":  "0.0.3-dev.202612231338",
+				"healthy":          true,
+				"forwarding_ready": true,
+				"inbound_listeners": []map[string]any{
+					{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "ready", "ready": true},
+				},
+			}, 0
+		default:
+			return nil, 0
+		}
+	}, []map[string]any{
+		{"tag": "entry-801", "protocol": "direct", "listen_port": 25001, "udp_enabled": true},
+	})
+	defer cleanup()
+
+	getDetail := func() nodeDetailItem {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d", node.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.NodeDetailHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET detail status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data nodeDetailItem `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data
+	}
+	postDiag := func() nodeDiagnosticSnapshot {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.NodeRuntimeDiagnosticsHandler(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST diag status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data nodeDiagnosticSnapshot `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Data
+	}
+
+	// 1. Empty endpoint set / heartbeat only: control online, kernel NOT healthy and LastHealthyAt == nil.
+	emptySnap := postDiag()
+	if emptySnap.Status != nodeDiagnosticUnknown || emptySnap.Reason != "no_diagnostic_endpoints" {
+		t.Fatalf("empty endpoint set must be unknown/no_diagnostic_endpoints, got %+v", emptySnap)
+	}
+	emptyDetail := getDetail()
+	if !emptyDetail.ControlLinkOnline || emptyDetail.KernelState == nil || emptyDetail.KernelState.Status == "healthy" || emptyDetail.KernelState.LastHealthyAt != nil {
+		t.Fatalf("empty set must not promote kernel to healthy or set LastHealthyAt: detail=%+v kernel=%+v", emptyDetail, emptyDetail.KernelState)
+	}
+
+	// Add managed forward A (entry-801, 25001, tcp+udp).
+	legacyA := uint(801)
+	if err := h.db.Create(&model.ProtocolEndpoint{
+		NodeID: node.ID, Name: "转发入口 A", RuntimeKey: "rk-audit2-a",
+		ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp+udp",
+		Port: 25001, Address: "198.51.100.63", ParentProtocolID: &remoteLanding.ID,
+		LegacyEntryID: &legacyA, IsActive: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Legacy kernel without inbound_listeners: must stay unknown, never healthy or LastHealthyAt.
+	mu.Lock()
+	mode = "legacy"
+	mu.Unlock()
+	legacySnap := postDiag()
+	if legacySnap.Status != nodeDiagnosticUnknown || legacySnap.Reason != "unverified_legacy_kernel" {
+		t.Fatalf("legacy kernel without details must be unknown/unverified_legacy_kernel, got %+v", legacySnap)
+	}
+	legacyDetail := getDetail()
+	if legacyDetail.KernelState == nil || legacyDetail.KernelState.Status == "healthy" || legacyDetail.KernelState.LastHealthyAt != nil {
+		t.Fatalf("legacy kernel without details must not write healthy/LastHealthyAt: %+v", legacyDetail.KernelState)
+	}
+
+	// 3. First real check: A missing -> POST error/listener_unavailable, GET kernel=degraded.
+	mu.Lock()
+	mode = "missing"
+	mu.Unlock()
+	missingSnap := postDiag()
+	if missingSnap.Status != nodeDiagnosticError || missingSnap.Protocols[0].Reason != "listener_unavailable" {
+		t.Fatalf("missing A must report error/listener_unavailable, got %+v", missingSnap)
+	}
+	missingDetail := getDetail()
+	if missingDetail.KernelState == nil || missingDetail.KernelState.Status != "degraded" || missingDetail.KernelState.LastHealthyAt != nil {
+		t.Fatalf("missing A must report kernel=degraded with nil LastHealthyAt, got %+v", missingDetail.KernelState)
+	}
+
+	// 4. Second check: WS intentionally does not reply -> timeout!
+	// POST & GET runtime must be unknown/health_timeout AND preserve last_anomaly + time,
+	// while GET kernel MUST stay degraded (NEVER healthy!) and LastHealthyAt MUST stay nil.
+	mu.Lock()
+	mode = "timeout"
+	mu.Unlock()
+	timeoutSnap := postDiag()
+	if timeoutSnap.Status != nodeDiagnosticUnknown || timeoutSnap.Reason != "health_timeout" || timeoutSnap.LastAnomalySummary == "" || timeoutSnap.LastAnomalyAt == nil {
+		t.Fatalf("timeout after missing A must be unknown/health_timeout with preserved last_anomaly, got %+v", timeoutSnap)
+	}
+	timeoutDetail := getDetail()
+	if timeoutDetail.RuntimeHealth == nil || timeoutDetail.RuntimeHealth.Status != nodeDiagnosticUnknown || timeoutDetail.RuntimeHealth.Reason != "health_timeout" ||
+		timeoutDetail.RuntimeHealth.LastAnomalySummary == "" || timeoutDetail.RuntimeHealth.LastAnomalyAt == nil {
+		t.Fatalf("GET detail runtime_health after timeout must preserve unknown/health_timeout and last anomaly, got %+v", timeoutDetail.RuntimeHealth)
+	}
+	if timeoutDetail.KernelState == nil || timeoutDetail.KernelState.Status != "degraded" || timeoutDetail.KernelState.LastHealthyAt != nil {
+		t.Fatalf("GET detail kernel_state after timeout MUST NOT become healthy or write LastHealthyAt, got %+v", timeoutDetail.KernelState)
+	}
+
+	// 5. Third check: A returns ready -> auto-clears anomaly and sets healthy + LastHealthyAt!
+	mu.Lock()
+	mode = "ready"
+	mu.Unlock()
+	readySnap := postDiag()
+	if readySnap.Status != nodeDiagnosticHealthy || readySnap.LastAnomalySummary != "" {
+		t.Fatalf("valid ready evidence must clear anomaly and recover to healthy, got %+v", readySnap)
+	}
+	readyDetail := getDetail()
+	if readyDetail.RuntimeHealth == nil || readyDetail.RuntimeHealth.Status != nodeDiagnosticHealthy ||
+		readyDetail.KernelState == nil || readyDetail.KernelState.Status != "healthy" || readyDetail.KernelState.LastHealthyAt == nil {
+		t.Fatalf("GET detail after valid recovery must be healthy with LastHealthyAt, got runtime=%+v kernel=%+v", readyDetail.RuntimeHealth, readyDetail.KernelState)
+	}
+}
+
+func TestIssue86ExternalProbeFailurePersistsAcrossImmediateGETAndClearsOnReprobe(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	token := f.token
+
+	landingNode := model.Node{Name: "hk-land-audit3", Region: "HK", Address: "198.51.100.64", Config: "{}", IsEnabled: true, LifecycleStatus: "active"}
+	if err := h.db.Create(&landingNode).Error; err != nil {
+		t.Fatal(err)
+	}
+	remoteLanding := model.ProtocolEndpoint{NodeID: landingNode.ID, Name: "HK VLESS", RuntimeKey: "rk-audit3-land", ServiceKind: "listener", Protocol: "vless", Address: "198.51.100.64", Port: 443, IsActive: true}
+	if err := h.db.Create(&remoteLanding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	node, cleanup := setupIssue86NodeAndWS(t, h, model.Node{
+		Name: "ix-audit-3", Region: "SZ", Address: "198.51.100.65", IsEnabled: true, LifecycleStatus: "active",
+	}, func() (map[string]any, time.Duration) {
+		return map[string]any{
+			"core_instance_id": "core-audit3",
+			"engine_build_id":  "0.0.3-dev.202612231338",
+			"healthy":          true,
+			"forwarding_ready": true,
+			"inbound_listeners": []map[string]any{
+				{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "ready", "ready": true},
+			},
+		}, 0
+	}, nil)
+	defer cleanup()
+
+	legacyA := uint(801)
+	if err := h.db.Create(&model.ProtocolEndpoint{
+		NodeID: node.ID, Name: "转发入口 A", RuntimeKey: "rk-audit3-a",
+		ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp+udp",
+		Port: 25001, Address: "198.51.100.65", ParentProtocolID: &remoteLanding.ID,
+		LegacyEntryID: &legacyA, IsActive: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	failExternal := true
+	h.externalTCPProbe = func(_ context.Context, _ string, _ int) (time.Duration, error) {
+		if failExternal {
+			return 25 * time.Millisecond, errors.New("connection refused")
+		}
+		return 8 * time.Millisecond, nil
+	}
+
+	// 1. POST with include_external_probe=true -> degraded/external_probe_failed.
+	req1 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), bytes.NewBufferString(`{"include_external_probe":true}`))
+	req1.Header.Set("Authorization", "Bearer "+token)
+	rec1 := httptest.NewRecorder()
+	h.NodeRuntimeDiagnosticsHandler(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("POST diag status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var diag1 struct {
+		Data nodeDiagnosticSnapshot `json:"data"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &diag1); err != nil {
+		t.Fatal(err)
+	}
+	if diag1.Data.Status != nodeDiagnosticDegraded || diag1.Data.ExternalProbe == nil || diag1.Data.ExternalProbe.FailedCount != 1 || diag1.Data.ExternalProbe.AutoRestartPolicy != "never" {
+		t.Fatalf("expected degraded external_probe failure on POST, got %+v", diag1.Data)
+	}
+
+	// 2. Immediate GET detail & list MUST NOT drop external_probe on same timestamp!
+	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d", node.ID), nil)
+	detailReq.Header.Set("Authorization", "Bearer "+token)
+	detailRec := httptest.NewRecorder()
+	h.NodeDetailHandler(detailRec, detailReq)
+	var detailEnv struct {
+		Data nodeDetailItem `json:"data"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detailEnv); err != nil {
+		t.Fatal(err)
+	}
+	if detailEnv.Data.RuntimeHealth == nil || detailEnv.Data.RuntimeHealth.Status != nodeDiagnosticDegraded ||
+		detailEnv.Data.RuntimeHealth.ExternalProbe == nil || detailEnv.Data.RuntimeHealth.ExternalProbe.FailedCount != 1 ||
+		detailEnv.Data.RuntimeHealth.ExternalProbe.CheckedAt == nil {
+		t.Fatalf("immediate GET detail lost external_probe failure: %+v", detailEnv.Data.RuntimeHealth)
+	}
+	if detailEnv.Data.KernelState == nil || detailEnv.Data.KernelState.Status != "degraded" {
+		t.Fatalf("immediate GET detail kernel_state must be degraded, got %+v", detailEnv.Data.KernelState)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/nodes?paged=true&offset=0&limit=20", nil)
+	listReq.Header.Set("Authorization", "Bearer "+token)
+	listRec := httptest.NewRecorder()
+	h.NodeListHandler(listRec, listReq)
+	var listEnv struct {
+		Data struct {
+			Items []nodeListItem `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listEnv); err != nil {
+		t.Fatal(err)
+	}
+	var listItem *nodeListItem
+	for i := range listEnv.Data.Items {
+		if listEnv.Data.Items[i].ID == node.ID {
+			listItem = &listEnv.Data.Items[i]
+			break
+		}
+	}
+	if listItem == nil || listItem.RuntimeHealth == nil || listItem.RuntimeHealth.Status != nodeDiagnosticDegraded ||
+		listItem.RuntimeHealth.ExternalProbe == nil || listItem.RuntimeHealth.ExternalProbe.FailedCount != 1 {
+		t.Fatalf("immediate GET list lost external_probe failure: %+v", listItem)
+	}
+
+	// 3. Re-probe with include_external_probe=true after external connectivity recovers -> clears cleanly.
+	failExternal = false
+	req2 := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), bytes.NewBufferString(`{"include_external_probe":true}`))
+	req2.Header.Set("Authorization", "Bearer "+token)
+	rec2 := httptest.NewRecorder()
+	h.NodeRuntimeDiagnosticsHandler(rec2, req2)
+	var diag2 struct {
+		Data nodeDiagnosticSnapshot `json:"data"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &diag2); err != nil {
+		t.Fatal(err)
+	}
+	if diag2.Data.Status != nodeDiagnosticHealthy || diag2.Data.ExternalProbe == nil || diag2.Data.ExternalProbe.ReachableCount != 1 || diag2.Data.ExternalProbe.FailedCount != 0 {
+		t.Fatalf("external re-probe success must recover to healthy, got %+v", diag2.Data)
+	}
+	detailRec2 := httptest.NewRecorder()
+	h.NodeDetailHandler(detailRec2, detailReq)
+	var detailEnv2 struct {
+		Data nodeDetailItem `json:"data"`
+	}
+	if err := json.Unmarshal(detailRec2.Body.Bytes(), &detailEnv2); err != nil {
+		t.Fatal(err)
+	}
+	if detailEnv2.Data.RuntimeHealth == nil || detailEnv2.Data.RuntimeHealth.Status != nodeDiagnosticHealthy ||
+		detailEnv2.Data.RuntimeHealth.ExternalProbe == nil || detailEnv2.Data.RuntimeHealth.ExternalProbe.ReachableCount != 1 ||
+		detailEnv2.Data.KernelState == nil || detailEnv2.Data.KernelState.Status != "healthy" {
+		t.Fatalf("GET detail after external re-probe success must reflect healthy external probe, got runtime=%+v kernel=%+v", detailEnv2.Data.RuntimeHealth, detailEnv2.Data.KernelState)
+	}
+}
+
+func TestIssue86SanitizationValueAssertionsAndAuthenticatedNonAdminForbidden(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	token := f.token
+
+	landingNode := model.Node{Name: "hk-land-audit4", Region: "HK", Address: "198.51.100.66", Config: "{}", IsEnabled: true, LifecycleStatus: "active"}
+	if err := h.db.Create(&landingNode).Error; err != nil {
+		t.Fatal(err)
+	}
+	remoteLanding := model.ProtocolEndpoint{NodeID: landingNode.ID, Name: "HK VLESS", RuntimeKey: "rk-audit4-land", ServiceKind: "listener", Protocol: "vless", Address: "198.51.100.66", Port: 443, IsActive: true}
+	if err := h.db.Create(&remoteLanding).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		markerURL      = "SYNTH_URL_SECRET_999"
+		markerLastErr  = "SYNTH_LAST_ERR_SECRET_888"
+		markerDegraded = "SYNTH_DEGRADED_FREE_TEXT_777"
+		markerEvent    = "SYNTH_EVENT_SECRET_666"
+		markerPhase    = "SYNTH_RECOVERY_PHASE_555"
+	)
+
+	node, cleanup := setupIssue86NodeAndWS(t, h, model.Node{
+		Name: "ix-audit-4", Region: "SZ", Address: "198.51.100.67", IsEnabled: true, LifecycleStatus: "active",
+	}, func() (map[string]any, time.Duration) {
+		return map[string]any{
+			"core_instance_id":  "core-audit4",
+			"engine_build_id":   "0.0.3-dev.202612231338",
+			"healthy":           false,
+			"forwarding_ready":  true,
+			"isolated_inbounds": 1,
+			"missing_inbounds":  1,
+			"degraded_reasons":  []string{"inbound_listener_isolated", markerDegraded},
+			"control_link": map[string]any{
+				"phase":                "connected",
+				"active_scheme":        "wss",
+				"connected_url":        "wss://panel.example.com/api/zero/control/ws?token=" + markerURL,
+				"connect_attempts":     5,
+				"successful_connects":  4,
+				"disconnects":          1,
+				"consecutive_failures": 0,
+				"last_error":           "dial tcp 10.0.0.8:443: " + markerLastErr,
+				"active_subscription":  []string{"config.changed", markerEvent},
+			},
+			"inbound_listeners": []map[string]any{
+				{
+					"tag":              "entry-801",
+					"protocol":         "direct",
+					"transport":        "tcp+udp",
+					"listen_port":      25001,
+					"state":            "isolated",
+					"ready":            false,
+					"isolated":         true,
+					"capacity_waiting": true,
+					"recovery":         map[string]any{"phase": markerPhase, "last_error": markerLastErr},
+				},
+			},
+		}, 0
+	}, nil)
+	defer cleanup()
+
+	legacyA := uint(801)
+	if err := h.db.Create(&model.ProtocolEndpoint{
+		NodeID: node.ID, Name: "转发入口 A", RuntimeKey: "rk-audit4-a",
+		ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp+udp",
+		Port: 25001, Address: "198.51.100.67", ParentProtocolID: &remoteLanding.ID,
+		LegacyEntryID: &legacyA, IsActive: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Admin diagnostic response MUST NOT echo any synthetic marker values or raw connected_url.
+	diagReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), nil)
+	diagReq.Header.Set("Authorization", "Bearer "+token)
+	diagRec := httptest.NewRecorder()
+	h.NodeRuntimeDiagnosticsHandler(diagRec, diagReq)
+	if diagRec.Code != http.StatusOK {
+		t.Fatalf("POST diag status=%d body=%s", diagRec.Code, diagRec.Body.String())
+	}
+	rawDiag := diagRec.Body.String()
+	for _, forbidden := range []string{markerURL, markerLastErr, markerDegraded, markerEvent, markerPhase, `"connected_url"`} {
+		if strings.Contains(rawDiag, forbidden) {
+			t.Fatalf("diagnostic response leaked %q: %s", forbidden, rawDiag)
+		}
+	}
+	var diagEnv struct {
+		Data nodeDiagnosticSnapshot `json:"data"`
+	}
+	if err := json.Unmarshal(diagRec.Body.Bytes(), &diagEnv); err != nil {
+		t.Fatal(err)
+	}
+	snap := diagEnv.Data
+	if snap.IsolatedInbounds != 1 || snap.MissingInbounds != 1 || snap.ControlLink == nil ||
+		snap.ControlLink.Phase != "connected" || snap.ControlLink.ActiveScheme != "wss" ||
+		snap.ControlLink.ConnectAttempts != 5 || snap.ControlLink.LastError != "control_link_error_redacted" {
+		t.Fatalf("diagnostic snapshot must retain safe counters/codes while redacting free text, got %+v (cl=%+v)", snap, snap.ControlLink)
+	}
+	hasCanonical, hasFallback := false, false
+	for _, r := range snap.DegradedReasons {
+		if r == "inbound_listener_isolated" {
+			hasCanonical = true
+		}
+		if r == "unknown_degraded_reason" {
+			hasFallback = true
+		}
+	}
+	if !hasCanonical || !hasFallback {
+		t.Fatalf("degraded_reasons must keep canonical code and map unknown text to unknown_degraded_reason, got %+v", snap.DegradedReasons)
+	}
+	if len(snap.Protocols) != 1 || !snap.Protocols[0].CapacityWaiting || snap.Protocols[0].RecoveryPhase != "unknown" {
+		t.Fatalf("protocol capacity/recovery sanitization mismatch: %+v", snap.Protocols)
+	}
+
+	// 2. GET /api/v1/nodes/{id} also strips query params and free-text error markers.
+	detailReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d", node.ID), nil)
+	detailReq.Header.Set("Authorization", "Bearer "+token)
+	detailRec := httptest.NewRecorder()
+	h.NodeDetailHandler(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("GET detail status=%d body=%s", detailRec.Code, detailRec.Body.String())
+	}
+	rawDetail := detailRec.Body.String()
+	for _, forbidden := range []string{markerURL, markerLastErr, markerDegraded, markerEvent, markerPhase} {
+		if strings.Contains(rawDetail, forbidden) {
+			t.Fatalf("node detail response leaked %q: %s", forbidden, rawDetail)
+		}
+	}
+
+	// 3. Authenticated logged-in NON-ADMIN user MUST be rejected with 403 Forbidden.
+	regularUser := model.User{AccountName: "RegularUser", Email: "regular-audit4@example.com", Password: "hashed-password", Status: "active", IsAdmin: false}
+	if err := h.db.Create(&regularUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	regularToken, _, err := h.issueToken(authClaims{UserID: regularUser.ID, Email: regularUser.Email})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonAdminReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics", node.ID), nil)
+	nonAdminReq.Header.Set("Authorization", "Bearer "+regularToken)
+	nonAdminRec := httptest.NewRecorder()
+	h.NodeRuntimeDiagnosticsHandler(nonAdminRec, nonAdminReq)
+	if nonAdminRec.Code != http.StatusForbidden {
+		t.Fatalf("authenticated non-admin diagnostics request must return 403 Forbidden, got %d body=%s", nonAdminRec.Code, nonAdminRec.Body.String())
 	}
 }

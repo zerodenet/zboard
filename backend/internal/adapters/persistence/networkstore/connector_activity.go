@@ -45,16 +45,19 @@ func (s ConnectorActivity) TouchControlLink(ctx context.Context, nodeID uint, at
 	var state model.NodeKernelState
 	err := s.DB.WithContext(ctx).Where("node_id = ?", nodeID).First(&state).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Control-link connection or heartbeat proves the control channel is online,
+		// NOT that published local listeners are bound and healthy. Keep Status as
+		// "unknown" (awaiting verification) and leave LastHealthyAt nil until valid
+		// per-inbound/SSH listener evidence confirms health.
 		row := model.NodeKernelState{
 			NodeID:            nodeID,
-			Status:            "healthy",
+			Status:            "unknown",
 			Phase:             "idle",
-			RecommendedAction: "check_release",
+			RecommendedAction: "detect",
 			InstalledVersion:  ver,
 			ServiceStatus:     "active",
 			ControlStatus:     "healthy",
 			LastDetectedAt:    &at,
-			LastHealthyAt:     &at,
 		}
 		return s.DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
 	}
@@ -75,15 +78,17 @@ func (s ConnectorActivity) TouchControlLink(ctx context.Context, nodeID uint, at
 		}
 		return s.DB.WithContext(ctx).Model(&state).Updates(updates).Error
 	}
+	// Never promote status to "healthy", clear last_error, or bump last_healthy_at
+	// solely on a control-link heartbeat or connection touch.
 	stateUpdates := map[string]any{
-		"status":             "healthy",
-		"phase":              "idle",
-		"recommended_action": "check_release",
-		"service_status":     "active",
-		"control_status":     "healthy",
-		"last_detected_at":   at,
-		"last_healthy_at":    at,
-		"last_error":         "",
+		"service_status":   "active",
+		"control_status":   "healthy",
+		"last_detected_at": at,
+	}
+	if state.Status == "" || state.Status == "not_installed" {
+		stateUpdates["status"] = "unknown"
+		stateUpdates["phase"] = "idle"
+		stateUpdates["recommended_action"] = "detect"
 	}
 	if ver != "" {
 		stateUpdates["installed_version"] = ver

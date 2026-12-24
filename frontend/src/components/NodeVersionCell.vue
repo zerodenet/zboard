@@ -24,6 +24,8 @@
             <div><dt>最近检测时间</dt><dd class="mono">{{ anomaly.occurredText }}</dd></div>
             <div v-if="anomaly.evidenceSource"><dt>证据来源</dt><dd>{{ anomaly.evidenceSource }}</dd></div>
             <div v-if="anomaly.faultSegment"><dt>故障段</dt><dd>{{ anomaly.faultSegment }}</dd></div>
+            <div v-if="anomaly.lastAnomalyText"><dt>上次异常</dt><dd>{{ anomaly.lastAnomalyText }}</dd></div>
+            <div v-if="anomaly.externalProbeText"><dt>外部探测</dt><dd>{{ anomaly.externalProbeText }}</dd></div>
             <div v-if="installedVersion"><dt>已安装版本</dt><dd class="mono">{{ installedVersion }}</dd></div>
             <div v-if="runningVersion"><dt>实际运行版本</dt><dd class="mono">{{ runningVersion }}</dd></div>
             <div v-if="desiredVersion"><dt>目标版本</dt><dd class="mono">{{ desiredVersion }}</dd></div>
@@ -244,6 +246,8 @@ interface AnomalyInfo {
   occurredText: string
   evidenceSource?: string
   faultSegment?: string
+  lastAnomalyText?: string
+  externalProbeText?: string
   affectedRoutes?: NodeDiagnosticProtocol[]
   reason: string
   impact: string
@@ -274,40 +278,66 @@ const anomaly = computed<AnomalyInfo | null>(() => {
       runtime.status === 'degraded' ||
       runtime.status === 'error' ||
       runtime.status === 'stale' ||
-      runtime.legacy_isolation_without_details
+      runtime.status === 'unknown' ||
+      runtime.status === 'pending' ||
+      runtime.legacy_isolation_without_details ||
+      Boolean(runtime.last_anomaly_summary)
     ),
   )
 
   if (!hasMaintenanceLock && runtimeHasIssue && runtime) {
     const affectedRoutes = (runtime.routes || []).filter(
-      route => route.status === 'error' || route.status === 'degraded' || route.status === 'unknown',
+      route => route.status === 'error' || route.status === 'degraded' || route.status === 'unknown' || route.status === 'pending',
     )
     const firstSegment = affectedRoutes.find(route => route.fault_segment)?.fault_segment
     const checkedText = runtime.checked_at ? formatExactDateTime(runtime.checked_at) : occurredText
     const isStale = Boolean(runtime.stale || runtime.status === 'stale')
+    const isUnknownOrPending = runtime.status === 'unknown' || runtime.status === 'pending'
+    const hasPriorAnomaly = Boolean(runtime.last_anomaly_summary)
     const isPartial = runtime.healthy_count > 0 && (runtime.error_count > 0 || runtime.degraded_count > 0)
+    const lastAnomalyText = runtime.last_anomaly_summary
+      ? `${runtime.last_anomaly_summary}${runtime.last_anomaly_at ? `（${formatExactDateTime(runtime.last_anomaly_at)}）` : ''}`
+      : undefined
+    const externalProbeText = runtime.external_probe?.attempted
+      ? `${runtime.external_probe.summary || runtime.external_probe.status}${runtime.external_probe.checked_at ? `（${formatExactDateTime(runtime.external_probe.checked_at)}）` : ''}`
+      : undefined
+    const tone: 'warning' | 'danger' | 'neutral' = runtime.status === 'error'
+      ? 'danger'
+      : runtime.status === 'degraded' || isStale || hasPriorAnomaly || runtime.legacy_isolation_without_details || runtime.reason === 'health_timeout' || runtime.reason === 'control_health_failed' || runtime.reason === 'unverified_legacy_kernel' || runtime.reason === 'incomplete_listener_evidence'
+        ? 'warning'
+        : 'neutral'
     return {
-      shortLabel: runtime.summary || (isStale ? '运行证据过期' : isPartial ? '部分入口异常' : '监听异常'),
+      shortLabel: runtime.summary || (hasPriorAnomaly ? '待核对（保留上次异常）' : isStale ? '运行证据过期' : isUnknownOrPending ? '监听待核对' : isPartial ? '部分入口异常' : '监听异常'),
       headline: runtime.legacy_isolation_without_details
         ? '有入口被隔离，具体端口待确认'
-        : isStale
-          ? '运行检测数据已过期'
-          : isPartial
-            ? '控制在线，但部分转发或协议入口异常'
-            : '本机监听状态异常',
-      tone: runtime.status === 'error' ? 'danger' : 'warning',
-      icon: isStale ? 'clock' : 'alert',
+        : hasPriorAnomaly
+          ? '状态待核对（上次异常尚未确认恢复）'
+          : isStale
+            ? '运行检测数据已过期'
+            : isUnknownOrPending
+              ? (runtime.control_online ? '控制在线，监听状态待核对' : '监听状态待核对')
+              : isPartial
+                ? '控制在线，但部分转发或协议入口异常'
+                : '本机监听状态异常',
+      tone,
+      icon: isStale || isUnknownOrPending ? 'clock' : 'alert',
       phaseLabel: runtime.control_online ? '控制通道在线' : '控制通道未在线',
       occurredText: checkedText,
       evidenceSource: evidenceSourceLabel(runtime.evidence_source),
       faultSegment: firstSegment ? faultSegmentLabel(firstSegment) : undefined,
+      lastAnomalyText,
+      externalProbeText,
       affectedRoutes: affectedRoutes.slice(0, 6),
       reason: runtime.summary || diagnosticReasonLabel(runtime.reason),
-      impact: affectedRoutes.length > 0
-        ? `共检测到 ${affectedRoutes.length} 条异常或待确认线路，${runtime.healthy_count} 条正常。`
-        : runtime.legacy_isolation_without_details
-          ? '旧版内核已隔离至少一个入站监听，无法确认受影响的具体端口。'
-          : '可能存在转发或协议入口不可用，请以运行诊断为准。',
+      impact: hasPriorAnomaly
+        ? `上次异常尚未收到有效恢复证据：${runtime.last_anomaly_summary}`
+        : affectedRoutes.length > 0
+          ? `共检测到 ${affectedRoutes.length} 条异常或待确认线路，${runtime.healthy_count} 条正常。`
+          : runtime.legacy_isolation_without_details
+            ? '旧版内核已隔离至少一个入站监听，无法确认受影响的具体端口。'
+            : isUnknownOrPending
+              ? '当前缺少有效本机监听证据，无法确认业务入口是否正常监听。'
+              : '可能存在转发或协议入口不可用，请以运行诊断为准。',
       nextStep: runtime.next_step || '点击下方「快速诊断」定位受影响线路与故障段。',
     }
   }

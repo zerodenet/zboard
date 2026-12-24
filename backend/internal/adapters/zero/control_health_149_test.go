@@ -94,4 +94,14 @@ func TestControlHealthDecodesCore149InboundListenersAndDegradedStates(t *testing
 	if legacy.IsHealthy() || !legacy.HasLegacyIsolationWithoutDetails() {
 		t.Fatalf("legacy kernel with isolated_inbounds=1 and no inbound_listeners must be flagged: %+v", legacy)
 	}
+
+	// An inbound_listeners entry with neither ready nor state MUST NOT default to ready.
+	tagOnly := ControlInboundListenerHealth{Tag: "entry-801"}
+	if tagOnly.IsListeningReady() {
+		t.Fatalf("listener without explicit ready or state must not be treated as ready")
+	}
+	portTransportOnly := ControlInboundListenerHealth{Tag: "entry-801", ListenPort: 25001, Transport: "tcp+udp"}
+	if portTransportOnly.IsListeningReady() {
+		t.Fatalf("listener with port/transport only and no ready/state must not be treated as ready")
+	}
 }

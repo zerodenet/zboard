@@ -448,12 +448,20 @@ func (h *handlers) NodeKernelStateHandler(w http.ResponseWriter, r *http.Request
 		ServerError(w, err)
 		return
 	}
-	result.State = enrichNetworkKernelStateFromControlLink(result.State, h.controlLinkHub().Status(nodeID))
+	hub := h.controlLinkHub()
+	link := hub.Status(nodeID)
+	diagTargets, _ := h.services.NetworkInventory.DiagnosticEndpoints(r.Context(), nodeID)
+	runtimeHealth := synthesizeNodeRuntimeHealthWithContext(nodeID, diagTargets, link, hub.LastDiagnostic(nodeID), hub.LastAnomaly(nodeID), hub.LastExternalProbe(nodeID), time.Now().UTC())
+	result.State = enrichNetworkKernelStateWithRuntimeHealth(result.State, link, runtimeHealth)
 	OK(w, result)
 }
 
 func enrichNetworkKernelStateFromControlLink(state network.KernelState, link zeroControlLinkStatus) network.KernelState {
-	if !link.Online {
+	return enrichNetworkKernelStateWithRuntimeHealth(state, link, nil)
+}
+
+func enrichNetworkKernelStateWithRuntimeHealth(state network.KernelState, link zeroControlLinkStatus, runtimeHealth *nodeRuntimeHealthSummary) network.KernelState {
+	if !link.Online && runtimeHealth == nil {
 		return state
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(link.Version), "v")
@@ -461,15 +469,45 @@ func enrichNetworkKernelStateFromControlLink(state network.KernelState, link zer
 		state.InstalledVersion = ver
 	}
 	seenAt := link.HealthUpdatedAt
+	if seenAt == nil && runtimeHealth != nil {
+		seenAt = runtimeHealth.CheckedAt
+	}
 	if seenAt == nil {
 		seenAt = link.ConnectedAt
 	}
-	if state.ActiveOperationID == nil &&
-		state.Status != "reconciling" &&
-		state.Status != "publishing" &&
-		state.Status != "rollback_failed" &&
-		state.Status != "apply_failed" &&
-		!(state.Status == "unknown" && state.Phase == "outcome_unknown") {
+	preserveMaintenanceFailure := state.ActiveOperationID != nil ||
+		state.Status == "reconciling" ||
+		state.Status == "publishing" ||
+		state.Status == "rollback_failed" ||
+		state.Status == "apply_failed" ||
+		(state.Status == "unknown" && state.Phase == "outcome_unknown") ||
+		(state.Status == "failed" && (strings.TrimSpace(state.LastError) != "" || state.Phase == "rolled_back" || (state.DesiredVersion != "" && state.DesiredVersion != state.InstalledVersion)))
+	if preserveMaintenanceFailure {
+		if link.Online {
+			state.ServiceStatus = "active"
+			state.ControlStatus = "healthy"
+		}
+		if seenAt != nil && (state.LastDetectedAt == nil || state.LastDetectedAt.Before(*seenAt)) {
+			state.LastDetectedAt = seenAt
+		}
+		return state
+	}
+	if runtimeHealth != nil && (runtimeHealth.Status == nodeDiagnosticDegraded || runtimeHealth.Status == nodeDiagnosticError) {
+		state.Status = "degraded"
+		state.Phase = "idle"
+		if link.Online {
+			state.ServiceStatus = "active"
+			state.ControlStatus = "healthy"
+		}
+		if strings.TrimSpace(runtimeHealth.Summary) != "" {
+			state.LastError = runtimeHealth.Summary
+		}
+		if seenAt != nil && (state.LastDetectedAt == nil || state.LastDetectedAt.Before(*seenAt)) {
+			state.LastDetectedAt = seenAt
+		}
+		return state
+	}
+	if hasConfirmedHealthyRuntimeEvidence(runtimeHealth) {
 		state.Status = "healthy"
 		state.Phase = "idle"
 		if state.RecommendedAction == "" || state.RecommendedAction == "detect" || state.RecommendedAction == "install" || state.RecommendedAction == "repair" || state.RecommendedAction == "retry" {
@@ -486,6 +524,30 @@ func enrichNetworkKernelStateFromControlLink(state network.KernelState, link zer
 				state.LastHealthyAt = seenAt
 			}
 		}
+		return state
+	}
+	if link.Online {
+		state.ServiceStatus = "active"
+		state.ControlStatus = "healthy"
+	}
+	if seenAt != nil && (state.LastDetectedAt == nil || state.LastDetectedAt.Before(*seenAt)) {
+		state.LastDetectedAt = seenAt
+	}
+	if state.Status == "degraded" || (runtimeHealth != nil && strings.TrimSpace(runtimeHealth.LastAnomalySummary) != "") {
+		state.Status = "degraded"
+		if strings.TrimSpace(state.LastError) == "" && runtimeHealth != nil && strings.TrimSpace(runtimeHealth.LastAnomalySummary) != "" {
+			state.LastError = runtimeHealth.LastAnomalySummary
+		}
+		return state
+	}
+	if runtimeHealth != nil && (runtimeHealth.Status == nodeDiagnosticUnknown || runtimeHealth.Status == nodeDiagnosticStale || runtimeHealth.Status == nodeDiagnosticPending || runtimeHealth.Stale) {
+		if state.Status == "" || state.Status == "healthy" || state.Status == "not_installed" {
+			state.Status = "unknown"
+		}
+		return state
+	}
+	if state.Status == "" || state.Status == "not_installed" {
+		state.Status = "unknown"
 	}
 	return state
 }

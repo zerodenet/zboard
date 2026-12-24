@@ -8218,13 +8218,16 @@ components:
       type: object
       nullable: true
       properties:
-        status: { type: string, enum: [healthy, degraded, error, unknown, stale] }
+        status: { type: string, enum: [healthy, degraded, error, unknown, stale, pending] }
         reason: { type: string }
         summary: { type: string }
         next_step: { type: string }
         evidence_source: { type: string }
         checked_at: { type: string, format: date-time, nullable: true }
         stale: { type: boolean }
+        last_anomaly_summary: { type: string }
+        last_anomaly_reason: { type: string }
+        last_anomaly_at: { type: string, format: date-time, nullable: true }
         control_online: { type: boolean }
         forwarding_ready: { type: boolean, nullable: true }
         isolated_inbounds: { type: integer, minimum: 0 }
@@ -8246,13 +8249,16 @@ components:
       properties:
         node_id: { type: integer, format: int64 }
         source: { type: string, enum: [control_link, ssh, connector] }
-        status: { type: string, enum: [healthy, degraded, error, unknown, stale] }
+        status: { type: string, enum: [healthy, degraded, error, unknown, stale, pending] }
         reason: { type: string }
         summary: { type: string }
         next_step: { type: string }
         evidence_source: { type: string }
         checked_at: { type: string, format: date-time, nullable: true }
         stale: { type: boolean }
+        last_anomaly_summary: { type: string }
+        last_anomaly_reason: { type: string }
+        last_anomaly_at: { type: string, format: date-time, nullable: true }
         forwarding_ready: { type: boolean, nullable: true }
         isolated_inbounds: { type: integer, minimum: 0 }
         missing_inbounds: { type: integer, minimum: 0 }

@@ -4,6 +4,7 @@ import type { AdminNodeListItem } from '../api/client'
 import * as nodeDiagnosticsApi from '../api/nodeDiagnostics'
 import NodeRuntimeDiagnosticsModal from './NodeRuntimeDiagnosticsModal.vue'
 import NodeVersionCell from './NodeVersionCell.vue'
+import { computeEffectiveKernelState } from '../utils/nodeRuntimeHealth'
 
 let wrappers: VueWrapper[] = []
 
@@ -347,5 +348,153 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     const text = document.body.textContent || ''
     expect(text).toContain('空检查集合不会判定为全部正常')
     expect(text).not.toContain('当前已分配服务运行正常')
+  })
+
+  it('tracks sequential missing -> timeout (preserving last anomaly without healthy/last_healthy_at) -> recovery across kernel fallback and NodeVersionCell', async () => {
+    // 1. Heartbeat / empty set / legacy kernel online without valid listener evidence must stay unknown and never fabricate last_healthy_at.
+    const heartbeatNode = makeNode({
+      kernel_state: undefined,
+      runtime_health: {
+        status: 'unknown',
+        reason: 'unverified_legacy_kernel',
+        summary: '控制在线 · 旧内核未上报逐入口状态，监听待确认',
+        evidence_source: 'legacy_control_health',
+        checked_at: '2026-12-23T15:00:00Z',
+        control_online: true,
+        total_count: 1,
+        healthy_count: 0,
+        degraded_count: 0,
+        error_count: 0,
+        pending_count: 0,
+        unknown_count: 1,
+      },
+    })
+    const ksHeartbeat = computeEffectiveKernelState(heartbeatNode, null)
+    expect(ksHeartbeat?.status).toBe('unknown')
+    expect(ksHeartbeat?.control_status).toBe('healthy')
+    expect(ksHeartbeat?.last_healthy_at).toBeUndefined()
+
+    const wHeartbeat = track(mount(NodeVersionCell, {
+      attachTo: document.body,
+      props: { node: heartbeatNode, operationLogTo: '/admin/operation-logs' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    }))
+    expect(wHeartbeat.text()).toContain('旧内核未上报逐入口状态，监听待确认')
+
+    // 2. A missing -> timeout: runtime=unknown/health_timeout preserving last_anomaly, kernel stays degraded with no last_healthy_at!
+    const timeoutAfterAnomalyNode = makeNode({
+      kernel_state: {
+        ...makeNode().kernel_state!,
+        status: 'unknown',
+        last_error: '',
+        last_healthy_at: undefined,
+      },
+      runtime_health: {
+        status: 'unknown',
+        reason: 'health_timeout',
+        summary: '控制在线 · 健康采样超时，待核对（保留上次异常）',
+        evidence_source: 'none',
+        checked_at: '2026-12-23T15:05:00Z',
+        last_anomaly_summary: '控制在线 · 转发入口 A 未监听',
+        last_anomaly_reason: 'listener_unavailable',
+        last_anomaly_at: '2026-12-23T15:00:00Z',
+        control_online: true,
+        total_count: 1,
+        healthy_count: 0,
+        degraded_count: 0,
+        error_count: 0,
+        pending_count: 0,
+        unknown_count: 1,
+      },
+    })
+    const ksTimeout = computeEffectiveKernelState(timeoutAfterAnomalyNode, timeoutAfterAnomalyNode.kernel_state)
+    expect(ksTimeout?.status).toBe('degraded')
+    expect(ksTimeout?.control_status).toBe('healthy')
+    expect(ksTimeout?.last_healthy_at).toBeUndefined()
+    expect(ksTimeout?.last_error).toContain('转发入口 A 未监听')
+
+    const wTimeout = track(mount(NodeVersionCell, {
+      attachTo: document.body,
+      props: { node: timeoutAfterAnomalyNode, operationLogTo: '/admin/operation-logs' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    }))
+    expect(wTimeout.text()).toContain('健康采样超时')
+    await wTimeout.get('.kernel-anomaly-pill').trigger('click')
+    await flushPromises()
+    const popText = document.body.querySelector('.info-popover-panel')?.textContent || ''
+    expect(popText).toContain('状态待核对（上次异常尚未确认恢复）')
+    expect(popText).toContain('控制在线 · 转发入口 A 未监听')
+
+    // 3. Valid recovery -> kernel becomes healthy with last_healthy_at, and anomaly pill clears!
+    const recoveredNode = makeNode({
+      kernel_state: {
+        ...makeNode().kernel_state!,
+        status: 'healthy',
+        last_error: '',
+        last_healthy_at: '2026-12-23T15:10:00Z',
+      },
+      runtime_health: {
+        status: 'healthy',
+        summary: '控制在线 · 全部 1 个已发布监听正常',
+        evidence_source: 'control_health',
+        checked_at: '2026-12-23T15:10:00Z',
+        control_online: true,
+        total_count: 1,
+        healthy_count: 1,
+        degraded_count: 0,
+        error_count: 0,
+        pending_count: 0,
+        unknown_count: 0,
+      },
+    })
+    const ksRecovered = computeEffectiveKernelState(recoveredNode, recoveredNode.kernel_state)
+    expect(ksRecovered?.status).toBe('healthy')
+    expect(ksRecovered?.last_healthy_at).toBe('2026-12-23T15:10:00Z')
+
+    const wRecovered = track(mount(NodeVersionCell, {
+      attachTo: document.body,
+      props: { node: recoveredNode, operationLogTo: '/admin/operation-logs' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    }))
+    expect(wRecovered.find('.kernel-anomaly-pill').exists()).toBe(false)
+  })
+
+  it('renders sanitized control_link, unknown_degraded_reason fallback, and preserved last_anomaly alert in modal', async () => {
+    vi.spyOn(nodeDiagnosticsApi, 'runNodeDiagnostics').mockResolvedValueOnce({
+      node_id: 44,
+      source: 'control_link',
+      status: 'unknown',
+      reason: 'health_timeout',
+      summary: '控制在线 · 健康采样超时，待核对（保留上次异常）',
+      evidence_source: 'none',
+      checked_at: '2026-12-23T15:06:00Z',
+      last_anomaly_summary: '控制在线 · 转发入口 A 未监听',
+      last_anomaly_at: '2026-12-23T15:00:00Z',
+      degraded_reasons: ['unknown_degraded_reason'],
+      checks: { ssh: 'skipped', zero: 'unknown' },
+      control_link: {
+        phase: 'connected',
+        active_scheme: 'wss',
+        connect_attempts: 3,
+        successful_connects: 2,
+        disconnects: 1,
+        consecutive_failures: 0,
+        last_error: 'control_link_error_redacted',
+      },
+      protocols: [],
+    })
+
+    track(mount(NodeRuntimeDiagnosticsModal, {
+      attachTo: document.body,
+      props: { open: true, nodeId: 44, nodeName: 'sanitized-node', sshReady: false, controlReady: true },
+    }))
+    await flushPromises()
+
+    const text = document.body.textContent || ''
+    expect(text).toContain('保留上次未清除异常')
+    expect(text).toContain('转发入口 A 未监听')
+    expect(text).toContain('未知内核降级原因（详情已脱敏')
+    expect(text).toContain('控制链路曾报告异常（原始详情已脱敏）')
+    expect(text).toContain('wss')
   })
 })

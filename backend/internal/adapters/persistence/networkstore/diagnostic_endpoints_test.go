@@ -202,3 +202,47 @@ func TestTouchControlLinkDoesNotClearDegradedOrMaintenanceFailure(t *testing.T) 
 		t.Fatalf("online heartbeat must not overwrite maintenance failure: %+v", stB)
 	}
 }
+
+func TestTouchControlLinkNeverPromotesHealthyOrWritesLastHealthyAt(t *testing.T) {
+	inv := openDiagnosticTestDB(t)
+	db := inv.DB
+	ctx := t.Context()
+
+	nodeFresh := model.Node{Name: "fresh-heartbeat-node", Region: "HK", Address: "203.0.113.12", Config: "{}", IsEnabled: true}
+	nodeExistingHealthy := model.Node{Name: "prior-healthy-node", Region: "HK", Address: "203.0.113.13", Config: "{}", IsEnabled: true}
+	for _, n := range []*model.Node{&nodeFresh, &nodeExistingHealthy} {
+		if err := db.Create(n).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	priorHealthyAt := time.Now().UTC().Add(-15 * time.Minute).Truncate(time.Second)
+	if err := db.Create(&model.NodeKernelState{
+		NodeID: nodeExistingHealthy.ID, Status: "healthy", Phase: "idle",
+		ServiceStatus: "active", ControlStatus: "healthy", LastHealthyAt: &priorHealthyAt,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	act := ConnectorActivity{DB: db}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := act.TouchControlLink(ctx, nodeFresh.ID, now, "0.0.3-dev.202612231338"); err != nil {
+		t.Fatal(err)
+	}
+	if err := act.TouchControlLink(ctx, nodeExistingHealthy.ID, now, "0.0.3-dev.202612231338"); err != nil {
+		t.Fatal(err)
+	}
+
+	var stFresh, stHealthy model.NodeKernelState
+	if err := db.First(&stFresh, nodeFresh.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&stHealthy, nodeExistingHealthy.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stFresh.Status != "unknown" || stFresh.ServiceStatus != "active" || stFresh.ControlStatus != "healthy" || stFresh.LastHealthyAt != nil {
+		t.Fatalf("fresh heartbeat must keep status=unknown and LastHealthyAt=nil while surfacing control online: %+v", stFresh)
+	}
+	if stHealthy.LastHealthyAt == nil || !stHealthy.LastHealthyAt.UTC().Equal(priorHealthyAt) {
+		t.Fatalf("heartbeat must not bump existing LastHealthyAt=%v, got %v", priorHealthyAt, stHealthy.LastHealthyAt)
+	}
+}

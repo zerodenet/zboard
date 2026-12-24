@@ -177,6 +177,8 @@
               <div><dt>最近检测时间</dt><dd><TimeBadge v-if="selectedNode.runtime_health.checked_at" :value="selectedNode.runtime_health.checked_at" /><span v-else>未知</span></dd></div>
               <div><dt>证据来源</dt><dd>{{ evidenceSourceLabel(selectedNode.runtime_health.evidence_source) }}</dd></div>
               <div><dt>正常 / 异常 / 待确认</dt><dd>{{ selectedNode.runtime_health.healthy_count }} / {{ selectedNode.runtime_health.error_count + selectedNode.runtime_health.degraded_count }} / {{ selectedNode.runtime_health.unknown_count + selectedNode.runtime_health.pending_count }}</dd></div>
+              <div v-if="selectedNode.runtime_health.last_anomaly_summary"><dt>上次未清除异常</dt><dd>{{ selectedNode.runtime_health.last_anomaly_summary }}<template v-if="selectedNode.runtime_health.last_anomaly_at">（<TimeBadge :value="selectedNode.runtime_health.last_anomaly_at" />）</template></dd></div>
+              <div v-if="selectedNode.runtime_health.external_probe?.attempted"><dt>外部 TCP 探测</dt><dd>{{ selectedNode.runtime_health.external_probe.summary || runtimeHealthStatusLabel(selectedNode.runtime_health.external_probe.status) }}<template v-if="selectedNode.runtime_health.external_probe.checked_at">（<TimeBadge :value="selectedNode.runtime_health.external_probe.checked_at" />）</template></dd></div>
               <div v-if="selectedNode.runtime_health.next_step"><dt>下一步</dt><dd>{{ selectedNode.runtime_health.next_step }}</dd></div>
             </dl>
             <ul v-if="selectedNode.runtime_health.routes?.length" class="node-runtime-route-list">
@@ -224,7 +226,7 @@
             <div><dt>断连 / 连续失败</dt><dd>{{ formatNumber(selectedNode.control_link.disconnects) }} / {{ formatNumber(selectedNode.control_link.consecutive_failures) }}</dd></div>
             <div><dt>事件订阅（active_subscription）</dt><dd class="mono">{{ formatControlLinkSubscription(selectedNode.control_link.active_subscription) }}</dd></div>
             <div><dt>下次重连退避（next_backoff_ms）</dt><dd>{{ selectedNode.control_link.next_backoff_ms != null ? `${selectedNode.control_link.next_backoff_ms} ms` : '—' }}</dd></div>
-            <div v-if="selectedNode.control_link.last_error" style="grid-column:1/-1"><dt>最近错误（last_error）</dt><dd class="node-exception mono">{{ selectedNode.control_link.last_error }}</dd></div>
+            <div v-if="selectedNode.control_link.last_error" style="grid-column:1/-1"><dt>最近错误（last_error）</dt><dd class="node-exception">{{ controlLinkErrorLabel(selectedNode.control_link.last_error) }}</dd></div>
           </dl>
           <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_link_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_link_online ? '备用' : '待验证'" />
           <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
@@ -578,6 +580,8 @@ import {
   runtimeHealthStatusLabel,
   runtimeHealthStatusTone,
   serviceKindLabel,
+  computeEffectiveKernelState,
+  controlLinkErrorLabel,
   transportLabel,
 } from '../utils/nodeRuntimeHealth'
 import { DEFAULT_CONTROL_LINK_TIMEOUT_MS, type ControlLinkSubscription } from '../utils/zeroRoutePolicy'
@@ -882,65 +886,7 @@ const {
 
 const effectiveKernelState = computed<NodeKernelState | null>(() => {
   const base = kernelState.value || selectedNode.value?.kernel_state || null
-  const node = selectedNode.value
-  const runtime = node?.runtime_health
-  if (!node?.control_link_online) return base
-  if (base && (
-    base.status === 'degraded' ||
-    base.status === 'reconciling' ||
-    base.status === 'publishing' ||
-    base.status === 'rollback_failed' ||
-    base.status === 'apply_failed' ||
-    (base.status === 'unknown' && base.phase === 'outcome_unknown') ||
-    (base.status === 'failed' && Boolean(base.last_error || base.phase === 'rolled_back' || (base.desired_version && base.desired_version !== base.installed_version)))
-  )) return base
-  if (runtime && (runtime.status === 'degraded' || runtime.status === 'error')) {
-    return {
-      node_id: node.id,
-      phase: 'idle',
-      recommended_action: 'detect',
-      platform_os: '',
-      architecture: '',
-      libc: '',
-      desired_version: '',
-      desired_sha256: '',
-      installed_sha256: '',
-      desired_config_sha256: '',
-      applied_config_sha256: '',
-      ...(base || {}),
-      status: 'degraded',
-      service_status: 'active',
-      control_status: 'healthy',
-      installed_version: base?.installed_version || node.control_link_version || node.version || '',
-      last_error: runtime.summary || base?.last_error || '',
-      last_detected_at: runtime.checked_at || base?.last_detected_at || node.control_link_health_updated_at || node.control_link_connected_at,
-    }
-  }
-  const version = base?.installed_version || node.control_link_version || node.version || ''
-  if (base && base.status === 'healthy') {
-    return version && !base.installed_version ? { ...base, installed_version: version } : base
-  }
-  return {
-    node_id: node.id,
-    phase: 'idle',
-    recommended_action: 'check_release',
-    platform_os: '',
-    architecture: '',
-    libc: '',
-    desired_version: '',
-    desired_sha256: '',
-    installed_sha256: '',
-    desired_config_sha256: '',
-    applied_config_sha256: '',
-    last_error: '',
-    ...(base || {}),
-    status: 'healthy',
-    service_status: 'active',
-    control_status: 'healthy',
-    installed_version: version,
-    last_detected_at: base?.last_detected_at || node.control_link_health_updated_at || node.control_link_connected_at,
-    last_healthy_at: base?.last_healthy_at || node.control_link_health_updated_at || node.control_link_connected_at,
-  }
+  return computeEffectiveKernelState(selectedNode.value, base)
 })
 const canDetectKernel = computed(() => Boolean(selectedNode.value?.control_link_online || selectedNode.value?.ssh_verified_at))
 const canMaintainKernel = computed(() => Boolean(selectedNode.value?.maintenance_notify_supported || selectedNode.value?.ssh_verified_at))
@@ -955,6 +901,7 @@ const kernelTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => 
 const kernelStatusLabel = computed(() => {
   const state = effectiveKernelState.value
   if (state?.status === 'unknown' && state?.phase === 'outcome_unknown') return '维护结果待核对'
+  if (state?.status === 'unknown' && (selectedNode.value?.control_link_online || selectedNode.value?.runtime_health)) return '待核对'
   return ({
     unknown: '未检测',
     not_installed: '未安装',

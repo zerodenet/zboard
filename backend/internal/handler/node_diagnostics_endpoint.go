@@ -209,10 +209,19 @@ func (h *handlers) finishNodeDiagnosticResponse(
 	includeExternalProbe bool,
 	now time.Time,
 ) {
+	hub := h.controlLinkHub()
+	controlOnline := snapshot.Source == "control_link" || hub.Get(node.ID) != nil
 	if includeExternalProbe {
 		h.runNodeDiagnosticExternalProbes(ctx, node, targets, snapshot, now)
+		hub.RecordExternalProbe(node.ID, *snapshot)
+	} else {
+		applyIndependentExternalProbe(snapshot, hub.LastExternalProbe(node.ID), controlOnline)
 	}
-	h.controlLinkHub().RecordDiagnostic(node.ID, *snapshot)
+	hub.RecordDiagnostic(node.ID, snapshot)
+	if strings.TrimSpace(snapshot.LastAnomalySummary) != "" {
+		finalizeNodeDiagnosticSummary(snapshot, controlOnline)
+		hub.RecordDiagnostic(node.ID, snapshot)
+	}
 	OK(w, snapshot)
 }
 

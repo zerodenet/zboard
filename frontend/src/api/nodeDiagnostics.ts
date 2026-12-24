@@ -27,6 +27,7 @@ export type NodeDiagnosticReason =
   | 'unverified_legacy_kernel'
   | 'health_timeout'
   | 'control_health_failed'
+  | 'incomplete_listener_evidence'
   | 'no_runtime_evidence'
   | 'stale_evidence'
   | 'no_diagnostic_endpoints'
@@ -81,6 +82,9 @@ export interface NodeRuntimeHealthSummary {
   evidence_source?: string
   checked_at?: string | null
   stale?: boolean
+  last_anomaly_summary?: string
+  last_anomaly_reason?: NodeDiagnosticReason
+  last_anomaly_at?: string | null
   control_online: boolean
   forwarding_ready?: boolean | null
   isolated_inbounds?: number
@@ -107,6 +111,9 @@ export interface NodeDiagnosticSnapshot {
   evidence_source?: string
   checked_at?: string | null
   stale?: boolean
+  last_anomaly_summary?: string
+  last_anomaly_reason?: NodeDiagnosticReason
+  last_anomaly_at?: string | null
   forwarding_ready?: boolean | null
   isolated_inbounds?: number
   missing_inbounds?: number

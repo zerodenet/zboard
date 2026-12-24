@@ -55,6 +55,10 @@
             </UiButton>
           </section>
 
+          <PageAlert v-if="snapshot.last_anomaly_summary" tone="warning" title="保留上次未清除异常（状态待核对）">
+            {{ snapshot.last_anomaly_summary }}<template v-if="snapshot.last_anomaly_at">（发生于 {{ formatExactDateTime(snapshot.last_anomaly_at) }}）</template>；在收到新的有效监听证据前不会自动清除告警。
+          </PageAlert>
+
           <PageAlert v-if="snapshot.legacy_isolation_without_details" tone="warning" title="有入口被隔离，具体端口待确认">
             当前节点内核仅上报了隔离入口数量（隔离 {{ snapshot.isolated_inbounds || 0 }} / 缺失 {{ snapshot.missing_inbounds || 0 }}），未提供逐入口监听状态。请升级 Zero 内核，或配置并验证 SSH 后重新诊断以定位具体端口。
           </PageAlert>
@@ -75,9 +79,9 @@
           </section>
 
           <section v-if="snapshot.degraded_reasons?.length" class="diagnostic-section">
-            <header><div><strong>内核降级原因</strong><span>来自 Zero 控制通道健康帧的脱敏原因码。</span></div></header>
+            <header><div><strong>内核降级原因</strong><span>来自 Zero 控制通道健康帧的结构化脱敏原因码。</span></div></header>
             <div class="diagnostic-reason-chips">
-              <span v-for="reason in snapshot.degraded_reasons" :key="reason" class="diagnostic-chip mono">{{ reason }}</span>
+              <span v-for="reason in snapshot.degraded_reasons" :key="reason" class="diagnostic-chip">{{ degradedReasonLabel(reason) }}</span>
             </div>
           </section>
 
@@ -100,12 +104,13 @@
           </section>
 
           <section v-if="snapshot.control_link" class="diagnostic-section">
-            <header><div><strong>反向控制链路遥测（HealthSnapshot.control_link）</strong></div></header>
+            <header><div><strong>反向控制链路遥测（已脱敏）</strong></div></header>
             <dl class="trace-facts">
               <div><dt>阶段</dt><dd>{{ snapshot.control_link.phase || '—' }}</dd></div>
-              <div><dt>协议 / URL</dt><dd class="mono">{{ snapshot.control_link.active_scheme || '—' }} · {{ snapshot.control_link.connected_url || '—' }}</dd></div>
+              <div><dt>协议方案</dt><dd class="mono">{{ snapshot.control_link.active_scheme || '—' }}</dd></div>
               <div><dt>建连成功 / 尝试</dt><dd>{{ snapshot.control_link.successful_connects }} / {{ snapshot.control_link.connect_attempts }}</dd></div>
               <div><dt>断连 / 连续失败</dt><dd>{{ snapshot.control_link.disconnects }} / {{ snapshot.control_link.consecutive_failures }}</dd></div>
+              <div v-if="snapshot.control_link.last_error"><dt>最近链路错误</dt><dd>{{ controlLinkErrorLabel(snapshot.control_link.last_error) }}</dd></div>
             </dl>
           </section>
 
@@ -281,6 +286,8 @@ import {
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import { formatExactDateTime } from '../utils/format'
 import {
+  controlLinkErrorLabel,
+  degradedReasonLabel,
   diagnosticReasonLabel,
   evidenceSourceLabel,
   faultSegmentLabel,
