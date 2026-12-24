@@ -186,7 +186,7 @@ describe('Issue #82: NodeFlowsPanel user/route/source distinction and expandable
     const text = wrapper.text()
     expect(text).toContain('来源：面板缓存')
     expect(text).toContain('部分实时查询失败')
-    expect(text).toContain('采集于')
+    expect(text).toContain('缓存读取于')
     expect(text).toContain('出站 直连')
     expect(text).not.toMatch(/endpoint-10|port-forward-3|direct/)
     expect(text).toContain('Alice')
@@ -216,11 +216,75 @@ describe('Issue #82: NodeFlowsPanel user/route/source distinction and expandable
     expect(wrapper.text()).toContain('sp1:11…a4f2')
 
     // Filter locally by subscription #11 -> only Alice remains visible
-    const subInput = wrapper.get('input[aria-label="按订阅编号筛选"]')
-    await subInput.setValue('11')
+    await wrapper.findAll('button').find(b => b.text().trim() === '订阅')!.trigger('click')
+    const subInput = document.querySelector<HTMLInputElement>('input[aria-label="按订阅编号筛选"]')!
+    subInput.value = '11'
+    subInput.dispatchEvent(new Event('input', { bubbles: true }))
+    subInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
     await flushPromises()
     expect(wrapper.text()).toContain('Alice')
     expect(wrapper.text()).not.toContain('Bob')
     expect(wrapper.text()).not.toContain('仅转发，本机未认证用户')
+  })
+})
+
+describe('connection snapshot grouping', () => {
+  it('counts only verified subscriptions, keeps IP sharers separate and expands all members', async () => {
+    const [alice, bob, forward] = sampleSnapshot.active_flows
+    fetchNodeFlowsMock.mockResolvedValue({
+      ...sampleSnapshot,
+      active_flows: [
+        alice, bob, forward, { ...forward, flow_id: 'forward-2' },
+        { ...alice, flow_id: 'alice-2', source: { ip: '2001:db8::7', port: 12345 } },
+      ],
+    })
+    wrapper = mount(NodeFlowsPanel, { props: { nodeId: 2 }, global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('已识别 2 个订阅 · 5 条连接')
+    const groups = wrapper.findAll('.flow-group')
+    expect(groups).toHaveLength(3)
+    expect(groups[0].text()).toContain('2 个来源 IP')
+    expect(groups[0].text()).toContain('8.00 KB')
+    expect(groups[1].text()).toContain('仅转发')
+    await groups[0].get('button[aria-expanded]').trigger('click')
+    expect(groups[0].findAll('.flow-record')).toHaveLength(2)
+    expect(groups[0].text()).toContain('[2001:db8::7]:12345')
+    expect(groups[0].text()).toContain('example.com:443')
+
+    await wrapper.findAll('[role="radio"]').find(b => b.text() === '按线路')!.trigger('click')
+    expect(wrapper.findAll('.flow-group')).toHaveLength(2)
+    expect(wrapper.get('.flow-group').text()).toContain('已识别 2 个订阅')
+    expect(wrapper.get('.flow-group').text()).toContain('3 条')
+    expect(wrapper.find('.flow-record').exists()).toBe(false)
+    await wrapper.findAll('[role="radio"]').find(b => b.text() === '逐条查看')!.trigger('click')
+    expect(wrapper.findAll('.flow-group')).toHaveLength(5)
+    expect(wrapper.text()).toContain('github.com:443')
+  })
+
+  it('keeps restricted identities separate and does not turn missing traffic into zero', async () => {
+    const hidden = sampleSnapshot.recent_flows[0]
+    fetchNodeFlowsMock.mockResolvedValue({
+      ...sampleSnapshot, active_flows: [hidden, { ...hidden, flow_id: 'second', traffic: null }],
+    })
+    wrapper = mount(NodeFlowsPanel, { props: { nodeId: 2 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('已识别 0 个订阅')
+    expect(wrapper.findAll('.flow-group')).toHaveLength(2)
+    expect(wrapper.text()).toContain('无权查看账号信息')
+    expect(wrapper.text()).toContain('数据不全')
+  })
+
+  it('does not replace a new node snapshot with a delayed response', async () => {
+    let release!: (value: NodeFlowsSnapshot) => void
+    fetchNodeFlowsMock
+      .mockReturnValueOnce(new Promise<NodeFlowsSnapshot>(resolve => { release = resolve }))
+      .mockResolvedValueOnce({ ...sampleSnapshot, node_id: 3, active_flows: [] })
+    wrapper = mount(NodeFlowsPanel, { props: { nodeId: 2 } })
+    await wrapper.setProps({ nodeId: 3 })
+    await flushPromises()
+    release(sampleSnapshot)
+    await flushPromises()
+    expect(wrapper.text()).toContain('快照中没有活跃连接')
+    expect(wrapper.find('.flow-group').exists()).toBe(false)
   })
 })

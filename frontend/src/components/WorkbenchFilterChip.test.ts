@@ -41,6 +41,23 @@ describe('filter popover layout lifecycle', () => {
     await flushPromises()
     return document.querySelector<HTMLElement>('[role="dialog"]')!
   }
+  it('keeps the filter inside a modal drawer focus boundary', async () => {
+    const drawer = document.createElement('div')
+    drawer.className = 'detail-drawer'
+    document.body.appendChild(drawer)
+    const wrapper = mount(WorkbenchFilterChip, {
+      attachTo: drawer, props: { label: '订阅' }, slots: { default: '<input />' },
+    })
+    try {
+      const panel = await open(wrapper)
+      expect(drawer.contains(panel)).toBe(true)
+      panel.querySelector('input')!.focus()
+      expect(document.activeElement).toBe(panel.querySelector('input'))
+    } finally {
+      wrapper.unmount()
+      drawer.remove()
+    }
+  })
   it('repositions after asynchronous options increase the panel height', async () => {
     const panel = await open(create())
     expect(panel.style.top).toBe('386px')

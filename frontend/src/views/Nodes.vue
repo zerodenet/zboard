@@ -1542,7 +1542,7 @@ onBeforeUnmount(stopKernelPolling)
 .node-kernel-dot.is-neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
 .kernel-list-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kernel-list-version { display: inline-block; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
-.node-detail { min-width: 0; gap: 20px; container-type: inline-size; }
+.node-detail { min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 20px; container-type: inline-size; }
 .node-detail-toolbar,.node-summary-main,.node-actions,.credential-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .node-detail-toolbar { justify-content: space-between; }
 .node-summary-main { flex-wrap: wrap; gap: 12px; }

@@ -6,69 +6,53 @@
     <PageAlert v-else-if="snapshot?.source === 'event_cache'" tone="warning" title="实时连接不可用">当前仅显示控制面事件缓存，列表为空时仍可能有活跃连接。</PageAlert>
 
     <div class="flows-toolbar">
-      <div class="flows-toolbar-meta">
+      <div v-if="snapshot" class="flows-toolbar-meta">
         <StatusBadge :tone="sourceTone">{{ sourceLabel }}</StatusBadge>
-        <span v-if="snapshot?.captured_at" class="flows-captured-at muted">
-          采集于 <TimeBadge :value="snapshot.captured_at" kind="heartbeat" />
-        </span>
-        <span class="muted">
-          活跃 {{ snapshot?.active_flows.length ?? 0 }} · 近期 {{ snapshot?.recent_flows.length ?? 0 }} · 设备 {{ snapshot?.devices.length ?? 0 }}
+        <span v-if="snapshot.captured_at" class="flows-captured-at muted">
+          {{ snapshot.source === 'event_cache' ? '缓存读取于' : '采集于' }} <TimeBadge :value="snapshot.captured_at" kind="heartbeat" />
         </span>
       </div>
-      <div class="flows-toolbar-actions">
-        <UiButton variant="secondary" size="sm" type="button" :loading="loading" @click="load">
-          <UiIcon name="refresh" />刷新
-        </UiButton>
-      </div>
-    </div>
-
-    <div class="flows-filter-row" role="region" aria-label="连接与设备筛选">
-      <UiInput
-        v-if="viewTab !== 'devices'"
-        v-model.trim="userFilter"
-        placeholder="按用户别名 / 账号 ID 筛选"
-        aria-label="按用户筛选"
-        @keydown.enter="load"
-      />
-      <UiInput
-        v-if="viewTab !== 'devices'"
-        v-model.trim="subscriptionFilter"
-        placeholder="订阅编号（如 42）"
-        aria-label="按订阅编号筛选"
-        @keydown.enter="load"
-      />
-      <UiSelect
-        v-if="viewTab !== 'devices'"
-        v-model="inboundFilter"
-        aria-label="按入站筛选"
-        :options="inboundFilterOptions"
-      />
-      <UiInput
-        v-model.trim="macFilter"
-        placeholder="按 MAC 过滤（aa:bb:cc:dd:ee:ff）"
-        aria-label="按 MAC 过滤"
-        @keydown.enter="load"
-      />
-      <div class="flows-filter-buttons">
-        <UiButton variant="secondary" size="sm" type="button" :loading="loading" @click="load">筛选</UiButton>
-        <UiButton v-if="hasActiveFilters" variant="ghost" size="sm" type="button" @click="clearFilters">清空</UiButton>
-      </div>
+      <UiButton variant="secondary" size="sm" type="button" :loading="loading" @click="load">
+        <UiIcon name="refresh" />刷新
+      </UiButton>
     </div>
 
     <UiTabs
+      v-if="snapshot"
       v-model="viewTab"
       label="连接与设备视图"
       :items="[
-        { value: 'active', label: `活跃连接 (${filteredActiveCount})` },
-        { value: 'recent', label: `近期连接 (${filteredRecentCount})` },
-        { value: 'devices', label: `局域网设备 (${snapshot?.devices.length ?? 0})` },
+        { value: 'active', label: '活跃连接', count: filteredActiveFlows.length },
+        { value: 'recent', label: '近期连接', count: filteredRecentFlows.length },
+        { value: 'devices', label: '局域网设备', count: devices.length },
       ]"
     />
 
-    <div v-if="loading && !snapshot" class="muted">正在读取节点的连接和设备…</div>
+    <div v-if="snapshot" class="flows-toolbar">
+      <UiSegmentedControl
+        v-if="viewTab !== 'devices'"
+        v-model="groupMode"
+        label="连接展示方式"
+        density="compact"
+        :options="[
+          { value: 'subscription', label: '按订阅' },
+          { value: 'route', label: '按线路' },
+          { value: 'single', label: '逐条查看' },
+        ]"
+      />
+      <WorkbenchFilterBar label="连接与设备筛选" :active="hasActiveFilters" @clear="clearFilters">
+        <template v-if="viewTab !== 'devices'">
+          <WorkbenchFilterInput v-model="userFilter" label="搜索" placeholder="用户、账号 ID、来源 IP 或目标" />
+          <WorkbenchFilterSelect v-model="inboundFilter" label="线路" :options="inboundFilterOptions" />
+          <WorkbenchFilterInput v-model="subscriptionFilter" label="订阅" field-label="按订阅编号筛选" placeholder="输入订阅编号" inputmode="numeric" />
+        </template>
+        <WorkbenchFilterInput v-if="devices.length || macFilter" v-model="macFilter" label="MAC" placeholder="aa:bb:cc:dd:ee:ff" />
+      </WorkbenchFilterBar>
+    </div>
 
-    <template v-else-if="viewTab === 'devices'">
-      <DataTable v-if="snapshot?.devices.length" caption="按来源 MAC 聚合的局域网设备流量与策略视图" :row-count="snapshot.devices.length" :min-width="0">
+    <div v-if="loading && !snapshot" class="muted">正在读取节点的连接和设备…</div>
+    <template v-else-if="snapshot && viewTab === 'devices'">
+      <DataTable v-if="devices.length" caption="按来源 MAC 聚合的局域网设备流量与策略视图" :row-count="devices.length" :min-width="0">
         <thead>
           <tr>
             <th class="table-primary-column">设备 MAC / IP</th>
@@ -78,11 +62,11 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="device in snapshot.devices" :key="device.mac">
+          <tr v-for="device in devices" :key="device.mac">
             <td class="table-primary-column">
               <div class="flow-cell">
                 <code class="mono">{{ device.mac }}</code>
-                <span class="muted flow-sub">{{ device.source_ips.join(', ') || '未记录来源 IP' }}</span>
+                <span class="muted">{{ device.source_ips.join(', ') || '未记录来源 IP' }}</span>
                 <span v-if="device.process_uids.length || device.process_names.length" class="muted flow-sub">
                   进程上下文：{{ [device.process_uids.length ? `UID: ${device.process_uids.join(', ')}` : '', device.process_names.join(', ')].filter(Boolean).join(' · ') }}
                 </span>
@@ -91,7 +75,7 @@
             <td>
               <div class="flow-cell">
                 <span>↑ {{ formatBytes(device.bytes_up) }} / ↓ {{ formatBytes(device.bytes_down) }}</span>
-                <span class="muted flow-sub">活跃 {{ device.active_flow_count }} · 近期 {{ device.recent_flow_count }}</span>
+                <span class="muted">活跃 {{ device.active_flow_count }} · 近期 {{ device.recent_flow_count }}</span>
               </div>
             </td>
             <td>
@@ -122,114 +106,84 @@
       />
     </template>
 
-    <template v-else>
-      <DataTable
-        v-if="visibleFlows.length"
-        :caption="viewTab === 'active' ? '节点当前活跃连接（优先展示用户/订阅、线路、来源、流量与状态）' : '节点近期连接记录（优先展示用户/订阅、线路、来源、流量与状态）'"
-        :row-count="visibleFlows.length"
-        :min-width="0"
-        table-class="flows-compact-table"
-      >
-        <thead>
-          <tr>
-            <th class="table-primary-column">用户 / 订阅</th>
-            <th>线路</th>
-            <th>来源</th>
-            <th>流量与状态</th>
-            <th class="table-action-column"><span class="sr-only">详情</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-for="flow in visibleFlows" :key="flow.flow_id">
-            <tr :class="{ 'is-expanded': isExpanded(flow.flow_id) }">
-              <td class="table-primary-column">
-                <div class="flow-cell">
-                  <template v-if="resolvedIdentity(flow).status === 'resolved' || resolvedIdentity(flow).status === 'revoked'">
-                    <div class="flow-identity-line">
-                      <RouterLink
-                        v-if="resolvedIdentity(flow).user_id"
-                        class="flow-entity-link"
-                        :to="{ path: '/admin/users', query: { user: String(resolvedIdentity(flow).user_id) } }"
-                      >{{ resolvedIdentity(flow).account_alias || `账号 #${resolvedIdentity(flow).user_id}` }}</RouterLink>
-                      <strong v-else>{{ resolvedIdentity(flow).account_alias || resolvedIdentity(flow).label }}</strong>
-                      <StatusBadge v-if="resolvedIdentity(flow).credential_state === 'rotated'" tone="warning">已轮换凭据</StatusBadge>
-                      <StatusBadge v-else-if="resolvedIdentity(flow).credential_state === 'revoked'" tone="danger">已撤销凭据</StatusBadge>
-                      <StatusBadge v-else-if="resolvedIdentity(flow).credential_state === 'expired'" tone="neutral">已过期凭据</StatusBadge>
-                    </div>
-                    <div class="flow-sub-links">
-                      <RouterLink
-                        v-if="resolvedIdentity(flow).subscription_id"
-                        class="flow-sub-link"
-                        :to="{ path: '/admin/subscriptions', query: { subscription: String(resolvedIdentity(flow).subscription_id) } }"
-                      >订阅 #{{ resolvedIdentity(flow).subscription_id }}</RouterLink>
-                      <span v-if="resolvedIdentity(flow).plan_name" class="muted">{{ resolvedIdentity(flow).plan_name }}</span>
-                    </div>
-                  </template>
-                  <template v-else>
-                    <div class="flow-identity-line">
-                      <StatusBadge :tone="identityTone(resolvedIdentity(flow).status)">
-                        {{ resolvedIdentity(flow).label }}
-                      </StatusBadge>
-                    </div>
-                    <span class="muted flow-sub">{{ identityShortHint(resolvedIdentity(flow)) }}</span>
-                  </template>
+    <template v-else-if="snapshot">
+      <div class="flow-summary muted" aria-live="polite">
+        <span>已识别 {{ subscriptionCount }} 个订阅 · {{ visibleFlows.length }} 条连接</span>
+        <span>{{ groupMode === 'single' ? '按快照顺序' : '按连接数排序' }} · 每类最多 {{ snapshotLimit }} 条</span>
+      </div>
+      <div v-if="rows.length" class="flow-groups">
+        <div class="flow-grid flow-heading" aria-hidden="true">
+          <span>{{ groupMode === 'route' ? '线路' : '用户 / 订阅' }}</span>
+          <span>{{ groupMode === 'route' ? '归属与来源' : '线路与来源' }}</span>
+          <span>累计流量</span>
+          <span>连接</span>
+        </div>
+        <article v-for="(row, index) in rows" :key="row.key" class="flow-group">
+          <div class="flow-grid flow-main">
+            <div class="flow-cell">
+              <template v-if="groupMode === 'route'">
+                <strong><TableText :value="routeTitle(row.first)" /></strong>
+                <span class="muted">{{ routeMeta(row.first, row.multipleExits) }}</span>
+              </template>
+              <template v-else-if="row.identity.status === 'resolved' || row.identity.status === 'revoked'">
+                <RouterLink v-if="row.identity.user_id" class="flow-entity-link" :to="{ path: '/admin/users', query: { user: String(row.identity.user_id) } }">{{ row.identity.account_alias || '账号 #' + row.identity.user_id }}</RouterLink>
+                <strong v-else>{{ row.identity.account_alias || row.identity.label }}</strong>
+                <div class="flow-sub-links">
+                  <RouterLink v-if="row.identity.subscription_id" class="flow-sub-link" :to="{ path: '/admin/subscriptions', query: { subscription: String(row.identity.subscription_id) } }">订阅 #{{ row.identity.subscription_id }}</RouterLink>
+                  <span v-if="row.identity.plan_name" class="muted">{{ row.identity.plan_name }}</span>
                 </div>
-              </td>
-
-              <td>
-                <div class="flow-cell">
-                  <div class="flow-route-title">
-                    <strong>{{ routeTitle(flow) }}</strong>
-                    <span v-if="flow.route?.protocol" class="flow-proto-pill">{{ flow.route.protocol.toUpperCase() }}</span>
-                  </div>
-                  <span v-if="routeSubtitle(flow)" class="muted flow-sub mono">{{ routeSubtitle(flow) }}</span>
-                  <div v-if="flow.route?.landing_node_id" class="flow-sub-links">
-                    <RouterLink
-                      class="flow-sub-link"
-                      :to="{ path: '/admin/nodes', query: { node: String(flow.route.landing_node_id), tab: 'flows' } }"
-                    >查看落地节点「{{ flow.route.landing_node_name || `#${flow.route.landing_node_id}` }}」</RouterLink>
-                  </div>
-                  <span v-else-if="flow.route?.rule_missing" class="flow-warn-note">规则已变更或删除</span>
-                  <span v-else-if="flow.route?.landing_missing" class="muted flow-sub">未匹配到面板落地节点</span>
-                </div>
-              </td>
-
-              <td>
-                <div class="flow-cell">
-                  <span class="mono flow-source-ip">{{ formatEndpoint(flow.source?.ip, flow.source?.port) }}</span>
-                  <span v-if="flow.source_match?.kind === 'known_node'" class="flow-node-match-pill" :title="flow.source_match.note">
-                    {{ flow.source_match.label }}
-                  </span>
-                  <span v-else-if="flow.source?.mac" class="muted flow-sub mono">{{ flow.source.mac }}</span>
-                </div>
-              </td>
-
-              <td>
-                <div class="flow-cell">
-                  <span class="flow-bytes mono">↑ {{ formatBytes(flow.traffic?.bytes_up || 0) }} / ↓ {{ formatBytes(flow.traffic?.bytes_down || 0) }}</span>
-                  <div class="flow-state-row">
-                    <StatusBadge :tone="flowStateTone(flow.state)">{{ flowStateLabel(flow.state) }}</StatusBadge>
-                  </div>
-                </div>
-              </td>
-
-              <td class="table-action-column">
-                <UiButton
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  :aria-expanded="isExpanded(flow.flow_id)"
-                  :aria-controls="`flow-detail-${flow.flow_id}`"
-                  @click="toggleExpand(flow.flow_id)"
-                >
-                  {{ isExpanded(flow.flow_id) ? '收起' : '详情' }}
-                </UiButton>
-              </td>
-            </tr>
-
-            <tr v-if="isExpanded(flow.flow_id)" :id="`flow-detail-${flow.flow_id}`" class="flow-detail-row">
-              <td colspan="5">
-                <div class="flow-detail-card">
+              </template>
+              <template v-else>
+                <StatusBadge :tone="identityTone(row.identity.status)">{{ row.identity.label }}</StatusBadge>
+                <span class="muted">{{ identityShortHint(row.identity) }}</span>
+              </template>
+              <StatusBadge v-if="row.credentialStates.has('rotated')" tone="warning">已轮换凭据</StatusBadge>
+              <StatusBadge v-if="row.credentialStates.has('revoked')" tone="danger">已撤销凭据</StatusBadge>
+              <StatusBadge v-if="row.credentialStates.has('expired')" tone="neutral">已过期凭据</StatusBadge>
+            </div>
+            <div class="flow-cell">
+              <strong v-if="groupMode === 'route'">{{ row.subscriptions ? '已识别 ' + row.subscriptions + ' 个订阅' : row.identity.status === 'unauthenticated_forward' ? '仅转发，本机未认证用户' : '未识别订阅' }}</strong>
+              <strong v-else-if="row.routes > 1">{{ row.routes }} 条线路</strong>
+              <strong v-else><TableText :value="routeTitle(row.first)" /></strong>
+              <span v-if="row.sources > 1" class="muted">{{ row.sources }} 个来源 IP</span>
+              <TableText v-else-if="row.first.source_match?.kind === 'known_node' && row.members.length === 1" :value="row.first.source_match.label" />
+              <TableText v-else-if="row.sources" class="muted mono" :value="row.firstIP" />
+              <span v-else class="muted">来源未上报</span>
+              <span v-if="row.members.length === 1 && groupMode === 'subscription'" class="muted">出站 {{ outboundName(row.first.route?.outbound_label || row.first.outbound_tag || row.first.rule_action) }}</span>
+              <RouterLink v-if="row.routes === 1 && row.first.route?.landing_node_id" class="flow-sub-link" :to="{ path: '/admin/nodes', query: { node: String(row.first.route.landing_node_id), tab: 'flows' } }">查看落地节点「{{ row.first.route.landing_node_name || '#' + row.first.route.landing_node_id }}」</RouterLink>
+              <span v-if="row.ruleMissing" class="flow-warn-note">规则已变更或删除</span>
+              <span v-if="row.landingMissing" class="muted">未匹配到面板落地节点</span>
+            </div>
+            <div class="flow-cell flow-bytes">
+              <template v-if="row.up != null && row.down != null">
+                <span>↓ {{ formatBytes(row.down) }}</span>
+                <span class="muted">↑ {{ formatBytes(row.up) }}</span>
+              </template>
+              <span v-else class="muted">数据不全</span>
+            </div>
+            <UiButton variant="ghost" size="sm" type="button" :aria-expanded="expandedKey === row.key" :aria-controls="expandedKey === row.key ? panelId + index : undefined" @click="expandedKey = expandedKey === row.key ? '' : row.key">
+              {{ expandedKey === row.key ? '收起' : row.members.length === 1 ? '详情' : row.members.length + ' 条' }}
+              <UiIcon :name="expandedKey === row.key ? 'chevron-up' : 'chevron-down'" />
+            </UiButton>
+          </div>
+          <div v-if="groupMode === 'single' && expandedKey !== row.key" class="single-target">
+            <StatusBadge :tone="flowStateTone(row.first.state)">{{ flowStateLabel(row.first.state) }}</StatusBadge>
+            <TableText :value="destination(row.first)" />
+          </div>
+          <section v-if="expandedKey === row.key" :id="panelId + index" class="flow-details" aria-label="连接明细">
+            <div v-for="flow in row.members" :key="flow.flow_id" class="flow-record">
+              <div class="flow-path">
+                <StatusBadge :tone="flowStateTone(flow.state)">{{ flowStateLabel(flow.state) }}</StatusBadge>
+                <strong>{{ groupMode === 'route' ? resolvedIdentity(flow).label : routeTitle(flow) }}</strong>
+                <span class="muted">{{ routeMeta(flow) }}</span>
+                <span v-if="row.members.length > 1 && flow.traffic" class="flow-record-bytes">↓ {{ formatBytes(flow.traffic.bytes_down) }} · ↑ {{ formatBytes(flow.traffic.bytes_up) }}</span>
+              </div>
+              <div class="flow-endpoints">
+                <span>来源 <code>{{ endpointHost(flow.source?.ip) }}<span v-if="flow.source?.ip && flow.source.port" class="flow-port">:{{ flow.source.port }}</span></code></span>
+                <span>目标 <code>{{ endpointHost(targetHost(flow)) }}<span v-if="targetHost(flow) && targetPort(flow)" class="flow-port">:{{ targetPort(flow) }}</span></code></span>
+              </div>
+              <details :open="row.members.length === 1">
+                <summary>诊断信息</summary>
                   <dl class="flow-detail-grid">
                     <div>
                       <dt>身份判定说明</dt>
@@ -239,8 +193,11 @@
                       </dd>
                     </div>
                     <div>
-                      <dt>目标地址</dt>
-                      <dd class="mono">{{ formatEndpoint(flow.destination?.domain || flow.destination?.host || flow.destination?.ip, flow.destination?.port) }}</dd>
+                      <dt>用户 / 订阅</dt>
+                      <dd>
+                        <RouterLink v-if="subscriptionKey(flow)" class="flow-sub-link" :to="{ path: '/admin/subscriptions', query: { subscription: String(flow.identity?.subscription_id) } }">{{ resolvedIdentity(flow).label }}</RouterLink>
+                        <span v-else>{{ resolvedIdentity(flow).label }}</span>
+                      </dd>
                     </div>
                     <div>
                       <dt>原始入站 / 出站标签</dt>
@@ -281,24 +238,23 @@
                       </dd>
                     </div>
                   </dl>
-                </div>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </DataTable>
+              </details>
+            </div>
+          </section>
+        </article>
+      </div>
       <EmptyState
         v-else
         icon="activity"
-        :title="hasActiveFilters ? '没有符合筛选条件的连接' : (viewTab === 'active' ? '当前没有活跃连接' : '暂无近期连接记录')"
-        :description="hasActiveFilters ? '尝试清空或放宽用户、订阅、入站或 MAC 筛选条件。' : '点击刷新可重新通过 Zero 反向控制通道或事件缓存拉取连接快照。'"
+        :title="hasActiveFilters ? '没有符合筛选条件的连接' : (viewTab === 'active' ? '快照中没有活跃连接' : '快照中没有近期连接')"
+        :description="hasActiveFilters ? '尝试清空或放宽用户、订阅、入站或 MAC 筛选条件。' : '刷新可获取新的连接快照。'"
       />
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   fetchNodeFlows,
@@ -320,8 +276,12 @@ import TimeBadge from './TimeBadge.vue'
 import TransientFeedback from './TransientFeedback.vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
-import UiInput from './UiInput.vue'
-import UiSelect from './UiSelect.vue'
+import UiSegmentedControl from './UiSegmentedControl.vue'
+import WorkbenchFilterBar from './WorkbenchFilterBar.vue'
+import WorkbenchFilterInput from './WorkbenchFilterInput.vue'
+import WorkbenchFilterSelect from './WorkbenchFilterSelect.vue'
+import TableText from './TableText.vue'
+import { groupFlows, inboundKey, subscriptionKey } from './nodeFlowGroups'
 import UiTabs from './UiTabs.vue'
 
 const props = defineProps<{ nodeId: number }>()
@@ -337,17 +297,23 @@ const inboundFilter = ref('')
 const viewTab = ref<'active' | 'recent' | 'devices'>('active')
 const snapshot = ref<NodeFlowsSnapshot | null>(null)
 const policyBusyMac = ref('')
-const expandedFlowIDs = ref<Record<string, boolean>>({})
+const panelId = useId()
+const groupMode = ref('subscription')
+const expandedKey = ref('')
+const snapshotLimit = 100
+const devices = computed(() => (snapshot.value?.devices || []).filter(d => matchesMac(d.mac)))
+const hasActiveFilters = computed(() => Boolean(macFilter.value ||
+  (viewTab.value !== 'devices' && (userFilter.value || subscriptionFilter.value || inboundFilter.value))))
 
-const hasActiveFilters = computed(() =>
-  Boolean(macFilter.value || userFilter.value || subscriptionFilter.value || inboundFilter.value),
-)
+function matchesMac(mac?: string) {
+  return !macFilter.value || mac?.toLowerCase().replace(/-/g, ':') === macFilter.value.toLowerCase().replace(/-/g, ':')
+}
 
 const inboundFilterOptions = computed(() => {
   const seen = new Map<string, string>()
   const all = [...(snapshot.value?.active_flows || []), ...(snapshot.value?.recent_flows || [])]
   for (const flow of all) {
-    const tag = flow.inbound_tag?.trim()
+    const tag = inboundKey(flow)
     if (!tag || seen.has(tag)) continue
     seen.set(tag, routeTitle(flow))
   }
@@ -361,7 +327,7 @@ const inboundFilterOptions = computed(() => {
 })
 
 function matchesLocalFilters(flow: FlowRecord): boolean {
-  if (inboundFilter.value && flow.inbound_tag?.trim() !== inboundFilter.value) return false
+  if (inboundFilter.value && inboundKey(flow) !== inboundFilter.value) return false
   const subRaw = subscriptionFilter.value.trim()
   if (subRaw) {
     const subID = resolvedIdentity(flow).subscription_id
@@ -371,6 +337,8 @@ function matchesLocalFilters(flow: FlowRecord): boolean {
   if (userNeedle) {
     const id = resolvedIdentity(flow)
     const haystack = [
+      flow.source?.ip,
+      destination(flow),
       id.account_alias,
       id.label,
       id.plan_name,
@@ -382,20 +350,19 @@ function matchesLocalFilters(flow: FlowRecord): boolean {
       .toLowerCase()
     if (!haystack.includes(userNeedle)) return false
   }
-  const macNeedle = macFilter.value.trim().toLowerCase()
-  if (macNeedle) {
-    if ((flow.source?.mac || '').toLowerCase() !== macNeedle) return false
-  }
-  return true
+  return matchesMac(flow.source?.mac)
 }
 
 const filteredActiveFlows = computed(() => (snapshot.value?.active_flows || []).filter(matchesLocalFilters))
 const filteredRecentFlows = computed(() => (snapshot.value?.recent_flows || []).filter(matchesLocalFilters))
-const filteredActiveCount = computed(() => filteredActiveFlows.value.length)
-const filteredRecentCount = computed(() => filteredRecentFlows.value.length)
 const visibleFlows = computed(() =>
   viewTab.value === 'active' ? filteredActiveFlows.value : filteredRecentFlows.value,
 )
+
+const rows = computed(() => groupFlows(visibleFlows.value, groupMode.value)
+  .map(row => ({ ...row, identity: resolvedIdentity(row.first) })))
+const subscriptionCount = computed(() => new Set(visibleFlows.value.map(subscriptionKey).filter(Boolean)).size)
+watch([viewTab, groupMode, userFilter, inboundFilter, subscriptionFilter, macFilter], () => { expandedKey.value = '' })
 
 const sourceTone = computed<'success' | 'info' | 'neutral'>(() => {
   if (snapshot.value?.source === 'control_link') return 'success'
@@ -411,7 +378,7 @@ const sourceLabel = computed(() => {
 
 function resolvedIdentity(flow: FlowRecord): FlowIdentity {
   if (flow.identity) return flow.identity
-  const tag = (flow.inbound_tag || '').trim()
+  const tag = inboundKey(flow) || ''
   if (/^(?:port-forward|entry)-\d+$/.test(tag)) {
     return {
       status: 'unauthenticated_forward',
@@ -469,7 +436,7 @@ function routeTitle(flow: FlowRecord): string {
   const route = flow.route
   if (route?.rule_name) return route.rule_name
   if (route?.label && route.label !== flow.inbound_tag && route.kind !== 'unknown') return route.label
-  return inboundName(flow.inbound_tag)
+  return inboundName(inboundKey(flow))
 }
 
 function outboundName(value?: string): string {
@@ -479,17 +446,6 @@ function outboundName(value?: string): string {
     case 'proxy': return '代理'
     default: return value ? '其他（见详情）' : '未上报'
   }
-}
-
-function routeSubtitle(flow: FlowRecord): string {
-  const parts: string[] = []
-  if (flow.route?.listen_port) parts.push(`:${flow.route.listen_port}`)
-  const targetHost = flow.route?.target_address || flow.destination?.domain || flow.destination?.host || flow.destination?.ip
-  const targetPort = flow.route?.target_port || flow.destination?.port
-  if (targetHost) parts.push(`→ ${formatEndpoint(targetHost, targetPort)}`)
-  const outbound = flow.route?.outbound_label || flow.outbound_tag || flow.rule_action
-  parts.push('出站 ' + outboundName(outbound))
-  return parts.join(' · ')
 }
 
 function flowStateLabel(state?: string): string {
@@ -508,26 +464,35 @@ function flowStateTone(state?: string): 'success' | 'info' | 'neutral' {
   return 'neutral'
 }
 
-function formatEndpoint(host?: string, port?: number) {
-  if (!host) return '—'
-  return port ? `${host}:${port}` : host
+function endpointHost(host?: string) {
+  if (!host) return '未上报'
+  return host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host
 }
 
-function isExpanded(flowID: string): boolean {
-  return Boolean(expandedFlowIDs.value[flowID])
+function targetHost(flow: FlowRecord) {
+  const target = flow.destination
+  return target?.domain || target?.host || target?.ip || flow.route?.target_address
 }
 
-function toggleExpand(flowID: string) {
-  expandedFlowIDs.value = {
-    ...expandedFlowIDs.value,
-    [flowID]: !expandedFlowIDs.value[flowID],
-  }
+function targetPort(flow: FlowRecord) {
+  return flow.destination?.port || flow.route?.target_port
+}
+
+function destination(flow: FlowRecord) {
+  const host = targetHost(flow)
+  return host && targetPort(flow) ? endpointHost(host) + ':' + targetPort(flow) : endpointHost(host)
+}
+
+function routeMeta(flow: FlowRecord, multipleExits = false) {
+  const exit = outboundName(flow.route?.outbound_label || flow.outbound_tag || flow.rule_action)
+  return [flow.route?.protocol?.toUpperCase(), flow.route?.listen_port,
+    multipleExits ? '多个出站' : '出站 ' + exit].filter(Boolean).join(' · ')
 }
 
 function filterByDevice(mac: string) {
+  clearFilters()
   macFilter.value = mac
   viewTab.value = 'active'
-  void load()
 }
 
 function clearFilters() {
@@ -535,26 +500,23 @@ function clearFilters() {
   userFilter.value = ''
   subscriptionFilter.value = ''
   inboundFilter.value = ''
-  void load()
 }
 
+let requestId = 0
 async function load() {
   if (!props.nodeId) return
+  const current = ++requestId
   loading.value = true
   error.value = ''
   try {
-    const subID = /^\d+$/.test(subscriptionFilter.value) ? Number(subscriptionFilter.value) : undefined
-    snapshot.value = await fetchNodeFlows(props.nodeId, {
-      limit: 100,
-      mac: macFilter.value || undefined,
-      inbound: inboundFilter.value || undefined,
-      user: userFilter.value || undefined,
-      subscription_id: subID && subID > 0 ? subID : undefined,
-    })
+    // The server limits both lists before filtering. Keep the full snapshot so
+    // changing a filter never narrows the next search or hides another tab.
+    const next = await fetchNodeFlows(props.nodeId, { limit: snapshotLimit })
+    if (current === requestId) snapshot.value = next
   } catch (cause: any) {
-    error.value = normalizeApiErrorMessage(cause, '读取节点连接与设备视图失败。')
+    if (current === requestId) error.value = normalizeApiErrorMessage(cause, '读取节点连接与设备视图失败。')
   } finally {
-    loading.value = false
+    if (current === requestId) loading.value = false
   }
 }
 
@@ -595,11 +557,11 @@ async function applyDeviceMacRule(mac: string, action: 'direct' | 'reject') {
 }
 
 watch(() => props.nodeId, () => {
-  macFilter.value = ''
-  userFilter.value = ''
-  subscriptionFilter.value = ''
-  inboundFilter.value = ''
-  expandedFlowIDs.value = {}
+  requestId++
+  snapshot.value = null
+  clearFilters()
+  expandedKey.value = ''
+  viewTab.value = 'active'
   void load()
 }, { immediate: true })
 </script>
@@ -610,6 +572,7 @@ watch(() => props.nodeId, () => {
   gap: 12px;
   min-width: 0;
   container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
 }
 .flows-toolbar {
   display: flex;
@@ -630,159 +593,59 @@ watch(() => props.nodeId, () => {
   align-items: center;
   gap: 4px;
 }
-.flows-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.flows-filter-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
-  align-items: center;
-}
-.flows-filter-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.flow-cell {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-.flow-identity-line,
-.flow-route-title,
-.flow-sub-links,
-.flow-state-row {
+
+.node-flows-panel :deep(.ui-tabs) { margin-inline: 0; }
+.flow-port { white-space: nowrap; overflow-wrap: normal; }
+.single-target { display: flex; align-items: center; gap: 8px; padding: 0 12px 10px; font-size: 12px; }
+.single-target :deep(.status-badge) { flex-shrink: 0; }
+.flows-toolbar :deep(.workbench-stripe-filters) { flex: 0 1 auto; }
+.flow-summary, .flow-path, .flow-endpoints, .flow-sub-links {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-.flow-entity-link {
-  color: var(--text-strong);
-  font-weight: 600;
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.flow-entity-link:hover {
-  color: var(--primary);
-  text-decoration: underline;
-}
-.flow-sub-link {
-  color: var(--primary);
+  gap: 4px 10px;
   font-size: 12px;
-  text-decoration: none;
 }
-.flow-sub-link:hover {
-  text-decoration: underline;
-}
-.flow-sub {
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.flow-proto-pill {
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  background: var(--surface-soft);
-  border: 1px solid var(--border);
-}
-.flow-node-match-pill {
-  display: inline-flex;
+.flow-summary { justify-content: space-between; }
+.flow-groups { border-block: 1px solid var(--border); font-size: 13px; }
+.flow-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 104px 80px;
   align-items: center;
-  width: fit-content;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: var(--info);
-  background: color-mix(in srgb, var(--info) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--info) 26%, transparent);
+  gap: 12px;
+  padding: 12px;
 }
-.flow-warn-note {
-  font-size: 11px;
-  color: var(--warning);
-}
-.flow-source-ip,
-.flow-bytes {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.flow-traffic-state {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-}
-.flow-detail-row td {
-  background: var(--surface-soft);
-  padding: 12px 14px;
-}
-.flow-detail-card {
-  min-width: 0;
-}
-.flow-detail-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  margin: 0;
-  font-size: 12px;
-}
-.flow-detail-grid > div {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-.flow-detail-grid dt {
-  color: var(--muted);
-  font-size: 11px;
-}
-.flow-detail-grid dd {
-  margin: 0;
-  color: var(--text-body);
-  overflow-wrap: anywhere;
-}
-.policy-tags {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-:deep(.flows-compact-table) {
-  width: 100%;
-  table-layout: fixed;
-}
-:deep(.flows-compact-table th),
-:deep(.flows-compact-table td) {
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
-@container (max-width: 520px) {
-  .flows-filter-row {
-    grid-template-columns: 1fr;
-  }
-  .flow-detail-grid {
-    grid-template-columns: 1fr;
-  }
-  :deep(.flows-compact-table) {
-    table-layout: auto;
-  }
-  :deep(.flows-compact-table thead) {
-    display: none;
-  }
-  :deep(.flows-compact-table tbody tr) {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 8px;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  :deep(.flows-compact-table tbody td) {
-    padding: 0;
-    border: 0;
-  }
+.flow-heading { background: var(--surface-soft); font-size: 12px; color: var(--text-secondary); font-weight: 500; padding-block: 9px; }
+.flow-heading span:nth-child(3), .flow-bytes { text-align: right; }
+.flow-heading span:last-child { text-align: center; }
+.flow-group + .flow-group { border-top: 1px solid var(--border); }
+.flow-main:hover { background: var(--surface-hover); }
+.flow-cell { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.flow-cell .muted, .flow-warn-note { font-size: 12px; }
+.flow-cell :deep(.status-badge) { width: fit-content; max-width: 100%; white-space: normal; }
+.flow-entity-link, .flow-cell strong { font-weight: 600; color: var(--text-strong); }
+.flow-entity-link, .flow-cell strong, .flow-sub-links { overflow-wrap: anywhere; }
+.flow-sub-link { font-size: 12px; color: var(--primary); }
+.flow-entity-link:hover, .flow-sub-link:hover { text-decoration: underline; }
+.flow-warn-note { color: var(--warning); }
+.flow-bytes, .flow-record-bytes { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.flow-details { background: var(--surface-soft); padding-inline: 14px; }
+.flow-record { padding-block: 12px; display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; overflow-wrap: anywhere; }
+.flow-record + .flow-record { border-top: 1px solid var(--border); }
+.flow-record-bytes { margin-left: auto; }
+.flow-endpoints { align-items: baseline; gap: 6px 18px; }
+.flow-endpoints code { color: var(--text-strong); }
+.flow-record summary { font-size: 12px; cursor: pointer; color: var(--text-secondary); }
+.flow-detail-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 16px; margin: 12px 0 0; font-size: 12px; }
+.flow-detail-grid dt { color: var(--muted); }
+.flow-detail-grid dd { margin: 3px 0 0; }
+.policy-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+@container (max-width: 560px) {
+  .flow-heading { display: none; }
+  .flow-main { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 12px 4px; }
+  .flow-bytes { grid-column: 2; grid-row: 1; }
+  .flow-main > :deep(button) { justify-self: end; }
+  .flow-detail-grid { grid-template-columns: minmax(0, 1fr); }
+  .flow-record-bytes { margin-left: 0; }
 }
 </style>

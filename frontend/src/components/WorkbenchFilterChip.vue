@@ -26,7 +26,7 @@
       <UiIcon name="close" />
     </button>
 
-    <Teleport to="body">
+    <Teleport :to="portalTarget">
       <section
         v-if="open"
         :id="popoverId"
@@ -58,7 +58,7 @@ let nextFilterChipID = 0
 </script>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
 
@@ -85,6 +85,7 @@ withDefaults(defineProps<{
 
 const emit = defineEmits<{ clear: []; open: []; close: [] }>()
 
+const portalTarget = shallowRef<Element | string>('body')
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const popover = ref<HTMLElement | null>(null)
@@ -99,6 +100,8 @@ function triggerElement() { return trigger.value || undefined }
 
 async function show(focusFirst = false) {
   if (open.value) return
+  // The modal drawer traps focus and disables pointer events outside its content.
+  portalTarget.value = root.value?.closest('.detail-drawer') ?? 'body'
   emit('open')
   open.value = true
   await nextTick()
