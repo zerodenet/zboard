@@ -8,8 +8,9 @@ import (
 var ErrKernelHistoryUnavailable = errors.New("kernel history capability unavailable")
 
 type KernelHistoryResult struct {
-	State      KernelState       `json:"state"`
-	Operations []KernelOperation `json:"operations"`
+	NodeAddress string            `json:"-"` // Only for matching cached reachability checks.
+	State       KernelState       `json:"state"`
+	Operations  []KernelOperation `json:"operations"`
 }
 
 type KernelHistoryRepository interface {

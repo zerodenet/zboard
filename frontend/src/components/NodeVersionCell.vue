@@ -280,6 +280,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
       runtime.status === 'stale' ||
       runtime.status === 'unknown' ||
       runtime.status === 'pending' ||
+      runtime.forwarding_ready === false ||
       runtime.legacy_isolation_without_details ||
       Boolean(runtime.last_anomaly_summary)
     ),
@@ -294,6 +295,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
     const isStale = Boolean(runtime.stale || runtime.status === 'stale')
     const isUnknownOrPending = runtime.status === 'unknown' || runtime.status === 'pending'
     const hasPriorAnomaly = Boolean(runtime.last_anomaly_summary)
+    const forwardingBlocked = runtime.forwarding_ready === false && runtime.total_count > 0 && runtime.healthy_count === runtime.total_count
     const isPartial = runtime.healthy_count > 0 && (runtime.error_count > 0 || runtime.degraded_count > 0)
     const lastAnomalyText = runtime.last_anomaly_summary
       ? `${runtime.last_anomaly_summary}${runtime.last_anomaly_at ? `（${formatExactDateTime(runtime.last_anomaly_at)}）` : ''}`
@@ -307,7 +309,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
         ? 'warning'
         : 'neutral'
     return {
-      shortLabel: runtime.summary || (hasPriorAnomaly ? '待核对（保留上次异常）' : isStale ? '运行证据过期' : isUnknownOrPending ? '监听待核对' : isPartial ? '部分入口异常' : '监听异常'),
+      shortLabel: forwardingBlocked && !isStale ? '本机已监听，转发未就绪' : runtime.summary || (hasPriorAnomaly ? '待核对（保留上次异常）' : isStale ? '运行证据过期' : isUnknownOrPending ? '监听待核对' : isPartial ? '部分入口异常' : '监听异常'),
       headline: runtime.legacy_isolation_without_details
         ? '有入口被隔离，具体端口待确认'
         : hasPriorAnomaly
@@ -318,7 +320,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
               ? (runtime.control_online ? '控制在线，监听状态待核对' : '监听状态待核对')
               : isPartial
                 ? '控制在线，但部分转发或协议入口异常'
-                : '本机监听状态异常',
+                : forwardingBlocked ? '本机已监听，转发未就绪' : '本机监听状态异常',
       tone,
       icon: isStale || isUnknownOrPending ? 'clock' : 'alert',
       phaseLabel: runtime.control_online ? '控制通道在线' : '控制通道未在线',

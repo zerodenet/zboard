@@ -970,10 +970,10 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 				row.ManagementCapabilities.ControlLinkOnline = link.Online
 				row.ManagementCapabilities.MaintenanceNotify = link.MaintenanceNotifySupported
 			}
-			if link.ControlLink != nil {
-				row.ControlLinkPhase = link.ControlLink.Phase
+			if safe := sanitizeControlLinkSnapshot(link.ControlLink, true); safe != nil {
+				row.ControlLinkPhase = safe.Phase
 			}
-			row.RuntimeHealth = synthesizeNodeRuntimeHealthWithContext(row.ID, diagTargetsByNode[row.ID], link, hub.LastDiagnostic(row.ID), hub.LastAnomaly(row.ID), hub.LastExternalProbe(row.ID), now)
+			row.RuntimeHealth = hub.runtimeHealth(row.ID, row.Address, diagTargetsByNode[row.ID], link, now)
 			row.KernelState = enrichModelKernelStateWithRuntimeHealth(row.KernelState, row.ID, item.Node.Version, link, row.RuntimeHealth)
 		}
 		items = append(items, row)
@@ -1027,7 +1027,7 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 			detail.ControlLinkPhase = detail.ControlLink.Phase
 		}
 		diagTargets, _ := h.services.NetworkInventory.DiagnosticEndpoints(r.Context(), detail.ID)
-		detail.RuntimeHealth = synthesizeNodeRuntimeHealthWithContext(detail.ID, diagTargets, link, hub.LastDiagnostic(detail.ID), hub.LastAnomaly(detail.ID), hub.LastExternalProbe(detail.ID), time.Now().UTC())
+		detail.RuntimeHealth = hub.runtimeHealth(detail.ID, detail.Address, diagTargets, link, time.Now().UTC())
 		detail.KernelState = enrichModelKernelStateWithRuntimeHealth(detail.KernelState, detail.ID, detail.Version, link, detail.RuntimeHealth)
 	}
 	OK(w, detail)

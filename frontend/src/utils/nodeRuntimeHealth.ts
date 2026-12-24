@@ -186,6 +186,8 @@ export function degradedReasonLabel(code?: string): string {
       return '入站监听降级 (inbound_listener_degraded)'
     case 'inbound_capacity_waiting':
       return '接入容量繁忙 (inbound_capacity_waiting)'
+    case 'metadata_budget_exhausted':
+      return '内核元数据容量已耗尽 (metadata_budget_exhausted)'
     case 'forwarding_not_ready':
       return '转发面未就绪 (forwarding_not_ready)'
     case 'isolated_components':
@@ -229,7 +231,7 @@ export function controlLinkErrorLabel(code?: string): string {
 }
 
 export function hasConfirmedHealthyRuntime(runtime?: NodeRuntimeHealthSummary | null): boolean {
-  if (!runtime || runtime.stale || runtime.status !== 'healthy' || runtime.legacy_isolation_without_details) {
+  if (!runtime || runtime.stale || runtime.forwarding_ready === false || runtime.status !== 'healthy' || runtime.legacy_isolation_without_details) {
     return false
   }
   if ((runtime.isolated_inbounds || 0) > 0 || (runtime.missing_inbounds || 0) > 0 || (runtime.degraded_reasons?.length || 0) > 0) {
@@ -283,7 +285,7 @@ export function computeEffectiveKernelState(
     ...(base || {}),
   }
 
-  if (runtime && (runtime.status === 'degraded' || runtime.status === 'error' || Boolean(runtime.last_anomaly_summary))) {
+  if (runtime && (runtime.status === 'degraded' || runtime.status === 'error' || runtime.forwarding_ready === false || Boolean(runtime.last_anomaly_summary))) {
     return {
       ...baseDefaults,
       status: 'degraded',

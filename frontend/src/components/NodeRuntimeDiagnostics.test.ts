@@ -4,6 +4,7 @@ import type { AdminNodeListItem } from '../api/client'
 import * as nodeDiagnosticsApi from '../api/nodeDiagnostics'
 import NodeRuntimeDiagnosticsModal from './NodeRuntimeDiagnosticsModal.vue'
 import NodeVersionCell from './NodeVersionCell.vue'
+import { formatExactDateTime } from '../utils/format'
 import { computeEffectiveKernelState } from '../utils/nodeRuntimeHealth'
 
 let wrappers: VueWrapper[] = []
@@ -310,6 +311,7 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     expect(bodyText).toContain('绝不因外部探测失败重启节点')
     expect(bodyText).toContain('inbound_listener_isolated')
     expect(bodyText).toContain('正在重建监听')
+    expect(bodyText).toContain(`外探时间 ${formatExactDateTime('2026-12-23T15:01:01Z')}`)
 
     // Enable external probe checkbox and re-run -> recovers to healthy
     const checkbox = document.body.querySelector<HTMLButtonElement>('[role="checkbox"]')!
@@ -459,6 +461,29 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     expect(wRecovered.find('.kernel-anomaly-pill').exists()).toBe(false)
   })
 
+  it('keeps forwarding failure visible even with all local listeners ready', async () => {
+    const node = makeNode({
+      runtime_health: {
+        status: 'degraded', summary: '控制在线 · 本机已监听，转发未就绪',
+        forwarding_ready: false, control_online: true, evidence_source: 'control_health',
+        total_count: 1, healthy_count: 1, degraded_count: 0, error_count: 0, pending_count: 0, unknown_count: 0,
+      },
+    })
+    expect(computeEffectiveKernelState(node, null)?.status).toBe('degraded')
+    const cell = track(mount(NodeVersionCell, {
+      attachTo: document.body,
+      props: { node, operationLogTo: '/admin/operation-logs' },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    }))
+    const trigger = cell.get('.kernel-anomaly-pill')
+    expect(trigger.text()).toContain('转发未就绪')
+    await trigger.trigger('click')
+    await flushPromises()
+    const detail = document.body.querySelector('.info-popover-panel')?.textContent || ''
+    expect(detail).toContain('本机已监听，转发未就绪')
+    expect(detail).not.toContain('本机监听状态异常')
+  })
+
   it('renders sanitized control_link, unknown_degraded_reason fallback, and preserved last_anomaly alert in modal', async () => {
     vi.spyOn(nodeDiagnosticsApi, 'runNodeDiagnostics').mockResolvedValueOnce({
       node_id: 44,
@@ -470,7 +495,7 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
       checked_at: '2026-12-23T15:06:00Z',
       last_anomaly_summary: '控制在线 · 转发入口 A 未监听',
       last_anomaly_at: '2026-12-23T15:00:00Z',
-      degraded_reasons: ['unknown_degraded_reason'],
+      degraded_reasons: ['metadata_budget_exhausted', 'unknown_degraded_reason'],
       checks: { ssh: 'skipped', zero: 'unknown' },
       control_link: {
         phase: 'connected',
@@ -493,6 +518,7 @@ describe('Issue #86: node list and diagnostics modal forward listener observabil
     const text = document.body.textContent || ''
     expect(text).toContain('保留上次未清除异常')
     expect(text).toContain('转发入口 A 未监听')
+    expect(text).toContain('内核元数据容量已耗尽')
     expect(text).toContain('未知内核降级原因（详情已脱敏')
     expect(text).toContain('控制链路曾报告异常（原始详情已脱敏）')
     expect(text).toContain('wss')

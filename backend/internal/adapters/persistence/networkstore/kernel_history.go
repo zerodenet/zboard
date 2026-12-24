@@ -22,7 +22,7 @@ func (s KernelHistory) ReadKernelHistory(ctx context.Context, request network.Ke
 			return err
 		}
 		var node model.Node
-		if err := tx.Select("id").First(&node, request.NodeID).Error; err != nil {
+		if err := tx.Select("id", "address").First(&node, request.NodeID).Error; err != nil {
 			return err
 		}
 		state, err := lockOrCreateKernelState(tx, node.ID)
@@ -37,7 +37,7 @@ func (s KernelHistory) ReadKernelHistory(ctx context.Context, request network.Ke
 		for _, row := range rows {
 			operations = append(operations, kernelOperationView(row))
 		}
-		out = network.KernelHistoryResult{State: kernelStateView(state), Operations: operations}
+		out = network.KernelHistoryResult{NodeAddress: node.Address, State: kernelStateView(state), Operations: operations}
 		return nil
 	})
 	return

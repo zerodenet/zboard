@@ -1183,3 +1183,220 @@ func TestIssue86SanitizationValueAssertionsAndAuthenticatedNonAdminForbidden(t *
 		t.Fatalf("authenticated non-admin diagnostics request must return 403 Forbidden, got %d body=%s", nonAdminRec.Code, nonAdminRec.Body.String())
 	}
 }
+
+// Exercise transitions through the real reverse control session and both read
+// paths. No operator diagnosis precedes the first automatic missing sample.
+func TestIssue86EvidenceTransitions(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	land := model.Node{Name: "remote", Address: "198.51.100.70", Region: "HK", Config: "{}", IsEnabled: true, LifecycleStatus: "active"}
+	if err := h.db.Create(&land).Error; err != nil {
+		t.Fatal(err)
+	}
+	endpoint := model.ProtocolEndpoint{NodeID: land.ID, Name: "remote", Address: land.Address, RuntimeKey: "remote86", ServiceKind: "listener", Protocol: "vless", Port: 443, IsActive: true}
+	if err := h.db.Create(&endpoint).Error; err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	mode := "missing"
+	set := func(m string) { mu.Lock(); mode = m; mu.Unlock() }
+	node, cleanup := setupIssue86NodeAndWS(t, h, model.Node{Name: "ix-transitions", Address: "198.51.100.71", Region: "SZ", IsEnabled: true, LifecycleStatus: "active"}, func() (map[string]any, time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		if mode == "timeout" {
+			return nil, 0
+		}
+		data := map[string]any{"core_instance_id": "transition", "healthy": mode != "missing", "control_link": map[string]any{"phase": "CUSTOM_PHASE_TEST"}}
+		if mode != "legacy" {
+			data["inbound_listeners"] = []map[string]any{{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "ready": mode != "missing", "state": mode}}
+		}
+		return data, 0
+	}, []map[string]any{{"tag": "entry-801", "listen_port": 25001, "protocol": "direct", "udp_enabled": true}})
+	defer cleanup()
+	id := uint(801)
+	entry := model.ProtocolEndpoint{NodeID: node.ID, Name: "A", Address: node.Address, RuntimeKey: "local86", ServiceKind: "forward", DeploymentMode: "managed", ForwardNetwork: "tcp+udp", Port: 25001, ParentProtocolID: &endpoint.ID, LegacyEntryID: &id, IsActive: true}
+	if err := h.db.Create(&entry).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/nodes/%d", node.ID)
+	call := func(handler http.HandlerFunc, method, url, body string, out any) {
+		t.Helper()
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		env := struct {
+			Data any `json:"data"`
+		}{out}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != 200 {
+			t.Fatalf("%s %d: %v", url, rec.Code, err)
+		}
+	}
+	post := func(m string, external bool) nodeDiagnosticSnapshot {
+		t.Helper()
+		set(m)
+		var snap nodeDiagnosticSnapshot
+		call(h.NodeRuntimeDiagnosticsHandler, "POST", path+"/diagnostics", fmt.Sprintf(`{"include_external_probe":%t}`, external), &snap)
+		return snap
+	}
+	check := func(step string, valid func(*nodeRuntimeHealthSummary, string) bool) {
+		t.Helper()
+		var detail nodeDetailItem
+		var page struct{ Items []nodeListItem }
+		call(h.NodeDetailHandler, "GET", path, "", &detail)
+		call(h.NodeListHandler, "GET", "/api/v1/nodes?paged=true&offset=0&limit=20", "", &page)
+		rows := []nodeListItem{detail.nodeListItem}
+		for _, row := range page.Items {
+			if row.ID == node.ID {
+				rows = append(rows, row)
+			}
+		}
+		if len(rows) != 2 {
+			t.Fatal("node missing from list")
+		}
+		for i, row := range rows {
+			if row.ControlLinkPhase != "unknown" {
+				t.Errorf("%s read %d: phase %q", step, i, row.ControlLinkPhase)
+			}
+			if row.RuntimeHealth == nil || row.KernelState == nil || !valid(row.RuntimeHealth, row.KernelState.Status) {
+				t.Errorf("%s read %d: runtime=%+v kernel=%+v", step, i, row.RuntimeHealth, row.KernelState)
+			}
+		}
+	}
+	session := h.controlLinkHub().Get(node.ID)
+	for deadline := time.Now().Add(4 * time.Second); !session.HasHealth(); {
+		if time.Now().After(deadline) {
+			t.Fatal("initial health not received")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	check("automatic missing", func(r *nodeRuntimeHealthSummary, k string) bool { return r.Status == "error" && k == "degraded" })
+	initial := session.Status().HealthUpdatedAt
+	if s := post("timeout", false); s.Reason != "health_timeout" || s.LastAnomalyAt == nil || !s.LastAnomalyAt.Equal(*initial) {
+		t.Errorf("automatic alarm lost: %+v", s)
+	}
+	check("timeout after missing", func(r *nodeRuntimeHealthSummary, k string) bool {
+		return k == "degraded" && r.LastAnomalyAt != nil && r.LastAnomalyAt.Equal(*initial)
+	})
+	post("missing", false)
+	set("ready")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	health, err := session.Client().HealthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.RecordHealth(health, false)
+	check("automatic recovery", func(r *nodeRuntimeHealthSummary, k string) bool { return r.Status == "healthy" && k == "healthy" })
+	for _, m := range []string{"timeout", "legacy"} {
+		if s := post(m, false); s.Status != "unknown" || s.LastAnomalyAt != nil {
+			t.Errorf("recovered alarm returned: %+v", s)
+		}
+		check(m+" after recovery", func(r *nodeRuntimeHealthSummary, k string) bool {
+			return r.Status == "unknown" && k == "unknown" && r.LastAnomalyAt == nil
+		})
+	}
+	calls := 0
+	h.externalTCPProbe = func(context.Context, string, int) (time.Duration, error) {
+		calls++
+		if calls == 1 {
+			return time.Millisecond, errors.New("unreachable")
+		}
+		return time.Millisecond, nil
+	}
+	failed := post("ready", true)
+	if failed.ExternalProbe == nil || failed.ExternalProbe.FailedCount != 1 {
+		t.Fatal("expected failed probe")
+	}
+	skipped := post("missing", true)
+	if skipped.ExternalProbe == nil || skipped.ExternalProbe.SkippedCount != 1 {
+		t.Fatal("expected skipped probe")
+	}
+	post("ready", false)
+	check("skipped probe", func(r *nodeRuntimeHealthSummary, k string) bool {
+		return k == "degraded" && r.ExternalProbe != nil && r.ExternalProbe.FailedCount == 1 && r.ExternalProbe.CheckedAt != nil && r.ExternalProbe.CheckedAt.Equal(*failed.ExternalProbe.CheckedAt)
+	})
+	if calls != 1 {
+		t.Fatalf("unexpected probes: %d", calls)
+	}
+	post("ready", true)
+	check("successful reprobe", func(r *nodeRuntimeHealthSummary, k string) bool {
+		return k == "healthy" && r.ExternalProbe != nil && r.ExternalProbe.ReachableCount == 1
+	})
+	if err := h.db.Model(&entry).Update("port", 25002).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("same tag, different port", func(r *nodeRuntimeHealthSummary, k string) bool {
+		return r.TotalCount == 1 && r.Status != "healthy" && k != "healthy" && r.ExternalProbe == nil
+	})
+	if err := h.db.Model(&entry).Update("port", 25001).Error; err != nil {
+		t.Fatal(err)
+	}
+	post("ready", false)
+	if err := h.db.Model(&entry).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("disabled", func(r *nodeRuntimeHealthSummary, k string) bool {
+		return r.TotalCount == 0 && r.Status != "healthy" && k != "healthy" && r.ExternalProbe == nil
+	})
+}
+
+func TestIssue86ForwardingNotReady(t *testing.T) {
+	targets := []networkcap.NodeDiagnosticEndpoint{{NodeID: 1, InboundTag: "entry-1", ServiceKind: "forward", Transport: "tcp", Port: 25001}}
+	yes, no := true, false
+	health := zeroadapter.ControlHealth{CoreInstanceID: "core", Healthy: &yes, ForwardingReady: &no, InboundListeners: []zeroadapter.ControlInboundListenerHealth{{Tag: "entry-1", Transport: "tcp", ListenPort: 25001, Ready: &yes, State: "ready"}}}
+	for _, reasons := range [][]string{nil, {"metadata_budget_exhausted", "inbound_capacity_waiting:PRIVATE_TAG"}} {
+		health.DegradedReasons = reasons
+		snap := controlDiagnostic(1, targets, health, time.Now())
+		if snap.Status != "degraded" || snap.Protocols[0].Status != "healthy" || !strings.Contains(snap.Summary, "转发未就绪") || snap.NextStep == "" {
+			t.Fatalf("listener readiness masked forwarding failure: %+v", snap)
+		}
+		if reasons != nil && strings.Join(snap.DegradedReasons, ",") != "metadata_budget_exhausted,inbound_capacity_waiting" {
+			t.Fatalf("unsafe or lost reason: %v", snap.DegradedReasons)
+		}
+	}
+}
+
+func TestIssue86MixedExternalProbeTargets(t *testing.T) {
+	hub := newZeroControlLinkHub()
+	now := time.Now().UTC()
+	targets := []networkcap.NodeDiagnosticEndpoint{
+		{NodeID: 1, InboundTag: "entry-1", Port: 25001, PublicPort: 35001, Transport: "tcp"},
+		{NodeID: 1, InboundTag: "entry-2", Port: 25002, Transport: "tcp"},
+	}
+	const host = "example.test"
+	record := func(at time.Time, a, b string) {
+		snap := newNodeDiagnosticSnapshotFromTargets(1, targets, at)
+		snap.host = host
+		for i, status := range []string{a, b} {
+			snap.Protocols[i].ExternalProbe = &nodeExternalProbeResult{Status: status, CheckedAt: &at}
+		}
+		hub.RecordDiagnostic(&snap, zeroControlLinkStatus{}, true)
+	}
+	record(now, "failed", "failed")
+	later := now.Add(time.Second)
+	record(later, "skipped", "reachable")
+	_, cache := hub.diagnosticEvidence(1, host)
+	snap := newNodeDiagnosticSnapshotFromTargets(1, targets, later)
+	for i := range snap.Protocols {
+		snap.Protocols[i].Status = nodeDiagnosticHealthy
+	}
+	applyIndependentExternalProbe(&snap, cache, true)
+	if snap.ExternalProbe == nil || snap.ExternalProbe.FailedCount != 1 || snap.ExternalProbe.ReachableCount != 1 || snap.Protocols[0].Reason != "external_probe_failed" || !snap.Protocols[0].ExternalProbe.CheckedAt.Equal(now) || !snap.Protocols[1].ExternalProbe.CheckedAt.Equal(later) {
+		t.Fatalf("mixed results lost per-target evidence: %+v", snap)
+	}
+	if cached, other := hub.diagnosticEvidence(1, "changed.example.test"); cached != nil || len(other.byTarget) > 0 {
+		t.Fatal("reused probe for different host")
+	}
+	for _, change := range []func(*networkcap.NodeDiagnosticEndpoint){
+		func(t *networkcap.NodeDiagnosticEndpoint) { t.PublicPort++ },
+		func(t *networkcap.NodeDiagnosticEndpoint) { t.Transport = "tcp+udp" },
+		func(t *networkcap.NodeDiagnosticEndpoint) { t.PendingPublish = true },
+	} {
+		changed := targets[0]
+		change(&changed)
+		if _, ok := cache.byTarget[changed]; ok || snap.matches(1, []networkcap.NodeDiagnosticEndpoint{changed, targets[1]}) {
+			t.Fatal("reused evidence for changed target")
+		}
+	}
+}

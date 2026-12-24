@@ -451,7 +451,7 @@ func (h *handlers) NodeKernelStateHandler(w http.ResponseWriter, r *http.Request
 	hub := h.controlLinkHub()
 	link := hub.Status(nodeID)
 	diagTargets, _ := h.services.NetworkInventory.DiagnosticEndpoints(r.Context(), nodeID)
-	runtimeHealth := synthesizeNodeRuntimeHealthWithContext(nodeID, diagTargets, link, hub.LastDiagnostic(nodeID), hub.LastAnomaly(nodeID), hub.LastExternalProbe(nodeID), time.Now().UTC())
+	runtimeHealth := hub.runtimeHealth(nodeID, result.NodeAddress, diagTargets, link, time.Now().UTC())
 	result.State = enrichNetworkKernelStateWithRuntimeHealth(result.State, link, runtimeHealth)
 	OK(w, result)
 }

@@ -155,8 +155,11 @@
                     <div class="route-detail-cell">
                       <TableText :value="protocol.status === 'healthy' ? '本机监听正常' : reasonLabel(protocol.reason)" />
                       <span v-if="protocol.recovery_phase" class="route-sub">恢复进度：{{ recoveryPhaseLabel(protocol.recovery_phase) }}</span>
-                      <span v-if="protocol.external_probe && protocol.external_probe.status !== 'skipped'" class="route-sub">
+                      <span v-if="protocol.external_probe" class="route-sub">
                         外部探测：{{ protocol.external_probe.summary }}<template v-if="protocol.external_probe.latency_ms != null">（{{ protocol.external_probe.latency_ms }} ms）</template>
+                      </span>
+                      <span v-if="protocol.external_probe?.checked_at && protocol.external_probe.status !== 'skipped'" class="route-sub">
+                        外探时间 {{ formatExactDateTime(protocol.external_probe.checked_at) }}
                       </span>
                       <details v-if="protocol.next_step || protocol.evidence_source || protocol.checked_at" class="route-expand">
                         <summary>查看诊断依据与下一步</summary>

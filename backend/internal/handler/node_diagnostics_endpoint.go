@@ -78,6 +78,7 @@ func (h *handlers) NodeRuntimeDiagnosticsHandler(w http.ResponseWriter, r *http.
 	}
 
 	snapshot := newNodeDiagnosticSnapshotFromTargets(node.ID, targets, now)
+	snapshot.host = strings.TrimSpace(node.Address)
 	var liveHealth *zeroadapter.ControlHealth
 
 	// Priority 1: Zero's live outbound reverse control link (`api.control.connect`).
@@ -210,18 +211,10 @@ func (h *handlers) finishNodeDiagnosticResponse(
 	now time.Time,
 ) {
 	hub := h.controlLinkHub()
-	controlOnline := snapshot.Source == "control_link" || hub.Get(node.ID) != nil
 	if includeExternalProbe {
 		h.runNodeDiagnosticExternalProbes(ctx, node, targets, snapshot, now)
-		hub.RecordExternalProbe(node.ID, *snapshot)
-	} else {
-		applyIndependentExternalProbe(snapshot, hub.LastExternalProbe(node.ID), controlOnline)
 	}
-	hub.RecordDiagnostic(node.ID, snapshot)
-	if strings.TrimSpace(snapshot.LastAnomalySummary) != "" {
-		finalizeNodeDiagnosticSummary(snapshot, controlOnline)
-		hub.RecordDiagnostic(node.ID, snapshot)
-	}
+	hub.RecordDiagnostic(snapshot, hub.Status(node.ID), includeExternalProbe)
 	OK(w, snapshot)
 }
 
@@ -276,7 +269,6 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 				CheckedAt: &ts,
 				Summary:   "本机监听未确认就绪，跳过外部探测",
 			}
-			summary.SkippedCount++
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(target.Transport), "udp") {
@@ -286,7 +278,6 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 				CheckedAt: &ts,
 				Summary:   "纯 UDP 协议不执行外部 TCP 建连探测",
 			}
-			summary.SkippedCount++
 			continue
 		}
 		probePort := target.PublicPort
@@ -300,7 +291,6 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 				CheckedAt: &ts,
 				Summary:   "节点未设置外部地址，跳过外部探测",
 			}
-			summary.SkippedCount++
 			continue
 		}
 		work = append(work, probeWork{index: i, port: probePort})
@@ -323,7 +313,6 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 					LatencyMS: &ms,
 					Summary:   "外部 TCP 探测连通正常",
 				}
-				summary.ReachableCount++
 			} else {
 				p.ExternalProbe = &nodeExternalProbeResult{
 					Status:    "failed",
@@ -336,11 +325,32 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 				p.Reason = "external_probe_failed"
 				p.FaultSegment = "external_reachability"
 				p.NextStep = "本机监听已确认正常，但外部 TCP 探测失败；请检查云安全组、防火墙、NAT 映射或上游链路（不会自动重启节点）"
-				summary.FailedCount++
 			}
 		}
 	}
 
+	snapshot.ExternalProbe = summarizeExternalProbes(snapshot.Protocols, summary)
+	finalizeNodeDiagnosticSummary(snapshot, snapshot.Source == "control_link" || h.controlLinkHub().Get(node.ID) != nil)
+}
+
+func summarizeExternalProbes(routes []nodeDiagnosticProtocolResult, summary *nodeExternalProbeSummary) *nodeExternalProbeSummary {
+	for _, p := range routes {
+		if p.ExternalProbe == nil {
+			continue
+		}
+		switch p.ExternalProbe.Status {
+		case "failed":
+			summary.FailedCount++
+		case "reachable":
+			summary.ReachableCount++
+		case nodeDiagnosticSkipped:
+			summary.SkippedCount++
+			continue
+		}
+		if at := p.ExternalProbe.CheckedAt; at != nil && (summary.CheckedAt == nil || at.After(*summary.CheckedAt)) {
+			summary.CheckedAt = at
+		}
+	}
 	switch {
 	case summary.FailedCount > 0:
 		summary.Status = nodeDiagnosticDegraded
@@ -352,6 +362,5 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 		summary.Status = nodeDiagnosticSkipped
 		summary.Summary = "未执行外部 TCP 探测（无已就绪 TCP 入口或节点地址为空）"
 	}
-	snapshot.ExternalProbe = summary
-	finalizeNodeDiagnosticSummary(snapshot, snapshot.Source == "control_link" || h.controlLinkHub().Get(node.ID) != nil)
+	return summary
 }

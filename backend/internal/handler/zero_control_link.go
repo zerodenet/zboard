@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
+	networkcap "github.com/zerodenet/zboard/backend/internal/capabilities/network"
 	"github.com/zerodenet/zboard/backend/internal/model"
 )
 
@@ -39,6 +40,7 @@ type zeroControlLinkCapability struct {
 }
 
 type zeroControlLinkStatus struct {
+	observation                listenerObservation
 	Online                     bool
 	ConnectedAt                *time.Time
 	CoreInstanceID             string
@@ -53,19 +55,16 @@ type zeroControlLinkStatus struct {
 	MaintenanceNotifySupported bool
 }
 
-type nodeExternalProbeCache struct {
-	Summary   nodeExternalProbeSummary
-	ByRoute   map[string]nodeExternalProbeResult
-	CheckedAt time.Time
+// Retain the last listener observation even when a later control reply
+// contains no listener data. Published targets are resolved by the reader.
+type listenerObservation struct {
+	health *zeroadapter.ControlHealth
+	at     time.Time
 }
 
-type nodeLastAnomalyRecord struct {
-	Status         string
-	Reason         string
-	Summary        string
-	NextStep       string
-	EvidenceSource string
-	CheckedAt      time.Time
+type nodeExternalProbeCache struct {
+	host     string
+	byTarget map[networkcap.NodeDiagnosticEndpoint]nodeExternalProbeResult
 }
 
 type zeroControlLinkHub struct {
@@ -74,7 +73,6 @@ type zeroControlLinkHub struct {
 	applied        map[uint]zeroControlLinkApplied
 	capabilities   map[uint]zeroControlLinkCapability
 	diagnostics    map[uint]nodeDiagnosticSnapshot
-	lastAnomalies  map[uint]nodeLastAnomalyRecord
 	externalProbes map[uint]nodeExternalProbeCache
 }
 
@@ -84,7 +82,6 @@ func newZeroControlLinkHub() *zeroControlLinkHub {
 		applied:        make(map[uint]zeroControlLinkApplied),
 		capabilities:   make(map[uint]zeroControlLinkCapability),
 		diagnostics:    make(map[uint]nodeDiagnosticSnapshot),
-		lastAnomalies:  make(map[uint]nodeLastAnomalyRecord),
 		externalProbes: make(map[uint]nodeExternalProbeCache),
 	}
 }
@@ -125,147 +122,59 @@ func (hub *zeroControlLinkHub) Status(nodeID uint) zeroControlLinkStatus {
 	return session.Status()
 }
 
-func (hub *zeroControlLinkHub) RecordDiagnostic(nodeID uint, snapshot *nodeDiagnosticSnapshot) {
-	if nodeID == 0 || snapshot == nil {
+// Snapshots and probe maps are immutable after publication. Read both under
+// one lock so a list/detail request cannot mix generations of manual checks.
+func (hub *zeroControlLinkHub) diagnosticEvidence(nodeID uint, host string) (*nodeDiagnosticSnapshot, *nodeExternalProbeCache) {
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	cached, ok := hub.diagnostics[nodeID]
+	probes := hub.externalProbes[nodeID]
+	host = strings.TrimSpace(host)
+	if probes.host != host {
+		probes = nodeExternalProbeCache{}
+	}
+	if !ok || cached.host != host {
+		return nil, &probes
+	}
+	return &cached, &probes
+}
+
+func (hub *zeroControlLinkHub) RecordDiagnostic(snapshot *nodeDiagnosticSnapshot, link zeroControlLinkStatus, probed bool) {
+	online := snapshot.Source == "control_link" || link.Online
+	id := snapshot.NodeID
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	previous, ok := hub.diagnostics[id]
+	if ok && previous.CheckedAt.After(*snapshot.CheckedAt) {
 		return
 	}
-	hub.mu.Lock()
-	if hub.diagnostics == nil {
-		hub.diagnostics = make(map[uint]nodeDiagnosticSnapshot)
+	probes := hub.externalProbes[id]
+	if probes.host != snapshot.host {
+		probes = nodeExternalProbeCache{host: snapshot.host}
 	}
-	if hub.lastAnomalies == nil {
-		hub.lastAnomalies = make(map[uint]nodeLastAnomalyRecord)
-	}
-	switch {
-	case snapshot.Status == nodeDiagnosticError || snapshot.Status == nodeDiagnosticDegraded || snapshot.LegacyIsolationWithoutDetails:
-		checkedAt := time.Now().UTC()
-		if snapshot.CheckedAt != nil && !snapshot.CheckedAt.IsZero() {
-			checkedAt = snapshot.CheckedAt.UTC()
+	if probed {
+		// A skip describes this request only. Keep the previous measurement for
+		// that exact target, including its original timestamp, even in mixed batches.
+		byTarget := make(map[networkcap.NodeDiagnosticEndpoint]nodeExternalProbeResult)
+		for i, target := range snapshot.targets {
+			result := snapshot.Protocols[i].ExternalProbe
+			if result != nil && (result.Status == "failed" || result.Status == "reachable") {
+				byTarget[target] = *result
+			} else if old, found := probes.byTarget[target]; found {
+				byTarget[target] = old
+			}
 		}
-		hub.lastAnomalies[nodeID] = nodeLastAnomalyRecord{
-			Status:         snapshot.Status,
-			Reason:         snapshot.Reason,
-			Summary:        snapshot.Summary,
-			NextStep:       snapshot.NextStep,
-			EvidenceSource: snapshot.EvidenceSource,
-			CheckedAt:      checkedAt,
-		}
-		snapshot.LastAnomalySummary = ""
-		snapshot.LastAnomalyReason = ""
-		snapshot.LastAnomalyAt = nil
-	case hasConfirmedHealthySnapshot(*snapshot):
-		delete(hub.lastAnomalies, nodeID)
-		snapshot.LastAnomalySummary = ""
-		snapshot.LastAnomalyReason = ""
-		snapshot.LastAnomalyAt = nil
-	default:
-		if prev, ok := hub.lastAnomalies[nodeID]; ok {
-			attachLastAnomalyToSnapshot(snapshot, prev)
-		}
+		probes.byTarget = byTarget
+		hub.externalProbes[id] = probes
+	} else {
+		applyIndependentExternalProbe(snapshot, &probes, online)
 	}
-	hub.diagnostics[nodeID] = cloneNodeDiagnosticSnapshot(*snapshot)
-	hub.mu.Unlock()
-}
-
-func (hub *zeroControlLinkHub) LastDiagnostic(nodeID uint) *nodeDiagnosticSnapshot {
-	if nodeID == 0 {
-		return nil
+	if !ok || previous.host != snapshot.host || !previous.matches(id, snapshot.targets) {
+		previous = nodeDiagnosticSnapshot{CheckedAt: previous.CheckedAt}
 	}
-	hub.mu.RLock()
-	snap, ok := hub.diagnostics[nodeID]
-	hub.mu.RUnlock()
-	if !ok {
-		return nil
-	}
-	copied := cloneNodeDiagnosticSnapshot(snap)
-	return &copied
-}
-
-func (hub *zeroControlLinkHub) LastAnomaly(nodeID uint) *nodeLastAnomalyRecord {
-	if nodeID == 0 {
-		return nil
-	}
-	hub.mu.RLock()
-	rec, ok := hub.lastAnomalies[nodeID]
-	hub.mu.RUnlock()
-	if !ok {
-		return nil
-	}
-	copied := rec
-	return &copied
-}
-
-func (hub *zeroControlLinkHub) RecordExternalProbe(nodeID uint, snapshot nodeDiagnosticSnapshot) {
-	if nodeID == 0 || snapshot.ExternalProbe == nil || !snapshot.ExternalProbe.Attempted {
-		return
-	}
-	checkedAt := time.Now().UTC()
-	if snapshot.ExternalProbe.CheckedAt != nil && !snapshot.ExternalProbe.CheckedAt.IsZero() {
-		checkedAt = snapshot.ExternalProbe.CheckedAt.UTC()
-	}
-	summaryCopy := *snapshot.ExternalProbe
-	summaryCopy.CheckedAt = &checkedAt
-	byRoute := make(map[string]nodeExternalProbeResult, len(snapshot.Protocols))
-	for _, p := range snapshot.Protocols {
-		if p.ExternalProbe == nil {
-			continue
-		}
-		epCopy := *p.ExternalProbe
-		if p.ExternalProbe.CheckedAt != nil {
-			t := *p.ExternalProbe.CheckedAt
-			epCopy.CheckedAt = &t
-		}
-		if p.ExternalProbe.LatencyMS != nil {
-			v := *p.ExternalProbe.LatencyMS
-			epCopy.LatencyMS = &v
-		}
-		byRoute[diagnosticRouteKey(p)] = epCopy
-	}
-	hub.mu.Lock()
-	if hub.externalProbes == nil {
-		hub.externalProbes = make(map[uint]nodeExternalProbeCache)
-	}
-	hub.externalProbes[nodeID] = nodeExternalProbeCache{
-		Summary:   summaryCopy,
-		ByRoute:   byRoute,
-		CheckedAt: checkedAt,
-	}
-	hub.mu.Unlock()
-}
-
-func (hub *zeroControlLinkHub) LastExternalProbe(nodeID uint) *nodeExternalProbeCache {
-	if nodeID == 0 {
-		return nil
-	}
-	hub.mu.RLock()
-	cache, ok := hub.externalProbes[nodeID]
-	hub.mu.RUnlock()
-	if !ok {
-		return nil
-	}
-	summaryCopy := cache.Summary
-	if cache.Summary.CheckedAt != nil {
-		t := *cache.Summary.CheckedAt
-		summaryCopy.CheckedAt = &t
-	}
-	byRoute := make(map[string]nodeExternalProbeResult, len(cache.ByRoute))
-	for k, v := range cache.ByRoute {
-		cp := v
-		if v.CheckedAt != nil {
-			t := *v.CheckedAt
-			cp.CheckedAt = &t
-		}
-		if v.LatencyMS != nil {
-			l := *v.LatencyMS
-			cp.LatencyMS = &l
-		}
-		byRoute[k] = cp
-	}
-	return &nodeExternalProbeCache{
-		Summary:   summaryCopy,
-		ByRoute:   byRoute,
-		CheckedAt: cache.CheckedAt,
-	}
+	retainDiagnosticAnomaly(snapshot, &previous, link, &probes)
+	finalizeNodeDiagnosticSummary(snapshot, online)
+	hub.diagnostics[id] = cloneNodeDiagnosticSnapshot(*snapshot)
 }
 
 func (hub *zeroControlLinkHub) ClearDiagnostic(nodeID uint) {
@@ -274,7 +183,6 @@ func (hub *zeroControlLinkHub) ClearDiagnostic(nodeID uint) {
 	}
 	hub.mu.Lock()
 	delete(hub.diagnostics, nodeID)
-	delete(hub.lastAnomalies, nodeID)
 	delete(hub.externalProbes, nodeID)
 	hub.mu.Unlock()
 }
@@ -467,6 +375,7 @@ func (hub *zeroControlLinkHub) ExtendedCapability(nodeID uint, binarySHA string)
 }
 
 type zeroControlLinkSession struct {
+	observation                listenerObservation
 	nodeID                     uint
 	assetTag                   string
 	sourceID                   string
@@ -580,6 +489,12 @@ func (s *zeroControlLinkSession) RecordHealthAt(health zeroadapter.ControlHealth
 	cloned := health.Clone()
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
+	if s.healthUpdatedAt != nil && now.Before(*s.healthUpdatedAt) {
+		return
+	}
+	if cloned.HasInboundListenerDetails() || cloned.HasLegacyIsolationWithoutDetails() || !cloned.IsHealthy() {
+		s.observation = listenerObservation{health: &cloned, at: now.UTC()}
+	}
 	if cloned.APIID != "" {
 		s.apiID = cloned.APIID
 	}
@@ -612,6 +527,7 @@ func (s *zeroControlLinkSession) Status() zeroControlLinkStatus {
 	defer s.metaMu.RUnlock()
 	connectedAt := s.connectedAt
 	status := zeroControlLinkStatus{
+		observation:                s.observation,
 		Online:                     true,
 		ConnectedAt:                &connectedAt,
 		CoreInstanceID:             s.coreInstanceID,

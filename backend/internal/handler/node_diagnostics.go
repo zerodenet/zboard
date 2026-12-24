@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,9 @@ type nodeDiagnosticProtocolResult struct {
 }
 
 type nodeDiagnosticSnapshot struct {
+	// Internal identity only. Never serialize listener ports or the probe host.
+	targets                       []networkcap.NodeDiagnosticEndpoint
+	host                          string
 	NodeID                        uint                             `json:"node_id"`
 	Source                        string                           `json:"source,omitempty"`
 	Status                        string                           `json:"status"`
@@ -330,6 +334,7 @@ func newNodeDiagnosticSnapshotFromTargets(nodeID uint, targets []networkcap.Node
 		})
 	}
 	return nodeDiagnosticSnapshot{
+		targets:        slices.Clone(targets),
 		NodeID:         nodeID,
 		Status:         nodeDiagnosticError,
 		CheckedAt:      &ts,
@@ -352,6 +357,7 @@ var canonicalDegradedReasonCodes = map[string]struct{}{
 	"inbound_listener_degraded":     {},
 	"inbound_capacity_waiting":      {},
 	"forwarding_not_ready":          {},
+	"metadata_budget_exhausted":     {},
 	"isolated_components":           {},
 	"pending_cleanup":               {},
 	"control_link_degraded":         {},
@@ -533,6 +539,19 @@ func sanitizeDegradedReasons(reasons []string) []string {
 		code := strings.ToLower(strings.TrimSpace(r))
 		if code == "" {
 			continue
+		}
+		// Core appends counts or inbound tags. Never return the free-form suffix.
+		switch prefix, _, _ := strings.Cut(code, ":"); prefix {
+		case "inbound_missing":
+			code = "inbound_listener_missing"
+		case "inbound_capacity_waiting":
+			code = "inbound_capacity_waiting"
+		case "isolated_components":
+			code = "isolated_components"
+		case "isolated_inbounds":
+			code = "inbound_listener_isolated"
+		case "pending_resource_cleanup":
+			code = "pending_cleanup"
 		}
 		if _, ok := canonicalDegradedReasonCodes[code]; !ok {
 			code = "unknown_degraded_reason"
@@ -1221,7 +1240,7 @@ func finalizeNodeDiagnosticSummary(snapshot *nodeDiagnosticSnapshot, controlOnli
 		snapshot.Status = nodeDiagnosticError
 	case degradedCount > 0:
 		snapshot.Status = nodeDiagnosticDegraded
-	case snapshot.IsolatedInbounds > 0 || snapshot.MissingInbounds > 0 || len(snapshot.DegradedReasons) > 0:
+	case snapshot.IsolatedInbounds > 0 || snapshot.MissingInbounds > 0 || len(snapshot.DegradedReasons) > 0 || (snapshot.ForwardingReady != nil && !*snapshot.ForwardingReady):
 		snapshot.Status = nodeDiagnosticDegraded
 	case total == 0:
 		if snapshot.Checks.Zero == nodeDiagnosticError || snapshot.Checks.SSH == nodeDiagnosticError {
@@ -1359,6 +1378,12 @@ func buildDiagnosticHeadlineAndNextStep(
 	if snapshot.Reason == "incomplete_listener_evidence" && errorCount == 0 && degradedCount == 0 {
 		return prefix + " · 监听证据不完整，状态待核对", "健康帧缺少完整的端口、传输或就绪确认，请升级 Zero 内核或通过 SSH 复核"
 	}
+	if snapshot.Reason == "targets_changed" {
+		if len(snapshot.Protocols) == 0 {
+			return prefix + " · 当前无已发布的本机监听服务", "请核对入口启用和发布状态"
+		}
+		return prefix + " · 监听配置已变更，待复检", "请重新运行诊断，核对当前入口的监听状态"
+	}
 	if snapshot.Reason == "no_runtime_evidence" {
 		return "仅收到心跳 · 无有效监听证据", "在线心跳无法证明本机监听正常，请建立反向控制通道或验证 SSH 后运行诊断"
 	}
@@ -1373,6 +1398,12 @@ func buildDiagnosticHeadlineAndNextStep(
 	}
 
 	if errorCount == 0 && degradedCount == 0 && unknownCount == 0 && pendingCount == 0 {
+		if snapshot.ForwardingReady != nil && !*snapshot.ForwardingReady {
+			return prefix + " · 本机已监听，转发未就绪", "检查内核降级原因和资源使用情况，恢复后重新检测"
+		}
+		if snapshot.Status == nodeDiagnosticDegraded {
+			return prefix + " · 本机已监听，内核报告降级", "请核对内核降级原因后重新检测"
+		}
 		return fmt.Sprintf("%s · 全部 %d 个已发布监听正常", prefix, healthyCount), ""
 	}
 
@@ -1424,11 +1455,8 @@ func buildDiagnosticHeadlineAndNextStep(
 	return strings.Join(parts, " · "), firstNextStep
 }
 
-func diagnosticRouteKey(p nodeDiagnosticProtocolResult) string {
-	if tag := strings.TrimSpace(p.InboundTag); tag != "" {
-		return tag
-	}
-	return strings.TrimSpace(p.ServiceKind) + "|" + strings.TrimSpace(p.Protocol) + "|" + strings.TrimSpace(p.Name)
+func (s *nodeDiagnosticSnapshot) matches(id uint, targets []networkcap.NodeDiagnosticEndpoint) bool {
+	return s != nil && s.NodeID == id && s.CheckedAt != nil && slices.Equal(s.targets, targets)
 }
 
 func hasConfirmedHealthySnapshot(snapshot nodeDiagnosticSnapshot) bool {
@@ -1465,47 +1493,62 @@ func hasConfirmedHealthyRuntimeEvidence(summary *nodeRuntimeHealthSummary) bool 
 	return summary.TotalCount > 0 && summary.HealthyCount == summary.TotalCount
 }
 
-func attachLastAnomalyToSnapshot(snapshot *nodeDiagnosticSnapshot, prev nodeLastAnomalyRecord) {
-	if snapshot == nil || strings.TrimSpace(prev.Summary) == "" {
+func controlDiagnostic(id uint, targets []networkcap.NodeDiagnosticEndpoint, health zeroadapter.ControlHealth, at time.Time) nodeDiagnosticSnapshot {
+	snap := newNodeDiagnosticSnapshotFromTargets(id, targets, at)
+	snap.Source = "control_link"
+	if health.HasInboundListenerDetails() {
+		evaluateNodeDiagnosticFromControlHealth(&snap, targets, health, at)
+	} else {
+		evaluateNodeDiagnosticFromLegacyControlHealth(&snap, targets, health, nil, at)
+	}
+	return snap
+}
+
+// Only conclusive observations change the alarm. A timeout or a legacy reply
+// must carry forward the latest unresolved failure, including when an
+// automatic sample arrived between two manual requests.
+func retainDiagnosticAnomaly(snap, previous *nodeDiagnosticSnapshot, link zeroControlLinkStatus, probes *nodeExternalProbeCache) {
+	if snap.Status == nodeDiagnosticError || snap.Status == nodeDiagnosticDegraded || hasConfirmedHealthySnapshot(*snap) {
 		return
 	}
-	snapshot.LastAnomalySummary = prev.Summary
-	snapshot.LastAnomalyReason = prev.Reason
-	if !prev.CheckedAt.IsZero() {
-		t := prev.CheckedAt.UTC()
-		snapshot.LastAnomalyAt = &t
+	obs := link.observation
+	if obs.health != nil && obs.at.Before(*snap.CheckedAt) && (previous == nil || previous.CheckedAt == nil || obs.at.After(*previous.CheckedAt)) {
+		live := controlDiagnostic(snap.NodeID, snap.targets, *obs.health, obs.at)
+		applyIndependentExternalProbe(&live, probes, link.Online)
+		if hasConfirmedHealthySnapshot(live) {
+			return
+		}
+		if live.Status == nodeDiagnosticError || live.Status == nodeDiagnosticDegraded {
+			previous = &live
+		}
+	}
+	if previous == nil {
+		return
+	}
+	if previous.Status == nodeDiagnosticError || previous.Status == nodeDiagnosticDegraded {
+		snap.LastAnomalySummary = previous.Summary
+		snap.LastAnomalyReason = previous.Reason
+		snap.LastAnomalyAt = previous.CheckedAt
+	} else {
+		snap.LastAnomalySummary = previous.LastAnomalySummary
+		snap.LastAnomalyReason = previous.LastAnomalyReason
+		snap.LastAnomalyAt = previous.LastAnomalyAt
 	}
 }
 
 func applyIndependentExternalProbe(snapshot *nodeDiagnosticSnapshot, extCache *nodeExternalProbeCache, controlOnline bool) {
-	if snapshot == nil || extCache == nil || !extCache.Summary.Attempted {
+	if extCache == nil || len(extCache.byTarget) == 0 || snapshot.ExternalProbe != nil {
 		return
 	}
-	if snapshot.ExternalProbe != nil && snapshot.ExternalProbe.Attempted {
-		return
-	}
-	summaryCopy := extCache.Summary
-	if extCache.Summary.CheckedAt != nil {
-		t := *extCache.Summary.CheckedAt
-		summaryCopy.CheckedAt = &t
-	}
-	snapshot.ExternalProbe = &summaryCopy
 	appliedFailure := false
-	for i := range snapshot.Protocols {
+	matched := false
+	for i, target := range snapshot.targets {
 		p := &snapshot.Protocols[i]
-		ep, ok := extCache.ByRoute[diagnosticRouteKey(*p)]
+		epCopy, ok := extCache.byTarget[target]
 		if !ok {
 			continue
 		}
-		epCopy := ep
-		if ep.CheckedAt != nil {
-			t := *ep.CheckedAt
-			epCopy.CheckedAt = &t
-		}
-		if ep.LatencyMS != nil {
-			v := *ep.LatencyMS
-			epCopy.LatencyMS = &v
-		}
+		matched = true
 		p.ExternalProbe = &epCopy
 		if p.Status == nodeDiagnosticHealthy && epCopy.Status == "failed" {
 			p.Status = nodeDiagnosticDegraded
@@ -1514,6 +1557,9 @@ func applyIndependentExternalProbe(snapshot *nodeDiagnosticSnapshot, extCache *n
 			p.NextStep = "本机监听已确认正常，但外部 TCP 探测失败；请检查云安全组、防火墙、NAT 映射或重新执行含外部探测的诊断（不会自动重启节点）"
 			appliedFailure = true
 		}
+	}
+	if matched {
+		snapshot.ExternalProbe = summarizeExternalProbes(snapshot.Protocols, &nodeExternalProbeSummary{Attempted: true, AutoRestartPolicy: "never"})
 	}
 	if appliedFailure {
 		finalizeNodeDiagnosticSummary(snapshot, controlOnline)
@@ -1570,7 +1616,12 @@ func synthesizeNodeRuntimeHealth(
 	cachedDiag *nodeDiagnosticSnapshot,
 	now time.Time,
 ) *nodeRuntimeHealthSummary {
-	return synthesizeNodeRuntimeHealthWithContext(nodeID, targets, link, cachedDiag, nil, nil, now)
+	return synthesizeNodeRuntimeHealthWithContext(nodeID, targets, link, cachedDiag, nil, now)
+}
+
+func (hub *zeroControlLinkHub) runtimeHealth(id uint, host string, targets []networkcap.NodeDiagnosticEndpoint, link zeroControlLinkStatus, now time.Time) *nodeRuntimeHealthSummary {
+	cached, probes := hub.diagnosticEvidence(id, host)
+	return synthesizeNodeRuntimeHealthWithContext(id, targets, link, cached, probes, now)
 }
 
 func synthesizeNodeRuntimeHealthWithContext(
@@ -1578,7 +1629,6 @@ func synthesizeNodeRuntimeHealthWithContext(
 	targets []networkcap.NodeDiagnosticEndpoint,
 	link zeroControlLinkStatus,
 	cachedDiag *nodeDiagnosticSnapshot,
-	lastAnomaly *nodeLastAnomalyRecord,
 	extCache *nodeExternalProbeCache,
 	now time.Time,
 ) *nodeRuntimeHealthSummary {
@@ -1588,11 +1638,32 @@ func synthesizeNodeRuntimeHealthWithContext(
 
 	var (
 		hasLiveHealth = link.Online && link.Health != nil && link.HealthUpdatedAt != nil
-		hasCachedDiag = cachedDiag != nil && cachedDiag.CheckedAt != nil
+		hasCachedDiag = cachedDiag.matches(nodeID, targets)
 	)
 
-	if !hasLiveHealth && !hasCachedDiag {
-		return nil
+	if !hasCachedDiag {
+		if !hasLiveHealth && cachedDiag == nil {
+			return nil
+		}
+		if cachedDiag != nil && (!hasLiveHealth || cachedDiag.CheckedAt == nil || !link.HealthUpdatedAt.After(*cachedDiag.CheckedAt)) {
+			// The previous sample predates a change in the published target set.
+			// Neither its cached verdict nor the same raw frame proves the new state.
+			snap := newNodeDiagnosticSnapshotFromTargets(nodeID, targets, now)
+			evaluateNodeDiagnosticWithoutLiveEvidence(&snap, targets, true, now)
+			snap.Reason = "targets_changed"
+			finalizeNodeDiagnosticSummary(&snap, link.Online)
+			snap.CheckedAt = nil
+			for i := range snap.Protocols {
+				p := &snap.Protocols[i]
+				p.CheckedAt = nil
+				if p.Status == nodeDiagnosticUnknown {
+					p.NextStep = snap.NextStep
+				}
+			}
+			out := summarizeNodeDiagnosticSnapshot(snap, link.Online)
+			return &out
+		}
+		cachedDiag = nil
 	}
 
 	// Prefer the fresher authoritative evidence. On equal timestamp (e.g., same-request
@@ -1615,24 +1686,16 @@ func synthesizeNodeRuntimeHealthWithContext(
 	var snap nodeDiagnosticSnapshot
 	if useCached {
 		snap = cloneNodeDiagnosticSnapshot(*cachedDiag)
-		applyIndependentExternalProbe(&snap, extCache, link.Online)
 	} else {
-		snap = newNodeDiagnosticSnapshotFromTargets(nodeID, targets, *link.HealthUpdatedAt)
-		snap.Source = "control_link"
-		if link.Health.HasInboundListenerDetails() {
-			evaluateNodeDiagnosticFromControlHealth(&snap, targets, *link.Health, *link.HealthUpdatedAt)
-		} else {
-			evaluateNodeDiagnosticFromLegacyControlHealth(&snap, targets, *link.Health, nil, *link.HealthUpdatedAt)
-		}
-		applyIndependentExternalProbe(&snap, extCache, link.Online)
+		snap = controlDiagnostic(nodeID, targets, *link.Health, *link.HealthUpdatedAt)
 	}
+	applyIndependentExternalProbe(&snap, extCache, link.Online)
 
 	if snap.CheckedAt != nil && now.Sub(*snap.CheckedAt) > nodeRuntimeHealthStaleWindow {
 		snap.Stale = true
 	}
-	if lastAnomaly != nil && !hasConfirmedHealthySnapshot(snap) &&
-		snap.Status != nodeDiagnosticError && snap.Status != nodeDiagnosticDegraded {
-		attachLastAnomalyToSnapshot(&snap, *lastAnomaly)
+	if !useCached {
+		retainDiagnosticAnomaly(&snap, cachedDiag, link, extCache)
 	}
 	finalizeNodeDiagnosticSummary(&snap, link.Online)
 	out := summarizeNodeDiagnosticSnapshot(snap, link.Online)
