@@ -685,11 +685,11 @@ func TestIssue86ListenerOwnershipStrictMatchingPendingAndRecovery(t *testing.T) 
 		t.Fatal(err)
 	}
 	setHealth(map[string]any{
-		"core_instance_id":  "core-audit1",
-		"engine_build_id":   "0.0.3-dev.202612231338",
-		"healthy":           false,
-		"forwarding_ready":  true,
-		"missing_inbounds":  1,
+		"core_instance_id": "core-audit1",
+		"engine_build_id":  "0.0.3-dev.202612231338",
+		"healthy":          false,
+		"forwarding_ready": true,
+		"missing_inbounds": 1,
 		"inbound_listeners": []map[string]any{
 			{"tag": "entry-801", "protocol": "direct", "transport": "tcp+udp", "listen_port": 25001, "state": "missing", "ready": false, "missing": true},
 		},
