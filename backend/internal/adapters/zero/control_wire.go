@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"slices"
+	"strconv"
 )
 
 // The HTTP form accepts several destination spellings. Zero takes one target
@@ -151,6 +152,34 @@ func (e *ControlFlowEntry) UnmarshalJSON(data []byte) error {
 		var flat FlowRecord
 		if err := json.Unmarshal(data, &flat); err != nil {
 			return err
+		}
+		// Pre-record snapshots use a numeric ID and flattened counters.
+		// Decode at the query boundary only. Never turn a missing sample
+		// into a measured zero, or a missing identity into flow "0".
+		if flat.FlowID == "" {
+			var legacy struct {
+				ID       *uint64 `json:"id"`
+				Up       *int64  `json:"bytes_up"`
+				Down     *int64  `json:"bytes_down"`
+				Upload   *uint64 `json:"throughput_up_bps"`
+				Download *uint64 `json:"throughput_down_bps"`
+				Activity *int64  `json:"last_activity_at_unix_ms"`
+			}
+			if err := json.Unmarshal(data, &legacy); err != nil {
+				return err
+			}
+			if legacy.ID != nil && *legacy.ID != 0 {
+				flat.FlowID = strconv.FormatUint(*legacy.ID, 10)
+				if flat.Traffic == nil && legacy.Up != nil && legacy.Down != nil {
+					flat.Traffic = &FlowTraffic{BytesUp: *legacy.Up, BytesDown: *legacy.Down}
+				}
+				if flat.Throughput == nil && (legacy.Upload != nil || legacy.Download != nil) {
+					flat.Throughput = &FlowThroughput{Upload: legacy.Upload, Download: legacy.Download}
+				}
+				if flat.UpdatedAtUnixMS == nil {
+					flat.UpdatedAtUnixMS = legacy.Activity
+				}
+			}
 		}
 		if flat.FlowID != "" {
 			e.Record = &flat

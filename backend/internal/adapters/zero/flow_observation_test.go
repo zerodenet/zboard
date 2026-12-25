@@ -56,3 +56,30 @@ func TestPrincipalCountsRequiresCompleteInstanceSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestFlatFlowSnapshotPreservesOptionalFields(t *testing.T) {
+	var entry ControlFlowEntry
+	for _, tc := range []struct{ raw, id string }{
+		{`{"id":21,"throughput_up_bps":0,"bytes_up":12,"last_activity_at_unix_ms":51}`, "21"},
+		{`{"id":0,"bytes_up":12,"bytes_down":2}`, ""},
+		{`{"bytes_up":12,"bytes_down":2}`, ""},
+		{`{"id":42,"record":{"flow_id":"canonical"}}`, "canonical"},
+	} {
+		if err := json.Unmarshal([]byte(tc.raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		r := entry.Normalize()
+		if tc.id == "" {
+			if r != nil {
+				t.Fatal("inferred flow ID")
+			}
+			continue
+		}
+		if r == nil || r.FlowID != tc.id {
+			t.Fatal("wrong ID")
+		}
+		if tc.id == "21" && (r.Throughput == nil || r.Throughput.Upload == nil || *r.Throughput.Upload != 0 || r.Throughput.Download != nil || r.Throughput.SampledAt != nil || r.Traffic != nil || r.UpdatedAtUnixMS == nil || *r.UpdatedAtUnixMS != 51) {
+			t.Fatal("absent values or sample time inferred")
+		}
+	}
+}
