@@ -299,6 +299,17 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 		h.nodeFlowCache().Observe(landingNode.ID, eventType, rec, time.Now().UTC())
 	}
 
+	observation := nodeFlowObservation{principals: map[string]uint64{aliceSecret: 100, aliceOldSecret: 1, bobSecret: 4, ambiguousSecret: 2}}
+	observation.enrich(t.Context(), h.services, landingNode, true, landingFlows[:1], nil)
+	if observation.SubscriptionCounts == nil || (*observation.SubscriptionCounts)[subA.ID] != 101 || (*observation.SubscriptionCounts)[subB.ID] != 4 || observation.Unresolved != 2 {
+		t.Fatal("complete registry must include unsampled subscriptions and exclude ambiguous keys")
+	}
+	restricted := nodeFlowObservation{principals: observation.principals}
+	restricted.enrich(t.Context(), h.services, landingNode, false, nil, nil)
+	if restricted.SubscriptionCounts != nil {
+		t.Fatal("restricted identity counts leaked")
+	}
+
 	// Query landingNode flows via HTTP handler.
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d/flows", landingNode.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -320,6 +331,9 @@ func TestNodeFlowsEnrichmentDistinguishesUsersForwardsAndMissingIdentity(t *test
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &landingResp); err != nil {
 		t.Fatal(err)
+	}
+	if landingResp.Data.LastEvent == nil || landingResp.Data.ControlOnline || landingResp.Data.Stats != nil {
+		t.Fatal("offline event cache must retain event time without claiming live stats")
 	}
 	if landingResp.Data.CapturedAt.IsZero() {
 		t.Fatalf("expected captured_at to be populated")

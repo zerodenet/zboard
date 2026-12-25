@@ -392,6 +392,7 @@ type FlowAuth struct {
 }
 
 type FlowRecord struct {
+	Throughput      *FlowThroughput  `json:"throughput,omitempty"`
 	FlowID          string           `json:"flow_id"`
 	State           string           `json:"state,omitempty"`
 	Network         string           `json:"network,omitempty"`

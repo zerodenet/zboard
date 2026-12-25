@@ -377,7 +377,7 @@
         </div>
 
         <NodeProxyPools v-else-if="detailSection === 'pools'" :key="selectedNode.id" :node-id="selectedNode.id" />
-        <NodeFlowsPanel v-else-if="detailSection === 'flows'" :key="`flows-${selectedNode.id}`" :node-id="selectedNode.id" @policy-updated="detailResource.load()" />
+        <NodeFlowsPanel v-else-if="detailSection === 'flows'" :key="`flows-${selectedNode.id}`" :node-id="selectedNode.id" @diagnose="openQuickDiagnostics(selectedNode)" @policy-updated="detailResource.load()" />
         <NodeRoutePolicyPanel v-else-if="detailSection === 'policy'" :key="`policy-${selectedNode.id}`" :node-id="selectedNode.id" @saved="detailResource.load()" @open-management="detailSection = 'management'" />
         <NodeManagementConnectionPanel v-else-if="detailSection === 'management'" :key="`mgmt-${selectedNode.id}`" :node-id="selectedNode.id" :telemetry="selectedNode.control_link" @saved="detailResource.load()" />
         <section v-else-if="detailSection === 'protocols'" class="panel node-protocols">

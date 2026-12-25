@@ -90,11 +90,16 @@ func (c *zeroNodeFlowCache) Observe(nodeID uint, eventType string, rec zeroadapt
 }
 
 func (c *zeroNodeFlowCache) Snapshot(nodeID uint, limit int) (active []zeroadapter.FlowRecord, recent []zeroadapter.FlowRecord) {
+	active, recent, _ = c.snapshotWithTime(nodeID, limit)
+	return
+}
+
+func (c *zeroNodeFlowCache) snapshotWithTime(nodeID uint, limit int) (active, recent []zeroadapter.FlowRecord, last *time.Time) {
 	c.mu.RLock()
 	b := c.buckets[nodeID]
 	c.mu.RUnlock()
 	if b == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -124,7 +129,13 @@ func (c *zeroNodeFlowCache) Snapshot(nodeID uint, limit int) (active []zeroadapt
 	for _, e := range recentEntries {
 		recent = append(recent, e.Record)
 	}
-	return active, recent
+	for _, entries := range [][]cachedNodeFlow{activeEntries, recentEntries} {
+		if len(entries) > 0 && (last == nil || entries[0].ObservedAt.After(*last)) {
+			t := entries[0].ObservedAt
+			last = &t
+		}
+	}
+	return active, recent, last
 }
 
 func mergeFlowRecordSource(dst *zeroadapter.FlowRecord, prev zeroadapter.FlowRecord) {
@@ -256,13 +267,16 @@ type nodeLANDeviceSummary struct {
 }
 
 type nodeFlowsResponse struct {
-	Partial     bool                   `json:"partial,omitempty"`
-	NodeID      uint                   `json:"node_id"`
-	Source      string                 `json:"source"`
-	CapturedAt  time.Time              `json:"captured_at"`
-	ActiveFlows []nodeFlowItem         `json:"active_flows"`
-	RecentFlows []nodeFlowItem         `json:"recent_flows"`
-	Devices     []nodeLANDeviceSummary `json:"devices"`
+	nodeFlowObservation
+	ControlOnline bool                   `json:"control_online"`
+	LastEvent     *time.Time             `json:"last_event,omitempty"`
+	Partial       bool                   `json:"partial,omitempty"`
+	NodeID        uint                   `json:"node_id"`
+	Source        string                 `json:"source"`
+	CapturedAt    time.Time              `json:"captured_at"`
+	ActiveFlows   []nodeFlowItem         `json:"active_flows"`
+	RecentFlows   []nodeFlowItem         `json:"recent_flows"`
+	Devices       []nodeLANDeviceSummary `json:"devices"`
 }
 
 // NodeFlowsHandler returns live/recent flows (including `source.mac` and
@@ -320,31 +334,19 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 
 	var activeFlows, recentFlows []zeroadapter.FlowRecord
 	source := "event_cache"
-	fetchedLive := false
-	partial := false
-
-	// Priority 1: Live outbound reverse control link (`api.control.connect`).
-	if session := h.controlLinkHub().Get(node.ID); session != nil {
-		queryCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		client := session.Client()
-		active, activeErr := client.ActiveFlowsContext(queryCtx, limit, nil)
-		recent, recentErr := client.RecentFlowsContext(queryCtx, limit, nil)
+	var observation nodeFlowObservation
+	session := h.controlLinkHub().Get(node.ID)
+	if session != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		activeFlows, recentFlows, observation = readFlowObservation(ctx, session.Client(), limit, session.CoreInstanceID())
 		cancel()
-		if activeErr == nil || recentErr == nil {
+		if observation.live() {
 			source = "control_link"
-			fetchedLive = true
-			partial = activeErr != nil || recentErr != nil
-			if activeErr == nil {
-				activeFlows = active
-			}
-			if recentErr == nil {
-				recentFlows = recent
-			}
 		}
 	}
 
 	// Priority 2: SSH stream-local control socket when reverse link is offline.
-	if !fetchedLive && h.validateNodeSSH(node) == nil {
+	if !observation.live() && r.URL.Query().Get("no_ssh") != "true" && h.validateNodeSSH(node) == nil {
 		queryCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		queryCtx, releaseSSH := withSharedNodeSSH(queryCtx, node.ID)
 		if sshSession, dialErr := (zeroKernelRemoteDialer{h: h, node: node}).Dial(queryCtx); dialErr == nil {
@@ -352,20 +354,11 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 				if conn, openErr := opener.OpenControlSocket(queryCtx, zeroControlSocket); openErr == nil {
 					stop := context.AfterFunc(queryCtx, func() { _ = conn.Close() })
 					client := zeroadapter.NewControlClient(conn)
-					active, activeErr := client.ActiveFlowsContext(queryCtx, limit, nil)
-					recent, recentErr := client.RecentFlowsContext(queryCtx, limit, nil)
+					activeFlows, recentFlows, observation = readFlowObservation(queryCtx, client, limit, "")
 					stop()
 					_ = conn.Close()
-					if activeErr == nil || recentErr == nil {
+					if observation.live() {
 						source = "ssh_control_socket"
-						fetchedLive = true
-						partial = activeErr != nil || recentErr != nil
-						if activeErr == nil {
-							activeFlows = active
-						}
-						if recentErr == nil {
-							recentFlows = recent
-						}
 					}
 				}
 			}
@@ -376,8 +369,9 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Priority 3: Control-plane cached flow.* events.
-	if !fetchedLive {
-		activeFlows, recentFlows = h.nodeFlowCache().Snapshot(node.ID, limit)
+	var lastEvent *time.Time
+	if !observation.live() {
+		activeFlows, recentFlows, lastEvent = h.nodeFlowCache().snapshotWithTime(node.ID, limit)
 	}
 
 	normalizeFlowMACs(activeFlows)
@@ -394,7 +388,7 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodeCfg, _ := zeroadapter.ParseAndValidateNodeZeroConfig(node.Config)
-	enrichedActive, enrichedRecent := enrichNodeFlows(r.Context(), h.services, node, canViewFlowAccountIdentity(actor), activeFlows, recentFlows)
+	enrichedActive, enrichedRecent := observation.enrich(r.Context(), h.services, node, canViewFlowAccountIdentity(actor), activeFlows, recentFlows)
 	enrichedActive = filterEnrichedFlows(enrichedActive, inboundFilter, userFilter, subscriptionFilter)
 	enrichedRecent = filterEnrichedFlows(enrichedRecent, inboundFilter, userFilter, subscriptionFilter)
 
@@ -409,13 +403,16 @@ func (h *handlers) NodeFlowsHandler(w http.ResponseWriter, r *http.Request) {
 	devices := aggregateLANDevices(redactedActive, redactedRecent, nodeCfg.RoutePolicy)
 
 	OK(w, nodeFlowsResponse{
-		NodeID:      node.ID,
-		Source:      source,
-		CapturedAt:  time.Now().UTC(),
-		Partial:     partial,
-		ActiveFlows: enrichedActive,
-		RecentFlows: enrichedRecent,
-		Devices:     devices,
+		NodeID:              node.ID,
+		Source:              source,
+		CapturedAt:          time.Now().UTC(),
+		Partial:             observation.live() && len(observation.Failed) > 0,
+		nodeFlowObservation: observation,
+		ControlOnline:       session != nil,
+		LastEvent:           lastEvent,
+		ActiveFlows:         enrichedActive,
+		RecentFlows:         enrichedRecent,
+		Devices:             devices,
 	})
 }
 

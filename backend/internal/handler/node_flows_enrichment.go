@@ -95,7 +95,18 @@ func canViewFlowAccountIdentity(claims authClaims) bool {
 }
 
 func enrichNodeFlows(ctx context.Context, services *application.Services, node model.Node, canViewIdentity bool, active, recent []zeroadapter.FlowRecord) ([]nodeFlowItem, []nodeFlowItem) {
-	keys := make([]flowstore.Key, 0, len(active)+len(recent))
+	return (&nodeFlowObservation{}).enrich(ctx, services, node, canViewIdentity, active, recent)
+}
+
+func (o *nodeFlowObservation) enrich(ctx context.Context, services *application.Services, node model.Node, canViewIdentity bool, active, recent []zeroadapter.FlowRecord) ([]nodeFlowItem, []nodeFlowItem) {
+	keys := make([]flowstore.Key, 0, len(active)+len(recent)+len(o.principals))
+	if canViewIdentity {
+		for key, n := range o.principals {
+			if n > 0 {
+				keys = append(keys, flowstore.Key{AuthToken: key})
+			}
+		}
+	}
 	for _, batch := range [][]zeroadapter.FlowRecord{active, recent} {
 		for _, flow := range batch {
 			keys = append(keys, flowstore.Key{InboundTag: flow.InboundTag, AuthToken: extractRawFlowAuthToken(flow.Auth)})
@@ -107,6 +118,7 @@ func enrichNodeFlows(ctx context.Context, services *application.Services, node m
 		Facts:           services.NodeFlowFacts(ctx, node.ID, canViewIdentity, keys),
 	}
 
+	o.resolveCounts(&enricher)
 	outActive := make([]nodeFlowItem, 0, len(active))
 	for _, flow := range active {
 		outActive = append(outActive, enricher.enrichOne(flow))

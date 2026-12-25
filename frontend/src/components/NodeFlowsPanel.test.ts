@@ -284,7 +284,101 @@ describe('connection snapshot grouping', () => {
     await flushPromises()
     release(sampleSnapshot)
     await flushPromises()
-    expect(wrapper.text()).toContain('快照中没有活跃连接')
+    expect(wrapper.text()).toContain('缓存中没有活跃记录，当前状态未知')
+    expect(wrapper.text()).not.toContain('Alice')
     expect(wrapper.find('.flow-group').exists()).toBe(false)
+  })
+})
+
+describe('node business observations', () => {
+  const alice = sampleSnapshot.active_flows[0]
+  const live = {
+    ...sampleSnapshot, source: 'control_link', partial: false, control_online: true,
+    stats: { active_sessions: 125, upload_bps: 0, download_bps: 2400 },
+    listeners: { ready: 1, total: 2 },
+    subscription_counts: { 11: 120, 12: 4, 13: 1 },
+    active_flows: Array.from({ length: 100 }, (_, i) => ({
+      ...alice, flow_id: String(i), started_at_unix_ms: 10000,
+      identity: { ...alice.identity!, subscription_id: i === 99 ? 12 : 11 },
+      throughput: { upload_bps: 1200, download_bps: 2400, sampled_at_unix_ms: 13500 },
+    })),
+  }
+  function render() {
+    wrapper = mount(NodeFlowsPanel, { props: { nodeId: 2 }, global: { stubs: { RouterLink: true } } })
+    return wrapper
+  }
+
+  it('separates node, complete subscription and limited sample counts, including an unsampled subscription', async () => {
+    fetchNodeFlowsMock.mockResolvedValue(live)
+    const page = render()
+    await flushPromises()
+    expect(page.text()).toContain('节点活跃 125')
+    expect(page.text()).toContain('已识别订阅 3')
+    expect(page.text()).toContain('订阅 #13 · 1 条')
+    expect(page.text()).toContain('业务 ↑ 0 B/s · ↓ 2.34 KB/s')
+    expect(page.text()).toContain('监听 1/2 就绪')
+    expect(page.text()).toContain('已识别 2 个订阅 · 100 条连接')
+    const groups = page.findAll('.flow-group')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].text()).toContain('订阅并发 120')
+    expect(groups[1].text()).toContain('当前样本↑ 1.17 KB/s↓ 2.34 KB/s')
+    await page.get('.flow-overview button').trigger('click')
+    expect(page.emitted('diagnose')).toHaveLength(1)
+  })
+
+  it('does not infer idle from missing, incomplete or initial samples', async () => {
+    const flow = live.active_flows[0]
+    fetchNodeFlowsMock.mockResolvedValue({
+      ...live, stats: undefined, partial: true, failed: ['stats'],
+      active_flows: [alice, { ...flow, throughput: { upload_bps: 0, download_bps: 0, sampled_at_unix_ms: 10500 },
+        identity: { ...flow.identity, subscription_id: 12 } }],
+    })
+    const page = render()
+    await flushPromises()
+    expect(page.text()).toContain('节点活跃 未知')
+    expect(page.text()).toContain('速率未知')
+    expect(page.text()).toContain('采样中')
+    expect(page.text()).not.toContain('0 B/s')
+  })
+
+  it('backs off after failure, keeps events distinct and stops while hidden or unmounted', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    try {
+      fetchNodeFlowsMock.mockResolvedValueOnce(live).mockRejectedValueOnce(new Error('failed'))
+        .mockResolvedValue({ ...sampleSnapshot, partial: false, control_online: false, last_event: sampleSnapshot.captured_at })
+      const page = render()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(page.text()).toContain('上次结果 · 已过期')
+      expect(page.text()).toContain('缺口 · 读取失败')
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(fetchNodeFlowsMock).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(page.text()).toContain('反向控制 离线')
+      expect(page.text()).toContain('最近业务事件')
+      expect(page.text()).toContain('节点活跃 未知')
+      expect(page.text()).toContain('有历史事件')
+      expect(fetchNodeFlowsMock.mock.calls.every(call => call[1].no_ssh)).toBe(true)
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(65000)
+      expect(fetchNodeFlowsMock).toHaveBeenCalledTimes(3)
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fetchNodeFlowsMock).toHaveBeenCalledTimes(4)
+      await page.findAll('.flows-toolbar button').find(button => button.text().includes('刷新'))!.trigger('click')
+      await flushPromises()
+      expect(fetchNodeFlowsMock.mock.calls.at(-1)?.[1].no_ssh).toBe(false)
+      page.unmount()
+      wrapper = undefined
+      await vi.advanceTimersByTimeAsync(65000)
+      expect(fetchNodeFlowsMock).toHaveBeenCalledTimes(5)
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

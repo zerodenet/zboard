@@ -244,7 +244,13 @@ export interface FlowSourceMatch {
   note?: string
 }
 
+export interface BusinessRates {
+  upload_bps?: number
+  download_bps?: number
+}
+
 export interface FlowRecord {
+  throughput?: BusinessRates & { sampled_at_unix_ms?: number }
   flow_id: string
   state?: string
   network?: string
@@ -279,6 +285,13 @@ export interface NodeLANDeviceSummary {
 }
 
 export interface NodeFlowsSnapshot {
+  control_online?: boolean
+  failed?: string[]
+  last_event?: string
+  stats?: BusinessRates & { active_sessions: number; since_unix_ms?: number }
+  subscription_counts?: Record<string, number>
+  unresolved_flows?: number
+  listeners?: { ready: number; total: number }
   partial?: boolean
   node_id: number
   source: 'control_link' | 'ssh_control_socket' | 'event_cache' | string
@@ -480,12 +493,13 @@ export async function runNodeTraceRoute(nodeId: number, params: TraceRouteParams
 
 export async function fetchNodeFlows(
   nodeId: number,
-  params: { limit?: number; mac?: string; inbound?: string; user?: string; subscription_id?: number } = {},
+  params: { no_ssh?: boolean; limit?: number; mac?: string; inbound?: string; user?: string; subscription_id?: number } = {},
   signal?: AbortSignal,
 ): Promise<NodeFlowsSnapshot> {
   try {
     const query = new URLSearchParams()
     if (params.limit) query.set('limit', String(params.limit))
+    if (params.no_ssh) query.set('no_ssh', 'true')
     if (params.mac) query.set('mac', params.mac)
     if (params.inbound) query.set('inbound', params.inbound)
     if (params.user) query.set('user', params.user)
