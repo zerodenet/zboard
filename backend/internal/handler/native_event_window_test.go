@@ -261,6 +261,7 @@ func TestNativeFlowWindow(t *testing.T) {
 	}
 	e := newNativeEdge(t, bin)
 	e.start()
+	e.waitForBusinessListener()
 	var conns []net.Conn
 	for range 101 {
 		conns = append(conns, e.open())

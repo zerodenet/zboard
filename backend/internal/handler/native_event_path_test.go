@@ -274,6 +274,20 @@ func (e *nativeEdge) apply(target string) {
 		e.t.Fatal("unconfirmed application")
 	}
 }
+
+// The reverse link can register before Zero has bound the data listener.
+// Do not retry a business operation or create an unaccounted probe flow.
+func (e *nativeEdge) waitForBusinessListener() {
+	nativeWait(e.t, "VLESS listener", 15*time.Second, func() bool {
+		session := e.h.controlLinkHub().Get(e.cred.NodeID)
+		if session == nil {
+			return false
+		}
+		health, err := session.Client().HealthContext(e.t.Context())
+		return err == nil && len(health.InboundListeners) == 1 && health.InboundListeners[0].IsListeningReady()
+	})
+}
+
 func (e *nativeEdge) open() net.Conn {
 	c, err := net.DialTimeout("tcp", e.ingress.String(), 3*time.Second)
 	nativeCheck(e.t, err)
@@ -407,6 +421,7 @@ func TestNativeFlowDirections(t *testing.T) {
 		io.Copy(io.Discard, c)
 	}()
 	e.start()
+	e.waitForBusinessListener()
 	c := e.open()
 	_, err := c.Write(make([]byte, size))
 	nativeCheck(t, err)
