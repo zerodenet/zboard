@@ -197,6 +197,7 @@ func TestZeroContractAlignmentControlLinkAnnouncementTraceRouteFlowsAndPolicy(t 
 					"active_flows": []map[string]any{{
 						"record": map[string]any{
 							"flow_id":     "flow-lan-2",
+							"throughput":  map[string]any{"upload_bps": 1200, "download_bps": 2400, "sampled_at_unix_ms": 13500},
 							"state":       "active",
 							"inbound_tag": "lan-in",
 							"source": map[string]any{
@@ -211,6 +212,12 @@ func TestZeroContractAlignmentControlLinkAnnouncementTraceRouteFlowsAndPolicy(t 
 						},
 					}},
 				}
+			} else if req.Request["stats"] != nil {
+				reply["result"] = map[string]any{"stats": map[string]any{"active_sessions": 101, "upload_bps": 0, "download_bps": 2400}}
+			} else if req.Request["health"] != nil {
+				reply["result"] = map[string]any{"health": map[string]any{"core_instance_id": "core-announce-1", "inbound_listeners": []any{map[string]any{"state": "ready"}, map[string]any{"state": "missing"}}}}
+			} else if req.Request["principal_flows"] != nil {
+				reply["result"] = map[string]any{"principal_flows": map[string]any{"core_instance_id": "core-announce-1", "session_registry_revision": 2, "principals": []any{map[string]any{"principal_key": "private-token", "active_flows": 101}}}}
 			} else if req.Type == "query" && req.Request["recent_flows"] != nil {
 				reply["result"] = map[string]any{"recent_flows": []map[string]any{}}
 			}
@@ -294,6 +301,19 @@ func TestZeroContractAlignmentControlLinkAnnouncementTraceRouteFlowsAndPolicy(t 
 	h.NodeFlowsHandler(flowsRec, flowsReq)
 	if flowsRec.Code != http.StatusOK {
 		t.Fatalf("node flows status=%d body=%s", flowsRec.Code, flowsRec.Body.String())
+	}
+	var observed struct {
+		Data nodeFlowsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(flowsRec.Body.Bytes(), &observed); err != nil {
+		t.Fatal(err)
+	}
+	d := observed.Data
+	if d.Partial || !d.ControlOnline || d.Stats == nil || d.Stats.Active == nil || *d.Stats.Active != 101 || d.Stats.Upload == nil || *d.Stats.Upload != 0 || d.Listeners == nil || d.Listeners.Ready != 1 || d.Listeners.Total != 2 || d.Unresolved != 101 || strings.Contains(flowsRec.Body.String(), "private-token") {
+		t.Fatalf("bad flow summary: %+v", d)
+	}
+	if len(d.ActiveFlows) != 1 || d.ActiveFlows[0].Throughput == nil || *d.ActiveFlows[0].Throughput.Upload != 1200 || *d.ActiveFlows[0].Throughput.Download != 2400 {
+		t.Fatal("detail rates lost")
 	}
 	var flowsEnv struct {
 		Data struct {

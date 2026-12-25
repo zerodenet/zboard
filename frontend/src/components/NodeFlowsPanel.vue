@@ -1,9 +1,10 @@
 <template>
   <section class="node-flows-panel">
     <PageAlert v-if="error" tone="danger" title="读取连接记录失败">{{ error }}</PageAlert>
+    <PageAlert v-if="policyError" tone="danger" title="设备策略更新失败">{{ policyError }}</PageAlert>
     <TransientFeedback :success="message" success-title="设备策略已更新" />
-    <PageAlert v-if="snapshot?.partial" tone="warning" title="部分实时查询失败">当前列表可能不完整，请刷新后重试。</PageAlert>
-    <PageAlert v-else-if="snapshot?.source === 'event_cache'" tone="warning" title="实时连接不可用">当前仅显示控制面事件缓存，列表为空时仍可能有活跃连接。</PageAlert>
+    <PageAlert v-if="snapshot?.partial" tone="warning" title="部分实时查询失败">{{ snapshot.failed?.map(key => failures[key]).join('、') || '当前列表可能不完整' }}，请刷新后重试。</PageAlert>
+    <PageAlert v-if="snapshot?.source === 'event_cache'" tone="warning" title="实时连接不可用">当前仅显示控制面事件缓存，列表为空时仍可能有活跃连接。手动刷新可尝试 SSH 查询。</PageAlert>
 
     <div class="flows-toolbar">
       <div v-if="snapshot" class="flows-toolbar-meta">
@@ -12,17 +13,47 @@
           {{ snapshot.source === 'event_cache' ? '缓存读取于' : '采集于' }} <TimeBadge :value="snapshot.captured_at" kind="heartbeat" />
         </span>
       </div>
-      <UiButton variant="secondary" size="sm" type="button" :loading="loading" @click="load">
+      <UiButton variant="secondary" size="sm" type="button" :loading="loading" @click="load(true)">
         <UiIcon name="refresh" />刷新
       </UiButton>
     </div>
+
+    <section class="flow-overview" aria-label="节点业务概况">
+      <div class="flow-summary">
+        <strong>节点活跃 {{ current?.stats?.active_sessions ?? '未知' }}</strong>
+        <strong>已识别订阅 {{ counts ? Object.keys(counts).length : '未知' }}</strong>
+        <strong>业务 {{ rateText(current?.stats) }}</strong>
+      </div>
+      <div class="flow-summary muted">
+        <span>反向控制 {{ current?.control_online == null ? '未知' : current.control_online ? '已连接' : '离线' }}</span>
+        <span>业务活动 {{ activity }}</span>
+        <span>监听 {{ current?.listeners ? current.listeners.ready + '/' + current.listeners.total + ' 就绪' : '待核对' }}</span>
+        <UiButton size="sm" variant="ghost" type="button" @click="emit('diagnose')">运行诊断</UiButton>
+      </div>
+      <div class="flow-path muted">
+        <span>最后完整查询成功 <TimeBadge v-if="lastSuccess" :value="lastSuccess" kind="heartbeat" /><template v-else>暂无</template></span>
+        <span v-if="snapshot?.last_event">最近业务事件 <TimeBadge :value="snapshot.last_event" kind="heartbeat" /></span>
+        <span v-if="error && snapshot">保留上次读数，当前状态未知</span>
+      </div>
+      <details v-if="counts && (Object.keys(counts).length || snapshot?.unresolved_flows)">
+        <summary>订阅并发 · 完整身份快照<span v-if="snapshot?.unresolved_flows"> · 未归属 {{ snapshot.unresolved_flows }} 条</span></summary>
+        <div class="flow-path concurrency">
+          <span v-for="(count, id) in counts" :key="id">订阅 #{{ id }} · {{ count }} 条</span>
+        </div>
+      </details>
+      <details>
+        <summary>近期采样 · 本页自 {{ started }} 起 · 保留最近 12 条</summary>
+        <div v-for="(sample, i) in samples" :key="i">{{ sample }}</div>
+      </details>
+      <span class="muted">内核业务上下行按字节/秒统计，与网卡收发不同。首个窗口的零值不能证明空闲。明细仅代表当前样本，不作全节点排行。</span>
+    </section>
 
     <UiTabs
       v-if="snapshot"
       v-model="viewTab"
       label="连接与设备视图"
       :items="[
-        { value: 'active', label: '活跃连接', count: filteredActiveFlows.length },
+        { value: 'active', label: cached ? '缓存连接' : '活跃连接', count: filteredActiveFlows.length },
         { value: 'recent', label: '近期连接', count: filteredRecentFlows.length },
         { value: 'devices', label: '局域网设备', count: devices.length },
       ]"
@@ -108,14 +139,14 @@
 
     <template v-else-if="snapshot">
       <div class="flow-summary muted" aria-live="polite">
-        <span>已识别 {{ subscriptionCount }} 个订阅 · {{ visibleFlows.length }} 条连接</span>
-        <span>{{ groupMode === 'single' ? '按快照顺序' : '按连接数排序' }} · 每类最多 {{ snapshotLimit }} 条</span>
+        <span>明细已识别 {{ subscriptionCount }} 个订阅 · {{ visibleFlows.length }} 条连接</span>
+        <span>{{ groupMode === 'single' ? '按快照顺序' : '按样本连接数排序' }} · 每类最多 {{ snapshotLimit }} 条</span>
       </div>
       <div v-if="rows.length" class="flow-groups">
         <div class="flow-grid flow-heading" aria-hidden="true">
           <span>{{ groupMode === 'route' ? '线路' : '用户 / 订阅' }}</span>
           <span>{{ groupMode === 'route' ? '归属与来源' : '线路与来源' }}</span>
-          <span>累计流量</span>
+          <span>样本速率 / 累计</span>
           <span>连接</span>
         </div>
         <article v-for="(row, index) in rows" :key="row.key" class="flow-group">
@@ -155,6 +186,13 @@
               <span v-if="row.landingMissing" class="muted">未匹配到面板落地节点</span>
             </div>
             <div class="flow-cell flow-bytes">
+              <template v-if="activeLive">
+                <strong v-if="groupMode === 'subscription' && row.identity.subscription_id && counts?.[row.identity.subscription_id] != null">订阅并发 {{ counts[row.identity.subscription_id] }}</strong>
+                <span v-else>样本 {{ row.members.length }} 条</span>
+                <span>当前样本</span>
+                <span v-for="part in sampleRate(row.members).split(' · ')" :key="part">{{ part }}</span>
+              </template>
+              <span class="muted">累计流量</span>
               <template v-if="row.up != null && row.down != null">
                 <span>↓ {{ formatBytes(row.down) }}</span>
                 <span class="muted">↑ {{ formatBytes(row.up) }}</span>
@@ -176,6 +214,7 @@
                 <StatusBadge :tone="flowStateTone(flow.state)">{{ flowStateLabel(flow.state) }}</StatusBadge>
                 <strong>{{ groupMode === 'route' ? resolvedIdentity(flow).label : routeTitle(flow) }}</strong>
                 <span class="muted">{{ routeMeta(flow) }}</span>
+                <span v-if="activeLive">{{ sampleRate([flow]) }}</span>
                 <span v-if="row.members.length > 1 && flow.traffic" class="flow-record-bytes">↓ {{ formatBytes(flow.traffic.bytes_down) }} · ↑ {{ formatBytes(flow.traffic.bytes_up) }}</span>
               </div>
               <div class="flow-endpoints">
@@ -246,7 +285,7 @@
       <EmptyState
         v-else
         icon="activity"
-        :title="hasActiveFilters ? '没有符合筛选条件的连接' : (viewTab === 'active' ? '快照中没有活跃连接' : '快照中没有近期连接')"
+        :title="unavailable ? '本次明细读取失败' : cached && !hasActiveFilters ? (viewTab === 'active' ? '缓存中没有活跃记录，当前状态未知' : '缓存中没有近期记录') : hasActiveFilters ? '没有符合筛选条件的连接' : (viewTab === 'active' ? '快照中没有活跃连接' : '快照中没有近期连接')"
         :description="hasActiveFilters ? '尝试清空或放宽用户、订阅、入站或 MAC 筛选条件。' : '刷新可获取新的连接快照。'"
       />
     </template>
@@ -257,13 +296,11 @@
 import { computed, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  fetchNodeFlows,
   fetchNodeRoutePolicy,
   updateNodeRoutePolicy,
   type FlowIdentity,
   type FlowIdentityStatus,
   type FlowRecord,
-  type NodeFlowsSnapshot,
 } from '../api/nodeDiagnostics'
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import { formatBytes } from '../utils/format'
@@ -282,25 +319,45 @@ import WorkbenchFilterInput from './WorkbenchFilterInput.vue'
 import WorkbenchFilterSelect from './WorkbenchFilterSelect.vue'
 import TableText from './TableText.vue'
 import { groupFlows, inboundKey, subscriptionKey } from './nodeFlowGroups'
+import { rateText, sampleRate } from './nodeFlowRates'
+import { useNodeFlowSnapshot } from './useNodeFlowSnapshot'
 import UiTabs from './UiTabs.vue'
 
 const props = defineProps<{ nodeId: number }>()
-const emit = defineEmits<{ policyUpdated: [] }>()
+const emit = defineEmits<{ policyUpdated: []; diagnose: [] }>()
 
-const loading = ref(false)
-const error = ref('')
+
+const policyError = ref('')
 const message = ref('')
 const macFilter = ref('')
 const userFilter = ref('')
 const subscriptionFilter = ref('')
 const inboundFilter = ref('')
 const viewTab = ref<'active' | 'recent' | 'devices'>('active')
-const snapshot = ref<NodeFlowsSnapshot | null>(null)
+
 const policyBusyMac = ref('')
 const panelId = useId()
 const groupMode = ref('subscription')
 const expandedKey = ref('')
 const snapshotLimit = 100
+const { snapshot, loading, error, load, samples, started, lastSuccess } = useNodeFlowSnapshot(() => props.nodeId, snapshotLimit)
+const cached = computed(() => snapshot.value?.source === 'event_cache')
+const activeLive = computed(() => !error.value && !cached.value && viewTab.value === 'active')
+const failures: Record<string, string> = {
+  active_flows: '活跃明细', recent_flows: '近期明细', principal_flows: '身份并发',
+  stats: '业务统计', health: '监听健康', instance: '实例切换',
+}
+const current = computed(() => error.value ? null : snapshot.value)
+const counts = computed(() => current.value?.subscription_counts)
+const unavailable = computed(() => !cached.value && snapshot.value?.failed?.includes(viewTab.value + '_flows'))
+const activity = computed(() => {
+  if (error.value) return '当前待核对'
+  const data = snapshot.value
+  if (cached.value) return data?.last_event ? '有历史事件，当前待核对' : '当前待核对'
+  if (!data?.stats) return data?.active_flows.length ? '有活跃明细' : '待核对'
+  if (data.stats.upload_bps || data.stats.download_bps) return '采样有流量'
+  return data.stats.active_sessions ? '有连接' : '采集时无活跃连接'
+})
 const devices = computed(() => (snapshot.value?.devices || []).filter(d => matchesMac(d.mac)))
 const hasActiveFilters = computed(() => Boolean(macFilter.value ||
   (viewTab.value !== 'devices' && (userFilter.value || subscriptionFilter.value || inboundFilter.value))))
@@ -365,12 +422,14 @@ const subscriptionCount = computed(() => new Set(visibleFlows.value.map(subscrip
 watch([viewTab, groupMode, userFilter, inboundFilter, subscriptionFilter, macFilter], () => { expandedKey.value = '' })
 
 const sourceTone = computed<'success' | 'info' | 'neutral'>(() => {
+  if (error.value || snapshot.value?.partial) return 'neutral'
   if (snapshot.value?.source === 'control_link') return 'success'
   if (snapshot.value?.source === 'ssh_control_socket') return 'info'
   return 'neutral'
 })
 
 const sourceLabel = computed(() => {
+  if (error.value) return '上次结果 · 已过期'
   if (snapshot.value?.source === 'control_link') return '实时来源：反向控制通道'
   if (snapshot.value?.source === 'ssh_control_socket') return '实时来源：SSH 查询'
   return '来源：面板缓存'
@@ -502,28 +561,10 @@ function clearFilters() {
   inboundFilter.value = ''
 }
 
-let requestId = 0
-async function load() {
-  if (!props.nodeId) return
-  const current = ++requestId
-  loading.value = true
-  error.value = ''
-  try {
-    // The server limits both lists before filtering. Keep the full snapshot so
-    // changing a filter never narrows the next search or hides another tab.
-    const next = await fetchNodeFlows(props.nodeId, { limit: snapshotLimit })
-    if (current === requestId) snapshot.value = next
-  } catch (cause: any) {
-    if (current === requestId) error.value = normalizeApiErrorMessage(cause, '读取节点连接与设备视图失败。')
-  } finally {
-    if (current === requestId) loading.value = false
-  }
-}
-
 async function applyDeviceMacRule(mac: string, action: 'direct' | 'reject') {
   if (!props.nodeId || policyBusyMac.value) return
   policyBusyMac.value = mac
-  error.value = ''
+  policyError.value = ''
   message.value = ''
   try {
     const current = await fetchNodeRoutePolicy(props.nodeId)
@@ -550,20 +591,19 @@ async function applyDeviceMacRule(mac: string, action: 'direct' | 'reject') {
     emit('policyUpdated')
     await load()
   } catch (cause: any) {
-    error.value = normalizeApiErrorMessage(cause, `为设备 ${mac} 下发 source_mac 策略失败。`)
+    policyError.value = normalizeApiErrorMessage(cause, `为设备 ${mac} 下发 source_mac 策略失败。`)
   } finally {
     policyBusyMac.value = ''
   }
 }
 
 watch(() => props.nodeId, () => {
-  requestId++
-  snapshot.value = null
+  policyError.value = ''
+  message.value = ''
   clearFilters()
   expandedKey.value = ''
   viewTab.value = 'active'
-  void load()
-}, { immediate: true })
+})
 </script>
 
 <style scoped>
@@ -588,6 +628,10 @@ watch(() => props.nodeId, () => {
   flex-wrap: wrap;
   font-size: 12px;
 }
+.flow-overview { display: grid; gap: 8px; background: var(--surface-soft); padding: 12px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.flow-overview strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+.flow-overview summary { cursor: pointer; color: var(--text-secondary); }
+.concurrency { max-height: 160px; overflow: auto; margin-top: 8px; }
 .flows-captured-at {
   display: inline-flex;
   align-items: center;

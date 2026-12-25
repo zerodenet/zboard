@@ -3332,9 +3332,10 @@ paths:
       operationId: getNodeFlows
       tags: [nodes, admin]
       summary: Read active/recent flows (with MAC/UID) and LAN device summary for a node
-      description: Admin only. Returns Zero active_flows and recent_flows from the control link, SSH socket or event cache. A partial response indicates that one live query failed. Empty cached results do not confirm that there are no active flows.
+      description: Admin only. Returns Zero active_flows and recent_flows from the control link, SSH socket or event cache. Optional stats returns node active_sessions and business upload_bps/download_bps in bytes per second. Each record may include throughput in the same units and sampled_at_unix_ms. subscription_counts aggregates the complete principal snapshot by resolved subscription, independent of detail filters. Missing values are unknown. control_online reports link presence, listeners reports ready and total, last_event is cache evidence time, and failed names unavailable queries. Empty cached results do not confirm that there are no active flows.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: no_ssh, in: query, schema: { type: boolean, default: false }, description: Skip SSH fallback during automatic refresh. }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
         - { name: mac, in: query, schema: { type: string } }
         - { name: inbound, in: query, schema: { type: string }, description: Filter flows by inbound tag or route rule name. }
