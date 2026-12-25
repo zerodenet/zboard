@@ -839,8 +839,9 @@ func (c *ControlClient) call(ctx context.Context, request map[string]any, result
 		OK      bool            `json:"ok"`
 		Result  json.RawMessage `json:"result"`
 		Error   *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code    string          `json:"code"`
+			Message string          `json:"message"`
+			Details json.RawMessage `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(rawResponse, &response); err != nil {
@@ -859,6 +860,18 @@ func (c *ControlClient) call(ctx context.Context, request map[string]any, result
 	}
 	if !response.OK {
 		if response.Error != nil {
+			// Older kernels report unknown fields only in details. Never forward
+			// the full parse error, which can contain sensitive configuration.
+			if request["method"] == "config.validate" && response.Error.Code == "invalid_argument" {
+				var details []struct{ Message string }
+				if json.Unmarshal(response.Error.Details, &details) == nil {
+					for _, detail := range details {
+						if strings.Contains(detail.Message, "unknown field `detour`") || strings.Contains(detail.Message, "unknown field `fallback_direct`") {
+							return &ControlCommandError{Code: response.Error.Code, Message: "unknown field in detour configuration"}
+						}
+					}
+				}
+			}
 			return &ControlCommandError{Code: response.Error.Code, Message: response.Error.Message}
 		}
 		return ErrControlTransport

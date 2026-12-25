@@ -179,16 +179,39 @@ func (s RuntimeConfiguration) LoadRuntimeConfiguration(ctx context.Context, node
 			addPoolID(entry.EgressProxyPoolID)
 		}
 		var controlLinkPoolID *uint
+		var eventPoolID uint
 		if trimmedCfg := strings.TrimSpace(result.NodeConfig); trimmedCfg != "" && trimmedCfg != "{}" && trimmedCfg != "null" {
 			var nodeCfg struct {
+				Event struct {
+					Mode   string
+					PoolID uint `json:"pool_id"`
+				} `json:"event_egress"`
 				ControlLink *struct {
 					DetourProxyPoolID *uint `json:"detour_proxy_pool_id"`
 				} `json:"control_link"`
 			}
-			if json.Unmarshal([]byte(trimmedCfg), &nodeCfg) == nil && nodeCfg.ControlLink != nil && nodeCfg.ControlLink.DetourProxyPoolID != nil && *nodeCfg.ControlLink.DetourProxyPoolID > 0 {
-				id := *nodeCfg.ControlLink.DetourProxyPoolID
-				controlLinkPoolID = &id
-				addPoolID(controlLinkPoolID)
+			if json.Unmarshal([]byte(trimmedCfg), &nodeCfg) == nil {
+				if nodeCfg.Event.Mode == "fixed_proxy" {
+					eventPoolID = nodeCfg.Event.PoolID
+				}
+				if nodeCfg.ControlLink != nil && nodeCfg.ControlLink.DetourProxyPoolID != nil && *nodeCfg.ControlLink.DetourProxyPoolID > 0 {
+					id := *nodeCfg.ControlLink.DetourProxyPoolID
+					controlLinkPoolID = &id
+					addPoolID(controlLinkPoolID)
+					if nodeCfg.Event.Mode == "follow_control" {
+						eventPoolID = id
+					}
+				}
+			}
+		}
+		if eventPoolID != 0 {
+			var pool model.NodeProxyPool
+			q := boundProxyPools(tx.Model(&model.NodeProxyPool{}), nodeID).Where("node_proxy_pools.id=?", eventPoolID).Limit(1).Find(&pool)
+			if q.Error != nil {
+				return q.Error
+			}
+			if pool.ID != 0 {
+				result.EventProxyPool = &network.RuntimeConfigurationProxyPool{ID: pool.ID, NodeID: pool.NodeID, Name: pool.Name, Config: pool.Config}
 			}
 		}
 		var pools []model.NodeProxyPool

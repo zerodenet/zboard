@@ -98,6 +98,7 @@ type NodeBootstrapTokenRecord struct {
 // NodeZeroConfig is the structured subset of `Node.Config` interpreted by
 // ZBoard's Zero runtime compiler.
 type NodeZeroConfig struct {
+	EventEgress    *EventEgress               `json:"event_egress,omitempty"`
 	ControlLink    *ControlLinkConnectOptions `json:"control_link,omitempty"`
 	RoutePolicy    *NodeRoutePolicy           `json:"route_policy,omitempty"`
 	BootstrapToken *NodeBootstrapTokenRecord  `json:"bootstrap_token,omitempty"`
@@ -410,6 +411,9 @@ func ParseAndValidateNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 	if err != nil {
 		return NodeZeroConfig{}, err
 	}
+	if err := cfg.EventEgress.Validate(); err != nil {
+		return NodeZeroConfig{}, err
+	}
 	if err := ValidateControlLinkConnectOptions(cfg.ControlLink); err != nil {
 		return NodeZeroConfig{}, err
 	}
@@ -434,6 +438,13 @@ func ReadNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 		return NodeZeroConfig{}, nil
 	}
 	var cfg NodeZeroConfig
+	if raw, ok := envelope["event_egress"]; ok {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg.EventEgress); err != nil || cfg.EventEgress == nil {
+			return NodeZeroConfig{}, errors.New("事件上报出口格式无效")
+		}
+	}
 	if rawCL, ok := envelope["control_link"]; ok && len(bytes.TrimSpace(rawCL)) > 0 && string(bytes.TrimSpace(rawCL)) != "null" {
 		var cl ControlLinkConnectOptions
 		dec := json.NewDecoder(bytes.NewReader(rawCL))

@@ -5,6 +5,7 @@
 
     <div v-if="loading" class="muted">正在加载节点管理连接配置与通道状态…</div>
 
+    <UiButton v-else-if="loadFailed" variant="secondary" type="button" @click="load">重新加载</UiButton>
     <template v-else>
       <UiSection title="管理连接总览" variant="outlined">
         <div class="channel-grid" data-testid="management-channels-grid">
@@ -16,8 +17,9 @@
               </div>
               <StatusBadge :tone="channelBadgeTone(ch)">{{ channelBadgeLabel(ch) }}</StatusBadge>
             </header>
+            <NodeEventDelivery v-if="ch.channel === 'event_webhook'" :delivery="managementView?.event_delivery" />
             <dl class="channel-facts">
-              <div>
+              <div v-if="ch.channel !== 'event_webhook' || !managementView?.event_delivery">
                 <dt>当前出口</dt>
                 <dd>{{ ch.effective_exit }}</dd>
               </div>
@@ -26,7 +28,7 @@
                 <dd>{{ ch.configured_exit }}</dd>
               </div>
               <div v-if="ch.last_success_at">
-                <dt>最近成功</dt>
+                <dt>{{ ch.channel === 'event_webhook' ? '面板最近收件' : '最近成功' }}</dt>
                 <dd><TimeBadge :value="ch.last_success_at" /></dd>
               </div>
               <div v-if="ch.last_error">
@@ -160,6 +162,40 @@
         </div>
       </UiSection>
 
+      <UiSection title="事件上报出口" variant="outlined">
+        <div class="mgmt-stack">
+          <FormField v-slot="{ controlAttrs }" label="上报方式" name="event-mode" hint="仅影响本节点的事件投递。下载、SSH/SCP 和业务分流各自独立。">
+            <UiSelect v-model="eventMode" v-bind="controlAttrs" :options="[
+              { label: '直连（默认）', value: 'direct' },
+              { label: '跟随管理连接', value: 'follow_control' },
+              { label: '指定代理池', value: 'fixed_proxy' },
+            ]" />
+          </FormField>
+          <div v-if="eventMode === 'fixed_proxy'" class="form-grid">
+            <FormField v-slot="{ controlAttrs }" label="已绑定代理池" name="event-pool" required>
+              <UiSelect v-model="eventPoolId" v-bind="controlAttrs" :options="proxyPoolOptions" />
+            </FormField>
+            <FormField v-slot="{ controlAttrs }" label="池内出口或策略组" name="event-target">
+              <UiSelect v-model="eventTarget" v-bind="controlAttrs" :options="targetOptions(eventPool)" :disabled="!eventPool" />
+            </FormField>
+          </div>
+          <strong data-testid="event-resolution">解析结果 · {{ eventResolution }}</strong>
+          <FormField v-if="eventProxy" v-slot="{ controlAttrs }" label="代理建连失败时允许直连" name="event-fallback" hint="默认关闭。证书、认证或 HTTP 响应失败时始终不回退。">
+            <UiCheckbox v-model="eventFallback" v-bind="controlAttrs" />
+          </FormField>
+          <div class="mgmt-footer">
+            <UiButton v-if="previousEvent" variant="ghost" type="button" :disabled="saving || testing" @click="restoreEvent(previousEvent)">恢复上次上报设置到草稿</UiButton>
+            <UiButton variant="secondary" type="button" :disabled="saving || testing" data-testid="test-event" @click="runTest('event_webhook')">从节点测试上报</UiButton>
+            <UiButton variant="secondary" type="button" :disabled="saving || testing" data-testid="preview-event" @click="preview">预览出口与影响</UiButton>
+          </div>
+          <p class="channel-note">通过已验证的 SSH 在节点运行独立探测，需要 Python 3。测试不会进入用户账单。</p>
+          <PageAlert v-if="eventPreview" :tone="eventPreview.valid ? 'info' : 'danger'" :title="eventPreview.valid ? '发布预览' : '无法发布'">
+            <p v-for="line in previewLines" :key="line">{{ line }}</p>
+          </PageAlert>
+          <p v-else-if="needsPreview" class="channel-note">保存前请预览目标和直连回退策略。</p>
+        </div>
+      </UiSection>
+
       <UiSection v-if="testResult" title="管理连接探测结果（已脱敏）" variant="outlined" data-testid="mgmt-test-result">
         <template #meta>
           <StatusBadge :tone="testResult.ok ? 'success' : 'warning'">
@@ -187,7 +223,7 @@
         <UiButton variant="secondary" type="button" :disabled="saving || testing" data-testid="test-ssh-rescue" @click="runTest('ssh_rescue')">
           检查 SSH 救援通道
         </UiButton>
-        <UiButton type="button" :loading="saving" :disabled="testing" data-testid="save-mgmt-connection" @click="save">
+        <UiButton type="button" :loading="saving" :disabled="testing || (needsPreview && !eventPreview?.valid)" data-testid="save-mgmt-connection" @click="save">
           保存管理连接
         </UiButton>
       </div>
@@ -199,6 +235,9 @@
 import { computed, ref, watch } from 'vue'
 import {
   fetchNodeRoutePolicy,
+  previewNodeRoutePolicy,
+  type EventEgress,
+  type RoutePolicyPreviewResponse,
   testNodeManagementConnection,
   updateNodeRoutePolicy,
   type ManagementConnectionChannel,
@@ -215,6 +254,7 @@ import {
   type ControlLinkConnectOptions,
   type ControlLinkSnapshot,
 } from '../utils/zeroRoutePolicy'
+import NodeEventDelivery from './NodeEventDelivery.vue'
 import FormField from './FormField.vue'
 import PageAlert from './PageAlert.vue'
 import StatusBadge from './StatusBadge.vue'
@@ -259,20 +299,102 @@ const proxyPoolOptions = computed(() => {
 
 const selectedPool = computed(() => proxyPools.value.find(p => String(p.id) === selectedPoolId.value) || null)
 
-const poolTargetOptions = computed(() => {
-  if (!selectedPool.value) return [{ label: '使用代理池默认出口', value: '' }]
-  const list = [{ label: `使用代理池默认出口（${selectedPool.value.default_target || '默认'}）`, value: '' }]
-  for (const grp of selectedPool.value.groups) {
+function targetOptions(pool: RoutePolicyProxyPoolOption | null) {
+  if (!pool) return [{ label: '使用代理池默认出口', value: '' }]
+  const list = [{ label: `使用代理池默认出口（${pool.default_target || '默认'}）`, value: '' }]
+  for (const grp of pool.groups) {
     list.push({ label: `策略组 · ${grp.tag}（${grp.type}）`, value: grp.tag })
   }
-  for (const node of selectedPool.value.outbounds) {
+  for (const node of pool.outbounds) {
     list.push({ label: `出站 · ${node.tag}（${node.protocol || 'proxy'}）`, value: node.tag })
   }
   return list
+}
+
+const poolTargetOptions = computed(() => targetOptions(selectedPool.value))
+const eventMode = ref<EventEgress['mode']>('direct')
+const eventPoolId = ref('')
+const eventTarget = ref('')
+const eventFallback = ref(false)
+const eventPreview = ref<RoutePolicyPreviewResponse>()
+const savedControl = ref('')
+const loadFailed = ref(false)
+const savedEvent = ref<EventEgress>({ mode: 'direct' })
+const previousEvent = ref<EventEgress>()
+const eventPool = computed(() => proxyPools.value.find(p => String(p.id) === eventPoolId.value) || null)
+const following = computed(() => eventMode.value === 'follow_control')
+const eventProxy = computed(() => eventMode.value === 'fixed_proxy' || (following.value && detourPolicy.value === 'fixed_proxy'))
+const eventResolution = computed(() => {
+  if (!eventProxy.value) return following.value ? '直连（管理连接未配置代理）' : '直连'
+  if (following.value && detourSource.value === 'manual_tag') return manualDetourTag.value || '请填写控制出口'
+  const pool = following.value ? selectedPool.value : eventPool.value
+  const target = following.value ? selectedPoolTarget.value : eventTarget.value
+  if (!pool) return '请重新选择已绑定的代理池'
+  if (target && !targetOptions(pool).some(o => o.value === target)) return '池内目标失效，请重新选择'
+  return `${pool.name} → ${target || pool.default_target || '待校验'}`
+})
+const eventDraft = computed<EventEgress>(() => ({
+  mode: eventMode.value,
+  ...(eventMode.value === 'fixed_proxy' ? {
+    pool_id: Number(eventPoolId.value),
+    ...(eventTarget.value ? { selector: JSON.stringify({ mode: 'target', target: eventTarget.value }) } : {}),
+  } : {}),
+  ...(eventMode.value !== 'direct' && eventFallback.value ? { fallback_direct: true } : {}),
+}))
+const controlChanged = computed(() => savedControl.value !== JSON.stringify(buildControlLinkPayload()))
+const eventChanged = computed(() => JSON.stringify(eventDraft.value) !== JSON.stringify(savedEvent.value))
+const needsPreview = computed(() => eventChanged.value || (following.value && controlChanged.value))
+const previewLines = computed(() => {
+  const p = eventPreview.value
+  return p ? [...p.validation_errors.map(v => v.message), ...p.changes, ...p.warnings] : []
 })
 
+function restoreEvent(value: EventEgress) {
+  eventMode.value = value.mode
+  eventPoolId.value = value.pool_id ? String(value.pool_id) : ''
+  eventFallback.value = Boolean(value.fallback_direct)
+  eventTarget.value = value.selector ? JSON.parse(value.selector)?.target || '' : ''
+}
+
+watch(eventPoolId, () => { eventTarget.value = '' }, { flush: 'sync' })
+watch(eventMode, () => { eventFallback.value = false }, { flush: 'sync' })
+watch(eventProxy, value => { if (!value) eventFallback.value = false }, { flush: 'sync' })
+
+function managementDraft() {
+  const control = buildControlLinkPayload()
+  if (controlChanged.value && !control.payload) {
+    error.value = control.validationError || '请检查管理连接。'
+    return
+  }
+  if (eventMode.value === 'fixed_proxy' && !eventPool.value) {
+    error.value = '请选择已绑定的上报代理池。'
+    return
+  }
+  return {
+    ...(controlChanged.value ? { control_link: control.payload } : {}),
+    ...(eventChanged.value ? { event_egress: eventDraft.value } : {}),
+  }
+}
+
+async function preview() {
+  error.value = ''
+  eventPreview.value = undefined
+  const payload = managementDraft()
+  if (!payload) return
+  const requested = revision
+  testing.value = true
+  try {
+    const result = await previewNodeRoutePolicy(props.nodeId, { ...payload, event_egress: eventDraft.value })
+    if (requested === revision) eventPreview.value = result
+  } catch (cause) {
+    if (requested === revision) error.value = normalizeApiErrorMessage(cause, '上报出口预览失败。')
+  } finally {
+    testing.value = false
+  }
+}
+
 function channelBadgeTone(ch: ManagementConnectionChannel): 'success' | 'warning' | 'danger' | 'neutral' {
-  if (ch.channel === 'event_webhook') return ch.online ? 'info' as any : 'neutral'
+  if (ch.channel === 'event_webhook') return managementView.value?.event_delivery?.reason ? 'warning' : 'neutral'
   if (ch.channel === 'reverse_control' && ch.online === true && isPendingExit(ch)) return 'warning'
   if (ch.online === true) return 'success'
   if (ch.last_error) return 'danger'
@@ -321,6 +443,7 @@ function channelBadgeLabel(ch: ManagementConnectionChannel): string {
     }
   }
   if (ch.channel === 'event_webhook') {
+    if (managementView.value?.event_delivery?.unknown) return '投递状态未知'
     return ch.online ? '近期已收到事件' : '投递待确认'
   }
   return ch.detour_support === 'panel_managed' ? '面板与独立通道管理' : '已配置'
@@ -372,14 +495,18 @@ const rawControlLinkJson = computed(() => {
   return JSON.stringify({ pending_validation: built.validationError || '' }, null, 2)
 })
 
+let loadGeneration = 0
 async function load() {
+  const generation = ++loadGeneration
   if (!props.nodeId) return
   loading.value = true
+  loadFailed.value = false
   error.value = ''
   message.value = ''
   testResult.value = null
   try {
     const data = await fetchNodeRoutePolicy(props.nodeId)
+    if (generation !== loadGeneration) return
     managementView.value = data.management_connections || null
     proxyPools.value = data.effective_summary?.available_proxy_pools || []
     const cl = data.control_link
@@ -419,24 +546,33 @@ async function load() {
       selectedPoolTarget.value = ''
       manualDetourTag.value = ''
     }
+    restoreEvent(data.event_egress || { mode: 'direct' })
+    savedEvent.value = eventDraft.value
+    savedControl.value = JSON.stringify(buildControlLinkPayload())
+    eventPreview.value = undefined
   } catch (cause: any) {
+    if (generation !== loadGeneration) return
+    loadFailed.value = true
     error.value = normalizeApiErrorMessage(cause, '加载节点管理连接配置失败。')
   } finally {
-    loading.value = false
+    if (generation === loadGeneration) loading.value = false
   }
 }
 
 let revision = 0
 watch([() => props.nodeId, detourPolicy, detourSource, selectedPoolId, selectedPoolTarget,
-  manualDetourTag, announceHealth, connectTimeoutSeconds, subscribeMode, selectedEvents], () => {
+  eventMode, eventPoolId, eventTarget, eventFallback, manualDetourTag, announceHealth, connectTimeoutSeconds, subscribeMode, selectedEvents], () => {
   revision++
+  eventPreview.value = undefined
   testResult.value = null
   message.value = ''
 }, { deep: true, flush: 'sync' })
 
-async function runTest(target: 'reverse_control' | 'ssh_rescue') {
+async function runTest(target: 'reverse_control' | 'ssh_rescue' | 'event_webhook') {
   if (!props.nodeId || testing.value) return
   error.value = ''
+  const event = target === 'event_webhook' ? managementDraft() : undefined
+  if (target === 'event_webhook' && !event) return
   let controlLinkPayload: ControlLinkConnectOptions | undefined
   if (target === 'reverse_control') {
     const built = buildControlLinkPayload()
@@ -452,6 +588,8 @@ async function runTest(target: 'reverse_control' | 'ssh_rescue') {
   try {
     const result = await testNodeManagementConnection(props.nodeId, {
       target,
+      ...event,
+      ...(target === 'event_webhook' ? { event_egress: eventDraft.value } : {}),
       ...(controlLinkPayload ? { control_link: controlLinkPayload } : {}),
     })
     if (requested === revision) testResult.value = result
@@ -464,33 +602,44 @@ async function runTest(target: 'reverse_control' | 'ssh_rescue') {
 }
 
 async function save() {
-  if (!props.nodeId || saving.value) return
+  if (!props.nodeId || saving.value || testing.value) return
   error.value = ''
   message.value = ''
-  const built = buildControlLinkPayload()
-  if (built.validationError || !built.payload) {
-    error.value = built.validationError || '管理连接配置校验失败。'
+  const draft = managementDraft()
+  if (!draft || (needsPreview.value && !eventPreview.value?.valid)) return
+  if (!draft.control_link && !draft.event_egress) {
+    message.value = '设置未变化。'
     return
   }
+  const nodeId = props.nodeId
+  const control = JSON.stringify(buildControlLinkPayload())
+  const requested = revision
   saving.value = true
   try {
-    // Strictly send ONLY control_link so saving management connection NEVER overwrites route_policy!
-    const res = await updateNodeRoutePolicy(props.nodeId, {
-      control_link: built.payload,
-    })
+    const res = await updateNodeRoutePolicy(nodeId, draft)
+    if (props.nodeId !== nodeId) return
+    if (draft.event_egress) {
+      previousEvent.value = savedEvent.value
+      savedEvent.value = draft.event_egress
+    }
+    savedControl.value = control
+    eventPreview.value = undefined
+    if (requested !== revision) { emit('saved'); return }
     if (res.management_connections) managementView.value = res.management_connections
     message.value = res.publish_queued
       ? '管理连接配置已保存并加入发布队列（未改动业务分流与 SSH 救援通道）。'
       : '管理连接配置已保存。'
     emit('saved')
   } catch (cause: any) {
+    if (props.nodeId !== nodeId) return
+    eventPreview.value = undefined
     error.value = normalizeApiErrorMessage(cause, '保存管理连接配置失败。')
   } finally {
     saving.value = false
   }
 }
 
-watch(() => props.nodeId, () => { void load() }, { immediate: true })
+watch(() => props.nodeId, () => { previousEvent.value = undefined; void load() }, { immediate: true })
 </script>
 
 <style scoped>

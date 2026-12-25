@@ -85,6 +85,7 @@ type managementConnectionChannel struct {
 }
 
 type nodeManagementConnectionsView struct {
+	Delivery                   zeroadapter.EventDelivery     `json:"event_delivery"`
 	Channels                   []managementConnectionChannel `json:"channels"`
 	ReverseControlDetourKnown  bool                          `json:"reverse_control_detour_known"`
 	ReverseControlDetourReady  bool                          `json:"reverse_control_detour_ready"`
@@ -312,7 +313,7 @@ func (h *handlers) webhookReceipt(ctx context.Context, nodeID uint) (*time.Time,
 	if age < 0 || age > nodeOnlineWindow {
 		return at, false, "近期未收到带序号的事件，请核对节点的事件投递记录。"
 	}
-	return at, true, "面板近期已收到节点事件。事件独立直连，不受反向控制代理影响。"
+	return at, true, "面板近期已收到节点事件。接收记录不能证明队列已清空。"
 }
 
 func (h *handlers) buildManagementConnectionsView(
@@ -420,6 +421,7 @@ func (h *handlers) buildManagementConnectionsView(
 		maintNote = "建议验证独立 SSH/SCP 救援通道，或升级至支持 maintenance.notify.v1 的 Zero 内核，确保调整代理出口失联时仍可恢复。"
 	}
 
+	delivery := h.controlLinkHub().eventDelivery(ctx, node.ID)
 	webhookAt, webhookRecent, webhookNote := h.webhookReceipt(ctx, node.ID)
 	channels := []managementConnectionChannel{
 		{
@@ -443,9 +445,10 @@ func (h *handlers) buildManagementConnectionsView(
 			Title:          "事件与流量上报（Webhook）",
 			Initiator:      "node_kernel",
 			InitiatorLabel: "节点 Zero 内核独立拨号",
-			DetourSupport:  "unsupported",
-			DetourPolicy:   zeroadapter.ControlLinkDetourPolicyDirect,
-			EffectiveExit:  "直连（独立拨号路径，不受反向控制代理影响）",
+			DetourSupport:  "unknown",
+			DetourPolicy:   cfg.EventEgress.Policy(),
+			ConfiguredExit: describeEventEgress(cfg, poolCatalogByID),
+			EffectiveExit:  defaultString(delivery.ActualEgress, "未知"),
 			Online:         &webhookRecent,
 			LastSuccessAt:  webhookAt,
 			Note:           webhookNote,
@@ -474,6 +477,7 @@ func (h *handlers) buildManagementConnectionsView(
 	}
 
 	return nodeManagementConnectionsView{
+		Delivery:                   delivery,
 		Channels:                   channels,
 		ReverseControlDetourKnown:  detourKnown,
 		ReverseControlDetourReady:  detourSupported,
@@ -754,7 +758,7 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 	}
 
 	existingCfg, _ := zeroadapter.ReadNodeZeroConfig(node.Config)
-	mergedConfig, err := mergeNodeZeroConfig(node.Config, req.ControlLink, req.RoutePolicy, req.ControlLink != nil, req.RoutePolicy != nil)
+	mergedConfig, err := mergeNodeZeroConfig(node.Config, req.ControlLink, req.RoutePolicy, req.ControlLink != nil, req.RoutePolicy != nil, req.EventEgress)
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
@@ -776,7 +780,7 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 		EffectiveRuleOrder: []routePolicyPreviewRule{},
 		ImpactScope: routePolicyPreviewImpact{
 			AffectsBusinessRouting:      req.RoutePolicy != nil,
-			AffectsManagementConnection: req.ControlLink != nil,
+			AffectsManagementConnection: req.ControlLink != nil || req.EventEgress != nil,
 			AffectedInbounds:            []string{},
 			SSHRescuePreserved:          true,
 		},
@@ -811,7 +815,8 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 
 	// Reuse the exact validation path used by save so preview and persistence
 	// cannot disagree about unresolved outbound/pool references.
-	validationIssues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, proposedCfg)
+	var rendered []byte
+	validationIssues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, proposedCfg, &rendered)
 	if len(validationIssues) > 0 {
 		resp.Valid = false
 		resp.ValidationErrors = append(resp.ValidationErrors, validationIssues...)
@@ -820,6 +825,19 @@ func (h *handlers) NodeRoutePolicyPreviewHandler(w http.ResponseWriter, r *http.
 	// Compute human-readable change summary.
 	resp.Changes = summarizeNodePolicyChanges(existingCfg, proposedCfg, req.ControlLink != nil, req.RoutePolicy != nil)
 
+	if req.EventEgress != nil || (req.ControlLink != nil && proposedCfg.EventEgress.Policy() == zeroadapter.FollowControl) {
+		target := "未通过校验"
+		fallback := "禁止回退"
+		if resp.Valid {
+			target = zeroadapter.SafeEventTag(zeroadapter.EventTarget(rendered))
+			if target == "" {
+				target = "直连"
+			} else if proposedCfg.EventEgress != nil && proposedCfg.EventEgress.FallbackDirect {
+				fallback = "仅代理建连失败时允许直连"
+			}
+		}
+		resp.Changes = append(resp.Changes, "事件上报 → "+target+" · "+fallback+"。上报设置只影响事件接收端，下载与 SSH/SCP 保持独立。")
+	}
 	// Compute effective rule order (custom -> system -> default).
 	summary, _ := h.buildNodePolicyAndManagementView(r.Context(), claims.UserID, node, proposedCfg, false)
 	order := 1
@@ -1011,6 +1029,7 @@ func (h *handlers) evaluateNodePolicyConfigIssues(
 	node model.Node,
 	mergedConfig string,
 	proposedCfg zeroadapter.NodeZeroConfig,
+	rendered *[]byte,
 ) []routePolicyPreviewIssue {
 	issues := []routePolicyPreviewIssue{}
 	if proposedCfg.RoutePolicy != nil {
@@ -1047,7 +1066,10 @@ func (h *handlers) evaluateNodePolicyConfigIssues(
 		return issues
 	}
 	snapshot.NodeConfig = mergedConfig
-	if proposedCfg.ControlLink != nil && proposedCfg.ControlLink.DetourProxyPoolID != nil && *proposedCfg.ControlLink.DetourProxyPoolID > 0 {
+	if err := h.loadEventPool(ctx, actorID, node.ID, proposedCfg, &snapshot); err != nil {
+		return append(issues, classifyPreviewCompileError(err))
+	}
+	if proposedCfg.EventEgress.Policy() != zeroadapter.FollowControl && proposedCfg.ControlLink != nil && proposedCfg.ControlLink.DetourProxyPoolID != nil && *proposedCfg.ControlLink.DetourProxyPoolID > 0 {
 		if poolRec, pErr := h.services.ProxyPoolQueries.Get(ctx, actorID, *proposedCfg.ControlLink.DetourProxyPoolID); pErr == nil {
 			poolModel := proxyPoolQueryModel(poolRec)
 			snapshot.ControlLinkProxyPool = &networkcap.RuntimeConfigurationProxyPool{
@@ -1062,14 +1084,20 @@ func (h *handlers) evaluateNodePolicyConfigIssues(
 		snapshot.SiteURL = "https://preview.invalid"
 	}
 	renderer := zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}
-	if _, _, compileErr := renderer.Render(zeroadapter.RuntimeConfigurationRenderRequest{
+	doc, _, compileErr := renderer.Render(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID:      node.ID,
 		APIKey:      "preview-redacted-key",
 		ControlLink: true,
 		Now:         now,
 		Snapshot:    snapshot,
-	}); compileErr != nil {
+	})
+	if compileErr == nil {
+		compileErr = h.validateEventRuntime(ctx, node, doc)
+	}
+	if compileErr != nil {
 		issues = append(issues, classifyPreviewCompileError(compileErr))
+	} else if rendered != nil {
+		*rendered = doc
 	}
 	return issues
 }
@@ -1081,7 +1109,10 @@ func classifyPreviewCompileError(err error) routePolicyPreviewIssue {
 		Field:    "route_policy",
 		Message:  msg,
 	}
-	if strings.Contains(msg, "route_policy.rules[") {
+	if strings.Contains(msg, "事件上报") || strings.Contains(msg, "config.validate") {
+		issue.Location = "事件上报出口"
+		issue.Field = "event_egress"
+	} else if strings.Contains(msg, "route_policy.rules[") {
 		issue.Location = "自定义路由规则"
 		if strings.Contains(msg, "不存在的 outbound") {
 			issue.Suggestion = "请从节点当前已加载的代理池或出站列表中选择有效出口，或改为直连/拒绝。"
@@ -1194,6 +1225,7 @@ func describeRouteAction(action map[string]any) string {
 }
 
 type managementConnectionTestReq struct {
+	EventEgress *zeroadapter.EventEgress               `json:"event_egress,omitempty"`
 	Target      string                                 `json:"target"` // reverse_control | event_webhook | ssh_rescue
 	ControlLink *zeroadapter.ControlLinkConnectOptions `json:"control_link,omitempty"`
 }
@@ -1260,7 +1292,7 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 			})
 		} else {
 			// Verify dry-run compilation with real snapshot and pool loading.
-			mergedConfig, _ := mergeNodeZeroConfig(node.Config, candidateCL, nil, true, false)
+			mergedConfig, _ := mergeNodeZeroConfig(node.Config, candidateCL, nil, true, false, nil)
 			now := time.Now().UTC()
 			snap, sErr := h.services.RuntimeConfigurationSource().Load(r.Context(), node.ID, now, h.runtimeCredentialProtocols())
 			if sErr != nil {
@@ -1438,19 +1470,8 @@ func (h *handlers) NodeManagementConnectionTestHandler(w http.ResponseWriter, r 
 		}
 
 	case "event_webhook":
-		at, recent, detail := h.webhookReceipt(r.Context(), node.ID)
-		overallOK = recent
-		status := "warning"
-		if recent {
-			status = "ok"
-		}
-		if at != nil {
-			detail += " 最近接收时间：" + at.UTC().Format(time.RFC3339)
-		}
-		steps = append(steps, managementConnectionTestStep{
-			Key: "webhook_status", Label: "节点 Webhook 事件上报路径", Status: status, Detail: detail,
-		})
-
+		steps, overallOK = h.testEventEgress(r.Context(), claims.UserID, node, req)
+		h.recordMaintenanceAudit(r.Context(), claims.UserID, "node.event_egress.probe", node.ID, map[string]any{"ok": overallOK})
 	case "ssh_rescue":
 		if err := h.validateNodeSSH(node); err != nil {
 			overallOK = false

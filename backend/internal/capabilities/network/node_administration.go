@@ -93,6 +93,7 @@ type NodeCreateChange struct {
 }
 
 type NodeUpdateRequest struct {
+	ExpectedConfig  *string
 	ID              uint
 	Name            *string
 	Region          *string

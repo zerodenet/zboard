@@ -74,6 +74,7 @@ type nodeExternalProbeCache struct {
 }
 
 type zeroControlLinkHub struct {
+	eventSamples   map[uint]time.Time
 	mu             sync.RWMutex
 	sessions       map[uint]*zeroControlLinkSession
 	applied        map[uint]zeroControlLinkApplied

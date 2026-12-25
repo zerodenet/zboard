@@ -60,6 +60,7 @@
               <td data-column-priority="3"><TableText :value="node.region" /></td>
               <td>
                 <NodeConnectionStrip :node="node" @open-detail="selectNode(node, $event)" />
+                <NodeEventDelivery compact :delivery="node.event_delivery" :control="node.control_link_online" :forwarding="node.runtime_health?.stale ? null : node.runtime_health?.forwarding_ready" />
               </td>
               <td data-column-priority="2">
                 <NodeVersionCell
@@ -147,6 +148,7 @@
           <StatusOverviewItem icon="activity" label="节点连接" :description="selectedNode.connector_last_seen_at ? '最近事件' : '尚未连接'" :tone="selectedNode.connector_online ? 'success' : selectedNode.connector_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接'">
             <template #description><template v-if="selectedNode.connector_last_seen_at">最近事件 <TimeBadge :value="selectedNode.connector_last_seen_at" kind="heartbeat" /></template><template v-else>尚未收到节点上报</template></template>
           </StatusOverviewItem>
+          <NodeEventDelivery :delivery="selectedNode.event_delivery" :control="selectedNode.control_link_online" />
           <NodeCounterObservation :observation="selectedNode.observation" />
           <dl class="node-traffic-fact">
             <dt>消耗流量</dt>
@@ -571,6 +573,7 @@ import NodeRuntimeDiagnosticsModal from '../components/NodeRuntimeDiagnosticsMod
 import NodeConnectionStrip from '../components/NodeConnectionStrip.vue'
 import NodeVersionCell from '../components/NodeVersionCell.vue'
 import NodeFlowsPanel from '../components/NodeFlowsPanel.vue'
+import NodeEventDelivery from '../components/NodeEventDelivery.vue'
 import NodeManagementConnectionPanel from '../components/NodeManagementConnectionPanel.vue'
 import NodeRoutePolicyPanel from '../components/NodeRoutePolicyPanel.vue'
 import {

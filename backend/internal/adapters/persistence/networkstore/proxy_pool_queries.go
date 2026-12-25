@@ -64,7 +64,7 @@ func (q ProxyPoolQueries) ListProxyPools(ctx context.Context, actor, nodeID uint
 				(SELECT COUNT(*) FROM protocol_endpoints WHERE protocol_endpoints.egress_proxy_pool_id = node_proxy_pools.id AND protocol_endpoints.service_kind <> 'forward' AND protocol_endpoints.deleted_at IS NULL) AS endpoint_count`).
 			Order("node_proxy_pools.id")
 		if nodeID > 0 {
-			query = query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM protocol_endpoints pe WHERE pe.egress_proxy_pool_id=node_proxy_pools.id AND pe.node_id=? AND pe.deleted_at IS NULL)", nodeID, nodeID, nodeID)
+			query = boundProxyPools(query, nodeID)
 		}
 		if err := query.Scan(&rows).Error; err != nil {
 			return err
@@ -106,4 +106,8 @@ func proxyPoolReferenceNodes(tx *gorm.DB, id uint) ([]network.ProxyPoolNode, err
 	rows := []network.ProxyPoolNode{}
 	e := tx.Table("node_proxy_pool_bindings b").Select("n.id,n.name").Joins("JOIN nodes n ON n.id=b.node_id").Where("b.proxy_pool_id=?", id).Order("n.id").Scan(&rows).Error
 	return rows, e
+}
+
+func boundProxyPools(query *gorm.DB, nodeID uint) *gorm.DB {
+	return query.Where("node_proxy_pools.node_id=? OR EXISTS (SELECT 1 FROM node_proxy_pool_bindings b WHERE b.proxy_pool_id=node_proxy_pools.id AND b.node_id=?) OR EXISTS (SELECT 1 FROM protocol_endpoints pe WHERE pe.egress_proxy_pool_id=node_proxy_pools.id AND pe.node_id=? AND pe.deleted_at IS NULL)", nodeID, nodeID, nodeID)
 }

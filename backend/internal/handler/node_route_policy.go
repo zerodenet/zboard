@@ -16,6 +16,7 @@ import (
 )
 
 type nodeRoutePolicyPayload struct {
+	EventEgress *zeroadapter.EventEgress               `json:"event_egress,omitempty"`
 	NodeID      uint                                   `json:"node_id,omitempty"`
 	ControlLink *zeroadapter.ControlLinkConnectOptions `json:"control_link,omitempty"`
 	RoutePolicy *zeroadapter.NodeRoutePolicy           `json:"route_policy,omitempty"`
@@ -57,6 +58,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		OK(w, map[string]any{
 			"node_id":                node.ID,
 			"control_link":           cfg.ControlLink,
+			"event_egress":           cfg.EventEgress,
 			"route_policy":           rp,
 			"effective_summary":      summary,
 			"management_connections": mgmt,
@@ -67,6 +69,10 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 	var req nodeRoutePolicyPayload
 	if err := decodeBody(r, &req); err != nil {
 		BadRequest(w, err.Error())
+		return
+	}
+	if err := req.EventEgress.Validate(); err != nil {
+		BadRequestFields(w, "事件上报出口配置校验失败。", map[string]string{"event_egress": err.Error()})
 		return
 	}
 	if req.ControlLink != nil {
@@ -88,7 +94,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	mergedConfig, err := mergeNodeZeroConfig(node.Config, req.ControlLink, req.RoutePolicy, req.ControlLink != nil, req.RoutePolicy != nil)
+	mergedConfig, err := mergeNodeZeroConfig(node.Config, req.ControlLink, req.RoutePolicy, req.ControlLink != nil, req.RoutePolicy != nil, req.EventEgress)
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
@@ -98,7 +104,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 		BadRequest(w, err.Error())
 		return
 	}
-	if issues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, parsedProposed); len(issues) > 0 {
+	if issues := h.evaluateNodePolicyConfigIssues(r.Context(), claims.UserID, node, mergedConfig, parsedProposed, nil); len(issues) > 0 {
 		fields := map[string]string{}
 		details := make([]string, 0, len(issues))
 		for _, issue := range issues {
@@ -126,8 +132,9 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	updated, err := h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
-		ID:     node.ID,
-		Config: &mergedConfig,
+		ID:             node.ID,
+		Config:         &mergedConfig,
+		ExpectedConfig: &node.Config,
 	})
 	if err != nil {
 		if writeNodeAdministrationError(w, err) {
@@ -144,6 +151,7 @@ func (h *handlers) NodeRoutePolicyHandler(w http.ResponseWriter, r *http.Request
 	OK(w, map[string]any{
 		"node_id":                node.ID,
 		"control_link":           parsedProposed.ControlLink,
+		"event_egress":           parsedProposed.EventEgress,
 		"route_policy":           rp,
 		"publish_queued":         publishQueued,
 		"effective_summary":      summary,
@@ -168,12 +176,14 @@ func normalizeRoutePolicyResponse(rp *zeroadapter.NodeRoutePolicy) *zeroadapter.
 	return &copied
 }
 
-func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOptions, rp *zeroadapter.NodeRoutePolicy, setCL, setRP bool) (string, error) {
+func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOptions, rp *zeroadapter.NodeRoutePolicy, setCL, setRP bool, event *zeroadapter.EventEgress) (string, error) {
 	envelope := map[string]any{}
 	trimmed := strings.TrimSpace(existing)
 	if trimmed != "" && trimmed != "null" {
-		if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil || envelope == nil {
-			envelope = map[string]any{}
+		decoder := json.NewDecoder(strings.NewReader(trimmed))
+		decoder.UseNumber()
+		if err := decoder.Decode(&envelope); err != nil || envelope == nil || !json.Valid([]byte(trimmed)) {
+			return "", errors.New("现有节点配置无效，请先修复后再保存")
 		}
 	}
 	if setCL {
@@ -189,6 +199,9 @@ func mergeNodeZeroConfig(existing string, cl *zeroadapter.ControlLinkConnectOpti
 		} else {
 			envelope["route_policy"] = rp
 		}
+	}
+	if event != nil {
+		envelope["event_egress"] = event
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {

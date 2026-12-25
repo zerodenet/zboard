@@ -227,6 +227,9 @@ func (h *handlers) publishNodeConfigWithOwnerLocked(ctx context.Context, nodeID,
 	if err != nil {
 		return fail(err, "")
 	}
+	if err := h.validateEventRuntime(ctx, node, runtimeConfig); err != nil {
+		return fail(err, "")
+	}
 	deploymentState, err = state.SetDesiredWithTargets(ctx, deploymentState, configSHA, targets)
 	if err != nil {
 		return fail(err, "")

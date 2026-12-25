@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -766,6 +767,7 @@ func resolveNodeKernelImpl(rawConfig string) string {
 }
 
 type nodeListItem struct {
+	EventDelivery              zeroadapter.EventDelivery    `json:"event_delivery"`
 	ID                         uint                         `json:"id"`
 	Name                       string                       `json:"name"`
 	Region                     string                       `json:"region"`
@@ -978,6 +980,7 @@ func (h *handlers) nodePage(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, row)
 	}
+	hub.sampleEventDeliveries(r.Context(), items)
 	OK(w, pagedData(items, page.Total, offset, limit))
 }
 
@@ -1010,6 +1013,7 @@ func (h *handlers) NodeDetailHandler(w http.ResponseWriter, r *http.Request) {
 	if caps.SupportsControlLink {
 		hub := h.controlLinkHub()
 		link := hub.Status(detail.ID)
+		detail.EventDelivery = hub.eventDelivery(r.Context(), detail.ID)
 		detail.ControlLinkOnline = link.Online
 		detail.ControlLinkConnectedAt = link.ConnectedAt
 		detail.MaintenanceNotifySupported = link.MaintenanceNotifySupported
@@ -1222,7 +1226,10 @@ func (h *handlers) NodeCreateHandler(w http.ResponseWriter, r *http.Request) {
 		BadRequestError(w, err)
 		return
 	}
-	if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(req.Config); err != nil {
+	if cfg, err := zeroadapter.ParseAndValidateNodeZeroConfig(req.Config); err == nil && cfg.EventEgress.Policy() != "direct" {
+		BadRequest(w, "请在节点创建后通过管理连接配置事件上报出口")
+		return
+	} else if err != nil {
 		BadRequestFields(w, "节点扩展配置校验失败。", map[string]string{"config": err.Error()})
 		return
 	}
@@ -1319,22 +1326,36 @@ func (h *handlers) NodeUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, err.Error())
 		return
 	}
-	var normalizedConfig *string
+	var normalizedConfig, expectedConfig *string
 	if req.Config != nil {
 		if err := validateOptionalJSONObject("config", *req.Config); err != nil {
 			BadRequestError(w, err)
 			return
 		}
 		cfgText := normalizeOptionalJSON(*req.Config, "{}")
-		if _, err := zeroadapter.ParseAndValidateNodeZeroConfig(cfgText); err != nil {
+		cfg, err := zeroadapter.ParseAndValidateNodeZeroConfig(cfgText)
+		if err != nil {
 			BadRequestFields(w, "节点扩展配置校验失败。", map[string]string{"config": err.Error()})
 			return
+		}
+		current, loadErr := h.loadNodeContext(r.Context(), nodeID)
+		if loadErr != nil {
+			NotFound(w)
+			return
+		}
+		expectedConfig = &current.Config
+		before, _ := zeroadapter.ReadNodeZeroConfig(current.Config)
+		if cfg.EventEgress != nil || before.EventEgress != nil {
+			if !reflect.DeepEqual(before.EventEgress, cfg.EventEgress) || !reflect.DeepEqual(before.ControlLink, cfg.ControlLink) {
+				BadRequest(w, "请通过管理连接预览并修改上报和控制出口")
+				return
+			}
 		}
 		normalizedConfig = &cfgText
 	}
 	node, err := h.services.NodeAdministration.Update(r.Context(), claims.UserID, networkcap.NodeUpdateRequest{
 		ID: nodeID, Name: req.Name, Region: req.Region, Address: req.Address, Remark: req.Remark,
-		Config: normalizedConfig, LifecycleStatus: req.LifecycleStatus, IsEnabled: req.IsEnabled,
+		Config: normalizedConfig, ExpectedConfig: expectedConfig, LifecycleStatus: req.LifecycleStatus, IsEnabled: req.IsEnabled,
 	})
 	if err != nil {
 		if writeNodeAdministrationError(w, err) {

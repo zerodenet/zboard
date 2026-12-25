@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/zerodenet/zboard/backend/internal/adapters/persistence/meteringstore"
+	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	"github.com/zerodenet/zboard/backend/internal/capabilities/metering"
 	"log"
 	"net/http"
@@ -37,6 +38,15 @@ func (h *handlers) ZeroEventFairUseTelemetryHandler(w http.ResponseWriter, r *ht
 	state, err := h.prepareZeroEventRequest(r)
 	if err != nil {
 		writeZeroEventRequestError(w, err)
+		return
+	}
+	// Only an authenticated, isolated startup probe may skip projection.
+	if r.Header.Get(zeroadapter.EventProbeHeader) == "1" {
+		if state.event.EventType != "engine.started" {
+			BadRequest(w, "invalid probe event")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	r = withZeroEventState(r, state)

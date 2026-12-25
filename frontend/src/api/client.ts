@@ -4,7 +4,7 @@ import { normalizeApiErrorPayload } from '../utils/apiError'
 import { appendQueryID, type QueryID } from './queryID'
 import { requirePageResponse } from './pageResponse'
 import type { TicketAttachment } from './files'
-import type { NodeRuntimeHealthSummary } from './nodeDiagnostics'
+import type { EventDelivery, NodeRuntimeHealthSummary } from './nodeDiagnostics'
 import type { ControlLinkSnapshot } from '../utils/zeroRoutePolicy'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
@@ -418,6 +418,7 @@ export interface AdminNodeListItem {
 	ssh_verified_at?: string
 	enabled_protocol_count: number
 	kernel_state?: NodeKernelState
+	event_delivery?: EventDelivery
 	runtime_health?: NodeRuntimeHealthSummary | null
 	created_at: string
 	updated_at: string

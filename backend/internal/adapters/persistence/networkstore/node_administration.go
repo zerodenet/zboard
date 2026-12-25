@@ -91,6 +91,9 @@ func (s NodeAdministration) UpdateNodeAdministration(ctx context.Context, actor 
 		if err != nil {
 			return err
 		}
+		if request.ExpectedConfig != nil && *request.ExpectedConfig != row.Config {
+			return &network.NodeAdministrationValidation{Message: "节点配置已变化，请刷新后重新预览。"}
+		}
 		updates := map[string]any{}
 		if request.Name != nil {
 			updates["name"] = *request.Name

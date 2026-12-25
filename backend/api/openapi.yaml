@@ -3357,7 +3357,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
       responses:
         "200":
-          description: Current node control_link and route_policy configuration
+          description: Current control_link, route_policy, event_egress and management_connections.event_delivery
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApiResponse" }
@@ -3377,6 +3377,7 @@ paths:
               type: object
               properties:
                 control_link: { type: object }
+                event_egress: { $ref: "#/components/schemas/EventEgress" }
                 route_policy:
                   type: object
                   properties:
@@ -3432,6 +3433,7 @@ paths:
               type: object
               properties:
                 control_link: { type: object }
+                event_egress: { $ref: "#/components/schemas/EventEgress" }
                 route_policy: { type: object }
       responses:
         "200":
@@ -3457,6 +3459,7 @@ paths:
               properties:
                 target: { type: string, enum: [reverse_control, event_webhook, ssh_rescue] }
                 control_link: { type: object }
+                event_egress: { $ref: "#/components/schemas/EventEgress" }
       responses:
         "200":
           description: Sanitized management connection probe steps
@@ -6876,6 +6879,30 @@ components:
                   data: { $ref: "#/components/schemas/SubscriptionCredentialMigrationStatus" }
 
   schemas:
+    EventEgress:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      description: Omission preserves the current setting. Direct restores the legacy webhook. Follow uses the configured control target or direct when no control proxy is configured.
+      properties:
+        mode: { type: string, enum: [direct, follow_control, fixed_proxy] }
+        pool_id: { type: integer, minimum: 1, description: Required for fixed_proxy. Must be bound to this node. }
+        selector: { type: string, description: Existing pool selector JSON for a target or the default. }
+        fallback_direct: { type: boolean, default: false, description: Only after proxy dial failure. }
+    EventDelivery:
+      type: object
+      description: Live zboard sink evidence. Omitted measurements are unknown. A disconnected or expired observation retains only its sampling time and guidance.
+      properties:
+        unknown: { type: boolean }
+        sampled_at: { type: string, format: date-time }
+        last_success_at: { type: string, format: date-time }
+        actual_egress: { type: string }
+        fallback_active: { type: boolean }
+        duration_ms: { type: integer, minimum: 0 }
+        unacked_count: { type: integer, minimum: 0 }
+        oldest_age_ms: { type: integer, minimum: 0 }
+        reason: { type: string }
+        suggestion: { type: string }
     ObservationIntentPage:
       type: object
       additionalProperties: false
@@ -8051,6 +8078,7 @@ components:
     Node:
       type: object
       properties:
+        event_delivery: { $ref: "#/components/schemas/EventDelivery" }
         id:
           type: integer
           format: int64
@@ -8140,6 +8168,7 @@ components:
       type: object
       required: [id, name, lifecycle_status, is_enabled, connector_online, ssh_configured, enabled_protocol_count]
       properties:
+        event_delivery: { $ref: "#/components/schemas/EventDelivery" }
         id: { type: integer, format: int64 }
         name: { type: string }
         region: { type: string }

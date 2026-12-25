@@ -250,6 +250,9 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 	if request.ConnectorContract != "" && request.ConnectorContract != "zero.event.v1" && request.ConnectorContract != "zero.event.v2" && request.ConnectorContract != "legacy.push" {
 		return nil, "", errors.New("unknown Connector wire contract")
 	}
+	if err := r.applyEventEgress(request, nodeZeroCfg, config, loadedPools, resolvedControlDetour); err != nil {
+		return nil, "", err
+	}
 	payload, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return nil, "", err

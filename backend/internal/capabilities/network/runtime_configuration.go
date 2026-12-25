@@ -101,6 +101,7 @@ type RuntimeConfigurationSnapshot struct {
 	Endpoints            []RuntimeConfigurationEndpoint
 	NetworkEntries       []RuntimeConfigurationNetworkEntry
 	ControlLinkProxyPool *RuntimeConfigurationProxyPool
+	EventProxyPool       *RuntimeConfigurationProxyPool
 }
 
 type RuntimeConfigurationRepository interface {

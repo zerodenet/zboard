@@ -355,7 +355,28 @@ export interface ManagementConnectionChannel {
   note: string
 }
 
+export interface EventEgress {
+  mode: 'direct' | 'follow_control' | 'fixed_proxy'
+  pool_id?: number
+  selector?: string
+  fallback_direct?: boolean
+}
+
+export interface EventDelivery {
+  unknown: boolean
+  sampled_at?: string
+  last_success_at?: string
+  actual_egress?: string
+  fallback_active?: boolean
+  duration_ms?: number
+  unacked_count?: number
+  oldest_age_ms?: number
+  reason?: string
+  suggestion?: string
+}
+
 export interface NodeManagementConnectionsView {
+  event_delivery?: EventDelivery
   channels: ManagementConnectionChannel[]
   reverse_control_detour_known: boolean
   reverse_control_detour_ready: boolean
@@ -366,6 +387,7 @@ export interface NodeManagementConnectionsView {
 }
 
 export interface NodeRoutePolicyResponse {
+  event_egress?: EventEgress | null
   node_id: number
   control_link?: ControlLinkConnectOptions | null
   route_policy: NodeRoutePolicy
@@ -495,7 +517,7 @@ export async function fetchNodeRoutePolicy(nodeId: number, signal?: AbortSignal)
 
 export async function updateNodeRoutePolicy(
   nodeId: number,
-  payload: { control_link?: ControlLinkConnectOptions | null; route_policy?: NodeRoutePolicy },
+  payload: { event_egress?: EventEgress; control_link?: ControlLinkConnectOptions | null; route_policy?: NodeRoutePolicy },
 ): Promise<NodeRoutePolicyResponse> {
   try {
     const response = await axios.put(
@@ -512,7 +534,7 @@ export async function updateNodeRoutePolicy(
 
 export async function previewNodeRoutePolicy(
   nodeId: number,
-  payload: { control_link?: ControlLinkConnectOptions | null; route_policy?: NodeRoutePolicy },
+  payload: { event_egress?: EventEgress; control_link?: ControlLinkConnectOptions | null; route_policy?: NodeRoutePolicy },
 ): Promise<RoutePolicyPreviewResponse> {
   try {
     const response = await axios.post(
@@ -529,13 +551,13 @@ export async function previewNodeRoutePolicy(
 
 export async function testNodeManagementConnection(
   nodeId: number,
-  payload: { target: 'reverse_control' | 'event_webhook' | 'ssh_rescue'; control_link?: ControlLinkConnectOptions | null },
+  payload: { target: 'reverse_control' | 'event_webhook' | 'ssh_rescue'; event_egress?: EventEgress; control_link?: ControlLinkConnectOptions | null },
 ): Promise<ManagementConnectionTestResponse> {
   try {
     const response = await axios.post(
       `${API_BASE}/nodes/${nodeId}/management-connection/test`,
       payload,
-      { timeout: 20_000, headers: authHeaders() },
+      { timeout: payload.target === 'event_webhook' ? 30_000 : 20_000, headers: authHeaders() },
     )
     return response.data?.data as ManagementConnectionTestResponse
   } catch (cause: any) {
