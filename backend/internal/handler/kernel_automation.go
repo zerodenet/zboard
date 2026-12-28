@@ -1370,17 +1370,19 @@ func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model
 				cancel()
 			}
 		}
-		if caps, capErr := session.RefreshCapabilities(ctx); capErr == nil {
-			probe.DiagnosticTCPHalfClose = caps.SupportsDiagnosticTCPHalfClose()
-			probe.DiagnosticTCPHalfCloseKnown = true
-			if probe.BinarySHA256 != "" {
-				h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, probe.DiagnosticTCPHalfClose)
-			}
-		} else if isUnsupportedControlMethodError(capErr) {
-			probe.DiagnosticTCPHalfClose = false
-			probe.DiagnosticTCPHalfCloseKnown = true
-			if probe.BinarySHA256 != "" {
-				h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, false)
+		if nodeHasConfiguredTCPHalfCloseProbeTarget(node.Config) {
+			if caps, capErr := session.RefreshCapabilities(ctx); capErr == nil {
+				probe.DiagnosticTCPHalfClose = caps.SupportsDiagnosticTCPHalfClose()
+				probe.DiagnosticTCPHalfCloseKnown = true
+				if probe.BinarySHA256 != "" {
+					h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, probe.DiagnosticTCPHalfClose)
+				}
+			} else if isUnsupportedControlMethodError(capErr) {
+				probe.DiagnosticTCPHalfClose = false
+				probe.DiagnosticTCPHalfCloseKnown = true
+				if probe.BinarySHA256 != "" {
+					h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, false)
+				}
 			}
 		}
 		return probe, nil
