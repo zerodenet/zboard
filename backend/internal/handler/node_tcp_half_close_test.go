@@ -1105,3 +1105,54 @@ func TestNodeTCPHalfCloseRuntimeTargetPersistencePublishAndLegacySuppression(t *
 		runPublishAndProbeScenario(t, "pub-legacy", false)
 	})
 }
+
+func TestParseKernelProbeAndSSHLegacySuppressionForTCPHalfCloseTarget(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	sha := strings.Repeat("a", 64)
+	baseLines := []string{
+		"ZBOARD_OS=debian 12",
+		"ZBOARD_ARCH=x86_64",
+		"ZBOARD_LIBC=glibc 2.36",
+		"ZBOARD_SYSTEMD=1",
+		"ZBOARD_INSTALLED=1",
+		"ZBOARD_VERSION=0.1.9",
+		"ZBOARD_BINARY_SHA=" + sha,
+		"ZBOARD_CONFIG_SHA=",
+		"ZBOARD_SERVICE=active",
+		"ZBOARD_CONTROL=healthy",
+	}
+
+	legacyProbe, err := parseKernelProbe(strings.Join(append(append([]string(nil), baseLines...), "ZBOARD_TCP_HALF_CLOSE_TARGET=0"), "\n"))
+	if err != nil {
+		t.Fatalf("parseKernelProbe legacy: %v", err)
+	}
+	if !legacyProbe.DiagnosticTCPHalfCloseKnown || legacyProbe.DiagnosticTCPHalfClose {
+		t.Fatalf("expected legacy SSH probe to record known=true supported=false, got %+v", legacyProbe)
+	}
+	node := model.Node{
+		ID:     42,
+		Config: `{"runtime":{"tcp_half_close_probe_target":"127.0.0.1:18080"}}`,
+	}
+	if !h.tcpHalfCloseProbeTargetSuppressed(node, legacyProbe) {
+		t.Fatal("expected SSH legacy probe ZBOARD_TCP_HALF_CLOSE_TARGET=0 to suppress runtime.tcp_half_close_probe_target")
+	}
+	// Cached by binary SHA so subsequent publish without control link keeps suppressing.
+	if !h.tcpHalfCloseProbeTargetSuppressed(node, kernelProbe{BinarySHA256: sha}) {
+		t.Fatal("expected cached binary SHA suppression to persist across SSH publications")
+	}
+
+	supportedSHA := strings.Repeat("b", 64)
+	supportedLines := append([]string(nil), baseLines...)
+	supportedLines[6] = "ZBOARD_BINARY_SHA=" + supportedSHA
+	supportedProbe, err := parseKernelProbe(strings.Join(append(supportedLines, "ZBOARD_TCP_HALF_CLOSE_TARGET=1"), "\n"))
+	if err != nil {
+		t.Fatalf("parseKernelProbe supported: %v", err)
+	}
+	if !supportedProbe.DiagnosticTCPHalfCloseKnown || !supportedProbe.DiagnosticTCPHalfClose {
+		t.Fatalf("expected supported SSH probe to record known=true supported=true, got %+v", supportedProbe)
+	}
+	if h.tcpHalfCloseProbeTargetSuppressed(node, supportedProbe) {
+		t.Fatal("expected SSH supported probe ZBOARD_TCP_HALF_CLOSE_TARGET=1 to retain runtime.tcp_half_close_probe_target")
+	}
+}

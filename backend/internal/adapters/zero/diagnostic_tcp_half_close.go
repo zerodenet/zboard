@@ -27,6 +27,30 @@ const (
 	DiagnosticTCPHalfCloseRequestTimeout = 15 * time.Second
 )
 
+// TCPHalfCloseTargetProbe validates a minimal temporary document containing
+// `runtime.tcp_half_close_probe_target` with the node's Zero binary so SSH-only
+// publication never emits the field to legacy kernels that reject unknown
+// runtime fields under `deny_unknown_fields`. Runs after DeviceLoadProbe so
+// `$load_binary` is already resolved.
+const TCPHalfCloseTargetProbe = `
+if [ -n "$load_binary" ]; then
+  hc_probe=$(mktemp "${TMPDIR:-/tmp}/zboard-hc.XXXXXXXX") || hc_probe=""
+  if [ -n "$hc_probe" ]; then
+    cat > "$hc_probe" <<'ZBOARD_TCP_HALF_CLOSE_TARGET'
+{"inbounds":[{"tag":"probe","listen":{"address":"127.0.0.1","port":0},"protocol":{"type":"direct"}}],"outbounds":[],"route":{"final":{"type":"direct"},"rules":[]},"runtime":{"tcp_half_close_probe_target":"127.0.0.1:18080"}}
+ZBOARD_TCP_HALF_CLOSE_TARGET
+    if hc_result=$("$load_binary" validate "$hc_probe" 2>&1); then
+      printf 'ZBOARD_TCP_HALF_CLOSE_TARGET=1\n'
+    else
+      case "$hc_result" in
+        *"unknown field"*tcp_half_close_probe_target*|*"unknown field"*runtime*) printf 'ZBOARD_TCP_HALF_CLOSE_TARGET=0\n' ;;
+      esac
+    fi
+    rm -f "$hc_probe"
+  fi
+fi
+`
+
 // SupportsDiagnosticTCPHalfClose reports whether Zero's `capabilities.features`
 // strictly advertises `diagnostic_tcp_half_close_v1`. Build features and kernel
 // version strings are intentionally ignored so legacy kernels are never assumed

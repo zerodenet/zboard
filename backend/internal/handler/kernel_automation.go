@@ -1387,23 +1387,28 @@ func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model
 		node.KernelState.ControlStatus == "healthy" &&
 		node.KernelState.ServiceStatus == "active" {
 		if controlLinkSupported, controlLinkKnown := h.controlLinkHub().Capability(node.ID, node.KernelState.InstalledSHA256); controlLinkKnown {
-			if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && checked.BinarySHA256 == node.KernelState.InstalledSHA256 {
-				return kernelProbe{
-					OperatingSystem:  node.KernelState.PlatformOS,
-					Architecture:     node.KernelState.Architecture,
-					Libc:             node.KernelState.Libc,
-					Systemd:          true,
-					Installed:        true,
-					Version:          node.KernelState.InstalledVersion,
-					BinarySHA256:     node.KernelState.InstalledSHA256,
-					ConfigSHA256:     node.KernelState.AppliedConfigSHA256,
-					ServiceStatus:    node.KernelState.ServiceStatus,
-					ControlStatus:    node.KernelState.ControlStatus,
-					DeviceLoad:       checked.Supported,
-					DeviceLoadKnown:  false,
-					ControlLink:      controlLinkSupported,
-					ControlLinkKnown: false,
-				}, nil
+			hcSupported, hcKnown := h.controlLinkHub().DiagnosticTCPHalfCloseCapability(node.ID, node.KernelState.InstalledSHA256)
+			if hcKnown || !nodeHasConfiguredTCPHalfCloseProbeTarget(node.Config) {
+				if checked, err := h.services.NodeDeviceLoad.Capability(ctx, node.ID, node.AssetTag); err == nil && checked.BinarySHA256 == node.KernelState.InstalledSHA256 {
+					return kernelProbe{
+						OperatingSystem:             node.KernelState.PlatformOS,
+						Architecture:                node.KernelState.Architecture,
+						Libc:                        node.KernelState.Libc,
+						Systemd:                     true,
+						Installed:                   true,
+						Version:                     node.KernelState.InstalledVersion,
+						BinarySHA256:                node.KernelState.InstalledSHA256,
+						ConfigSHA256:                node.KernelState.AppliedConfigSHA256,
+						ServiceStatus:               node.KernelState.ServiceStatus,
+						ControlStatus:               node.KernelState.ControlStatus,
+						DeviceLoad:                  checked.Supported,
+						DeviceLoadKnown:             false,
+						ControlLink:                 controlLinkSupported,
+						ControlLinkKnown:            false,
+						DiagnosticTCPHalfClose:      hcSupported,
+						DiagnosticTCPHalfCloseKnown: hcKnown,
+					}, nil
+				}
 			}
 		}
 	}
@@ -1447,7 +1452,7 @@ if [ "$service_status" = "active" ]; then
     ''|*[!0-9]*) ;;
     *) if [ "$zero_path" -ef "/proc/$load_pid/exe" ]; then load_binary="/proc/$load_pid/exe"; fi ;;
   esac
-fi` + zeroadapter.DeviceLoadProbe + zeroadapter.ControlLinkProbe
+fi` + zeroadapter.DeviceLoadProbe + zeroadapter.ControlLinkProbe + zeroadapter.TCPHalfCloseTargetProbe
 	output, _, err := h.execSSHCommandWithPrivilegeContext(ctx, node, command, true)
 	if err != nil {
 		return kernelProbe{}, fmt.Errorf("probe Zero over SSH: %w: %s", err, truncateKernelError(output))
@@ -1600,13 +1605,20 @@ func parseKernelProbe(output string) (kernelProbe, error) {
 		ControlLinkKnown:         values["ZBOARD_CONTROL_LINK"] == "1" || values["ZBOARD_CONTROL_LINK"] == "0",
 		ControlLinkExtended:      values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1",
 		ControlLinkExtendedKnown: values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1" || values["ZBOARD_CONTROL_LINK_EXTENDED"] == "0",
-		ControlLinkDetour:        values["ZBOARD_CONTROL_LINK_DETOUR"] == "1",
-		ControlLinkDetourKnown:   values["ZBOARD_CONTROL_LINK_DETOUR"] == "1" || values["ZBOARD_CONTROL_LINK_DETOUR"] == "0",
+		ControlLinkDetour:           values["ZBOARD_CONTROL_LINK_DETOUR"] == "1",
+		ControlLinkDetourKnown:      values["ZBOARD_CONTROL_LINK_DETOUR"] == "1" || values["ZBOARD_CONTROL_LINK_DETOUR"] == "0",
+		DiagnosticTCPHalfClose:      values["ZBOARD_TCP_HALF_CLOSE_TARGET"] == "1",
+		DiagnosticTCPHalfCloseKnown: values["ZBOARD_TCP_HALF_CLOSE_TARGET"] == "1" || values["ZBOARD_TCP_HALF_CLOSE_TARGET"] == "0",
 	}
 	if probe.Installed && (!sha256Pattern.MatchString(probe.BinarySHA256) || probe.Version == "") {
 		return kernelProbe{}, errors.New("installed Zero did not return a valid version or binary SHA-256")
 	}
 	return probe, nil
+}
+
+func nodeHasConfiguredTCPHalfCloseProbeTarget(rawNodeConfig string) bool {
+	cfg, err := zeroadapter.ReadNodeZeroConfig(rawNodeConfig)
+	return err == nil && cfg.Runtime != nil && strings.TrimSpace(cfg.Runtime.TCPHalfCloseProbeTarget) != ""
 }
 
 func classifyKernelAction(probe kernelProbe, desiredVersion, desiredBinarySHA, desiredConfigSHA string) string {
