@@ -382,24 +382,25 @@ func (hub *zeroControlLinkHub) ExtendedCapability(nodeID uint, binarySHA string)
 }
 
 type zeroControlLinkSession struct {
-	observation                listenerObservation
-	nodeID                     uint
-	assetTag                   string
-	sourceID                   string
-	metaMu                     sync.RWMutex
-	apiID                      string
-	kernelVersion              string
-	coreInstanceID             string
-	healthy                    *bool
-	lastHealth                 *zeroadapter.ControlHealth
-	configRevision             uint64
-	healthAnnounced            bool
-	healthUpdatedAt            *time.Time
-	controlLink                *zeroadapter.ControlLinkSnapshot
-	features                   []string
-	maintenanceNotifySupported bool
-	connectedAt                time.Time
-	lastSeenUnixMS             atomic.Int64
+	observation                     listenerObservation
+	nodeID                          uint
+	assetTag                        string
+	sourceID                        string
+	metaMu                          sync.RWMutex
+	apiID                           string
+	kernelVersion                   string
+	coreInstanceID                  string
+	healthy                         *bool
+	lastHealth                      *zeroadapter.ControlHealth
+	configRevision                  uint64
+	healthAnnounced                 bool
+	healthUpdatedAt                 *time.Time
+	controlLink                     *zeroadapter.ControlLinkSnapshot
+	features                        []string
+	maintenanceNotifySupported      bool
+	diagnosticTCPHalfCloseSupported bool
+	connectedAt                     time.Time
+	lastSeenUnixMS                  atomic.Int64
 
 	conn      *websocket.Conn
 	writeMu   sync.Mutex
@@ -450,14 +451,23 @@ func (s *zeroControlLinkSession) RecordCapabilities(caps zeroadapter.ControlCapa
 	defer s.metaMu.Unlock()
 	if len(caps.Features) > 0 {
 		s.features = append([]string(nil), caps.Features...)
+	} else {
+		s.features = nil
 	}
 	s.maintenanceNotifySupported = caps.SupportsMaintenanceNotify()
+	s.diagnosticTCPHalfCloseSupported = caps.SupportsDiagnosticTCPHalfClose()
 }
 
 func (s *zeroControlLinkSession) SupportsMaintenanceNotify() bool {
 	s.metaMu.RLock()
 	defer s.metaMu.RUnlock()
 	return s.maintenanceNotifySupported
+}
+
+func (s *zeroControlLinkSession) SupportsDiagnosticTCPHalfClose() bool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.diagnosticTCPHalfCloseSupported
 }
 
 // RefreshCapabilities queries `capabilities` live on this active reverse control

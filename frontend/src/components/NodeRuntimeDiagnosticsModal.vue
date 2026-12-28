@@ -2,9 +2,9 @@
   <ModalDialog
     :open="open"
     title="运行诊断"
-    :description="nodeName ? `${nodeName} · 检查本机转发入口、协议落地与远程路由命中` : '检查本机转发入口、协议落地与远程路由命中'"
+    :description="nodeName ? `${nodeName} · 检查本机转发入口、协议落地、远程路由与 TCP 半关闭兼容性` : '检查本机转发入口、协议落地、远程路由与 TCP 半关闭兼容性'"
     size="lg"
-    :busy="loading || traceLoading"
+    :busy="loading || traceLoading || halfCloseLoading"
     fixed-body
     @close="emit('close')"
   >
@@ -15,6 +15,7 @@
         :items="[
           { value: 'status', label: '服务状态' },
           { value: 'trace', label: '路由诊断 (trace_route)' },
+          { value: 'half_close', label: 'TCP 半关闭检测' },
         ]"
       />
 
@@ -188,7 +189,7 @@
         </EmptyState>
       </template>
 
-      <template v-else>
+      <template v-else-if="activeTab === 'trace'">
         <PageAlert v-if="!canDiagnose" tone="warning" title="需要反向控制通道或已验证的 SSH">路由诊断需要通过反向控制通道或 SSH 控制套接字调用 Zero <code>diagnostics.trace_route</code>。</PageAlert>
 
         <form ref="traceRoot" id="trace-route-form" class="form-grid" novalidate @submit.prevent="runTrace">
@@ -263,12 +264,201 @@
           <OutputBlock v-if="traceResponse.result.raw" :value="JSON.stringify(traceResponse.result.raw, null, 2)" label="原始诊断结果 JSON" :max-length="4000" />
         </section>
       </template>
+
+      <template v-else>
+        <PageAlert v-if="!canDiagnose" tone="warning" title="需要反向控制通道或已验证的 SSH">
+          TCP 半关闭检测需要通过反向控制通道或 SSH 控制套接字先核对节点内核能力，再调用 Zero <code>diagnostics.probe_tcp_half_close</code>。
+        </PageAlert>
+
+        <div v-if="halfCloseOptionsLoading" class="diagnostic-loading" data-testid="half-close-options-loading">
+          <UiIcon name="activity" />
+          <div>
+            <strong>正在核对节点内核能力与可选出站成员</strong>
+            <span>确认目标节点是否具备 <code>diagnostic_tcp_half_close_v1</code> 能力，并读取当前具体出站成员列表。</span>
+          </div>
+        </div>
+
+        <template v-else>
+          <PageAlert v-if="halfCloseOptionsError" tone="danger" title="加载半关闭检测选项失败">
+            {{ halfCloseOptionsError }}
+          </PageAlert>
+
+          <PageAlert
+            v-if="halfCloseUnsupported"
+            tone="warning"
+            :title="TCP_HALF_CLOSE_UNSUPPORTED_TITLE"
+            data-testid="half-close-unsupported-alert"
+          >
+            当前节点 Zero 内核未声明 <code>diagnostic_tcp_half_close_v1</code> 能力，无法执行 TCP 半关闭检测，面板不会降级使用普通测速代替。请升级该节点 Zero 内核后重试。
+          </PageAlert>
+
+          <section v-else-if="halfCloseOptions?.capability" class="diagnostic-summary" data-testid="half-close-capability-bar">
+            <div class="diagnostic-summary-main">
+              <div class="diagnostic-summary-badges">
+                <StatusBadge
+                  :tone="halfCloseOptions.capability.supported ? 'success' : 'warning'"
+                  :icon="halfCloseOptions.capability.supported ? 'check' : 'minus'"
+                >
+                  {{ halfCloseOptions.capability.supported ? '内核支持半关闭检测' : '能力待确认' }}
+                </StatusBadge>
+                <StatusBadge v-if="halfCloseOptions.capability.source && halfCloseOptions.capability.source !== 'none'" tone="neutral">
+                  {{ halfCloseOptions.capability.source === 'control_link' ? '反向控制通道' : 'SSH 控制套接字' }}
+                </StatusBadge>
+              </div>
+              <strong>{{ halfCloseOptions.capability.summary }}</strong>
+              <p class="diagnostic-next-step">
+                仅按需经所选具体出站成员向部署方受控测试端发起普通对照 + 写端半关闭（EOF 后回包）两步检测，限定超时，绝不修改策略组选择、健康计数、避让状态或现有连接。
+              </p>
+            </div>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!canDiagnose || halfCloseLoading" @click="loadHalfCloseOptions">
+              <UiIcon name="refresh" />刷新能力与成员
+            </UiButton>
+          </section>
+
+          <form ref="halfCloseRoot" id="tcp-half-close-form" class="form-grid" novalidate @submit.prevent="runHalfClose">
+            <PageAlert v-if="halfCloseErrors.formError.value" class="field-full" tone="danger" title="TCP 半关闭检测失败">
+              {{ halfCloseErrors.formError.value }}
+            </PageAlert>
+
+            <FormField
+              v-if="halfCloseOutboundSelectOptions.length > 0"
+              v-slot="{ controlAttrs }"
+              label="目标出站成员"
+              name="half-close-outbound-select"
+              :error="halfCloseUseManualTag ? '' : halfCloseErrors.fields.target_tag"
+              hint="手动选择一个单一具体出站成员；不支持负载均衡组、中继链或 block。"
+              full
+            >
+              <UiSelect
+                v-model="halfCloseSelectedOutbound"
+                v-bind="controlAttrs"
+                :disabled="!canDiagnose || halfCloseLoading || halfCloseUnsupported"
+                :options="halfCloseOutboundSelectOptions"
+              />
+            </FormField>
+
+            <FormField
+              v-if="halfCloseUseManualTag || halfCloseOutboundSelectOptions.length === 0"
+              v-slot="{ controlAttrs }"
+              :label="halfCloseOutboundSelectOptions.length > 0 ? '手动输入出站成员标签（target_tag）' : '出站成员标签（target_tag）'"
+              name="half-close-target-tag"
+              :error="halfCloseErrors.fields.target_tag"
+              :hint="halfCloseOutboundSelectOptions.length === 0 ? '当前节点未发现已绑定的代理池或独立代理出站，可手动输入具体出站成员标签（如 pool-1/hk-01）。' : '填写该节点 Zero 运行配置中存在的具体出站成员标签。'"
+              full
+            >
+              <UiInput
+                v-model.trim="halfCloseManualTag"
+                v-bind="controlAttrs"
+                :disabled="!canDiagnose || halfCloseLoading || halfCloseUnsupported"
+                placeholder="pool-1/hk-01"
+              />
+            </FormField>
+          </form>
+
+          <section v-if="halfCloseResponse && halfClosePresentation" class="diagnostic-section" data-testid="tcp-half-close-result">
+            <header>
+              <div>
+                <strong data-testid="tcp-half-close-title">{{ halfClosePresentation.title }}</strong>
+                <span class="muted">
+                  执行通道：{{ halfCloseResponse.source === 'control_link' ? '反向控制通道' : 'SSH 控制套接字' }}
+                </span>
+              </div>
+              <StatusBadge
+                :tone="tcpHalfCloseVerdictTone(halfClosePresentation.verdict)"
+                :icon="tcpHalfCloseVerdictIcon(halfClosePresentation.verdict)"
+                data-testid="tcp-half-close-verdict-badge"
+              >
+                {{ halfClosePresentation.verdict_label }}
+              </StatusBadge>
+            </header>
+
+            <p class="diagnostic-next-step" data-testid="tcp-half-close-summary">{{ halfClosePresentation.summary }}</p>
+            <p v-if="halfClosePresentation.next_step" class="diagnostic-next-step">建议：{{ halfClosePresentation.next_step }}</p>
+
+            <dl class="trace-facts">
+              <div>
+                <dt>判定结论</dt>
+                <dd>{{ halfClosePresentation.verdict_label }}</dd>
+              </div>
+              <div>
+                <dt>实际出站路径</dt>
+                <dd class="mono" data-testid="tcp-half-close-path">{{ formatTCPHalfClosePath(halfCloseResponse.result) }}</dd>
+              </div>
+              <div>
+                <dt>受控测试目标</dt>
+                <dd class="mono">{{ halfCloseResponse.result.probe_target || '未配置' }}</dd>
+              </div>
+              <div>
+                <dt>检测时间</dt>
+                <dd class="mono" data-testid="tcp-half-close-checked-at">
+                  {{ halfCloseCheckedAt ? formatExactDateTime(halfCloseCheckedAt) : '未知' }}
+                  <template v-if="halfCloseResponse.result.duration_ms != null">（耗时 {{ halfCloseResponse.result.duration_ms }} ms）</template>
+                </dd>
+              </div>
+              <div>
+                <dt>关键阶段</dt>
+                <dd data-testid="tcp-half-close-stage">{{ halfClosePresentation.stage_label }}</dd>
+              </div>
+              <div>
+                <dt>状态隔离</dt>
+                <dd>
+                  {{ !halfCloseResponse.result.affects_policy_selection && !halfCloseResponse.result.affects_outbound_health ? '不影响策略组选择、健康计数与现有连接' : '按内核返回状态执行' }}
+                </dd>
+              </div>
+            </dl>
+
+            <div
+              v-if="halfCloseResponse.result.control || halfCloseResponse.result.half_close"
+              class="half-close-steps"
+              data-testid="tcp-half-close-steps"
+            >
+              <article v-if="halfCloseResponse.result.control" class="half-close-step-card">
+                <div class="half-close-step-header">
+                  <strong>步骤 1 · 普通对照（写端保持开放）</strong>
+                  <StatusBadge :tone="tcpHalfCloseStepStatusTone(halfCloseResponse.result.control.status)">
+                    {{ tcpHalfCloseStepStatusLabel(halfCloseResponse.result.control.status) }}
+                  </StatusBadge>
+                </div>
+                <div class="half-close-step-meta">
+                  <span v-if="halfCloseResponse.result.control.latency_ms != null">耗时：{{ halfCloseResponse.result.control.latency_ms }} ms</span>
+                  <span>发送 / 接收：{{ halfCloseResponse.result.control.bytes_sent }} / {{ halfCloseResponse.result.control.bytes_received }} B</span>
+                  <span v-if="halfCloseResponse.result.control.stage">阶段：{{ tcpHalfCloseStageLabel(halfCloseResponse.result.control.stage) }}</span>
+                </div>
+                <p v-if="halfCloseResponse.result.control.reason" class="half-close-step-reason">
+                  现象：{{ halfCloseResponse.result.control.reason }}
+                </p>
+              </article>
+
+              <article v-if="halfCloseResponse.result.half_close" class="half-close-step-card">
+                <div class="half-close-step-header">
+                  <strong>步骤 2 · 半关闭检测（写端 FIN 后等待确认 EOF 回执）</strong>
+                  <StatusBadge :tone="tcpHalfCloseStepStatusTone(halfCloseResponse.result.half_close.status)">
+                    {{ tcpHalfCloseStepStatusLabel(halfCloseResponse.result.half_close.status) }}
+                  </StatusBadge>
+                </div>
+                <div class="half-close-step-meta">
+                  <span v-if="halfCloseResponse.result.half_close.latency_ms != null">耗时：{{ halfCloseResponse.result.half_close.latency_ms }} ms</span>
+                  <span>发送 / 接收：{{ halfCloseResponse.result.half_close.bytes_sent }} / {{ halfCloseResponse.result.half_close.bytes_received }} B</span>
+                  <span v-if="halfCloseResponse.result.half_close.stage">阶段：{{ tcpHalfCloseStageLabel(halfCloseResponse.result.half_close.stage) }}</span>
+                </div>
+                <div v-if="halfClosePhenomena.length" class="diagnostic-reason-chips">
+                  <span v-for="item in halfClosePhenomena" :key="item" class="diagnostic-chip">{{ item }}</span>
+                </div>
+                <p v-if="halfCloseResponse.result.half_close.reason" class="half-close-step-reason">
+                  现象：{{ halfCloseResponse.result.half_close.reason }}
+                </p>
+              </article>
+            </div>
+          </section>
+        </template>
+      </template>
     </div>
 
     <template #footer="{ requestClose }">
-      <UiButton variant="secondary" type="button" :disabled="loading || traceLoading" @click="requestClose">关闭</UiButton>
+      <UiButton variant="secondary" type="button" :disabled="loading || traceLoading || halfCloseLoading" @click="requestClose">关闭</UiButton>
       <UiButton v-if="activeTab === 'status'" type="button" :loading="loading" :disabled="!canDiagnose" @click="run"><UiIcon name="refresh" />{{ snapshot ? '重新诊断' : '运行诊断' }}</UiButton>
-      <UiButton v-else form="trace-route-form" type="submit" :loading="traceLoading" :disabled="!canDiagnose" data-testid="submit-trace-route"><UiIcon name="search" />执行路由诊断</UiButton>
+      <UiButton v-else-if="activeTab === 'trace'" form="trace-route-form" type="submit" :loading="traceLoading" :disabled="!canDiagnose" data-testid="submit-trace-route"><UiIcon name="search" />执行路由诊断</UiButton>
+      <UiButton v-else form="tcp-half-close-form" type="submit" :loading="halfCloseLoading" :disabled="!canDiagnose || halfCloseOptionsLoading || halfCloseUnsupported" data-testid="submit-tcp-half-close"><UiIcon name="activity" />执行半关闭检测</UiButton>
     </template>
   </ModalDialog>
 </template>
@@ -278,16 +468,32 @@ import { useFormErrors } from '../composables/useFormState'
 import TableText from './TableText.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import {
+  fetchNodeTCPHalfCloseOptions,
   runNodeDiagnostics,
+  runNodeTCPHalfCloseProbe,
   runNodeTraceRoute,
   type NodeDiagnosticReason,
   type NodeDiagnosticSnapshot,
   type NodeDiagnosticStatus,
+  type NodeTCPHalfCloseOptionsResponse,
+  type NodeTCPHalfCloseProbeResponse,
   type TraceRouteParams,
   type TraceRouteResponse,
 } from '../api/nodeDiagnostics'
 import { normalizeApiErrorMessage } from '../utils/apiError'
 import { formatExactDateTime } from '../utils/format'
+import {
+  TCP_HALF_CLOSE_UNSUPPORTED_TITLE,
+  formatTCPHalfClosePath,
+  resolveTCPHalfCloseCheckedAt,
+  resolveTCPHalfClosePresentation,
+  tcpHalfClosePhenomenonLabels,
+  tcpHalfCloseStageLabel,
+  tcpHalfCloseStepStatusLabel,
+  tcpHalfCloseStepStatusTone,
+  tcpHalfCloseVerdictIcon,
+  tcpHalfCloseVerdictTone,
+} from '../utils/tcpHalfCloseDiagnostics'
 import {
   controlLinkErrorLabel,
   degradedReasonLabel,
@@ -324,12 +530,48 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: [] }>()
 const canDiagnose = computed(() => Boolean(props.sshReady || props.controlReady))
-const activeTab = ref<'status' | 'trace'>('status')
+const activeTab = ref<'status' | 'trace' | 'half_close'>('status')
 const includeExternalProbe = ref(false)
 const loading = ref(false)
 const error = ref('')
 const snapshot = ref<NodeDiagnosticSnapshot | null>(null)
 let requestSequence = 0
+
+const MANUAL_OUTBOUND_OPTION = '__manual__'
+const halfCloseOptionsLoading = ref(false)
+const halfCloseOptionsError = ref('')
+const halfCloseOptions = ref<NodeTCPHalfCloseOptionsResponse | null>(null)
+const halfCloseSelectedOutbound = ref('')
+const halfCloseManualTag = ref('')
+const halfCloseLoading = ref(false)
+const halfCloseErrors = useFormErrors()
+const halfCloseRoot = ref<HTMLFormElement | null>(null)
+const halfCloseResponse = ref<NodeTCPHalfCloseProbeResponse | null>(null)
+let halfCloseOptionsSequence = 0
+let halfCloseSequence = 0
+
+const halfCloseUnsupported = computed(() => halfCloseOptions.value?.capability?.status === 'unsupported')
+const halfCloseUseManualTag = computed(() =>
+  halfCloseSelectedOutbound.value === MANUAL_OUTBOUND_OPTION || (halfCloseOptions.value?.outbounds?.length || 0) === 0,
+)
+const halfCloseOutboundSelectOptions = computed(() => {
+  const outbounds = halfCloseOptions.value?.outbounds || []
+  if (outbounds.length === 0) return []
+  return [
+    ...outbounds.map(item => ({
+      value: item.tag,
+      label: item.binding ? `${item.label} · ${item.binding}` : item.label,
+    })),
+    { value: MANUAL_OUTBOUND_OPTION, label: '手动输入其他出站标签…' },
+  ]
+})
+const halfClosePresentation = computed(() =>
+  halfCloseResponse.value ? resolveTCPHalfClosePresentation(halfCloseResponse.value) : null,
+)
+const halfCloseCheckedAt = computed(() => resolveTCPHalfCloseCheckedAt(halfCloseResponse.value))
+const halfClosePhenomena = computed(() =>
+  tcpHalfClosePhenomenonLabels(halfCloseResponse.value?.result?.half_close),
+)
 
 const traceLoading = ref(false)
 const traceErrors = useFormErrors()
@@ -364,9 +606,26 @@ for (const key of Object.keys(traceForm) as (keyof typeof traceForm)[]) {
   })
 }
 
+watch([halfCloseSelectedOutbound, halfCloseManualTag], () => {
+  halfCloseErrors.clear()
+  halfCloseResponse.value = null
+  halfCloseSequence++
+  halfCloseLoading.value = false
+})
+
+watch(activeTab, tab => {
+  if (tab === 'half_close' && props.open && props.nodeId && canDiagnose.value && !halfCloseOptions.value && !halfCloseOptionsLoading.value) {
+    void loadHalfCloseOptions()
+  }
+})
+
 watch(() => [props.open, props.nodeId] as const, ([open, nodeId], previous) => {
   traceSequence++
   traceLoading.value = false
+  halfCloseOptionsSequence++
+  halfCloseSequence++
+  halfCloseOptionsLoading.value = false
+  halfCloseLoading.value = false
   if (!open || !nodeId) return
   if (!previous || !previous[0] || previous[1] !== nodeId) {
     activeTab.value = 'status'
@@ -375,6 +634,12 @@ watch(() => [props.open, props.nodeId] as const, ([open, nodeId], previous) => {
     error.value = ''
     traceResponse.value = null
     traceErrors.clear()
+    halfCloseOptions.value = null
+    halfCloseOptionsError.value = ''
+    halfCloseSelectedOutbound.value = ''
+    halfCloseManualTag.value = ''
+    halfCloseResponse.value = null
+    halfCloseErrors.clear()
     if (canDiagnose.value) void run()
   }
 }, { immediate: true })
@@ -439,6 +704,61 @@ async function runTrace() {
     if (sequence === traceSequence) await traceErrors.applyApiError(cause, '远程路由诊断失败，请检查参数或节点控制通道状态。', traceRoot)
   } finally {
     if (sequence === traceSequence) traceLoading.value = false
+  }
+}
+
+async function loadHalfCloseOptions() {
+  if (!props.nodeId || !canDiagnose.value) return
+  const sequence = ++halfCloseOptionsSequence
+  halfCloseOptionsLoading.value = true
+  halfCloseOptionsError.value = ''
+  try {
+    const data = await fetchNodeTCPHalfCloseOptions(props.nodeId)
+    if (sequence !== halfCloseOptionsSequence) return
+    halfCloseOptions.value = data
+    const outbounds = data?.outbounds || []
+    if (outbounds.length > 0) {
+      const stillExists = outbounds.some(item => item.tag === halfCloseSelectedOutbound.value)
+      if (!stillExists && halfCloseSelectedOutbound.value !== MANUAL_OUTBOUND_OPTION) {
+        halfCloseSelectedOutbound.value = outbounds[0].tag
+      }
+    } else {
+      halfCloseSelectedOutbound.value = MANUAL_OUTBOUND_OPTION
+    }
+  } catch (cause: any) {
+    if (sequence === halfCloseOptionsSequence) {
+      halfCloseOptionsError.value = normalizeApiErrorMessage(cause, '读取节点半关闭检测能力与出站成员失败。')
+    }
+  } finally {
+    if (sequence === halfCloseOptionsSequence) halfCloseOptionsLoading.value = false
+  }
+}
+
+async function runHalfClose() {
+  if (!props.nodeId || !canDiagnose.value || halfCloseLoading.value || halfCloseUnsupported.value) return
+  const sequence = ++halfCloseSequence
+  halfCloseResponse.value = null
+  const targetTag = (halfCloseUseManualTag.value ? halfCloseManualTag.value : halfCloseSelectedOutbound.value).trim()
+  const problems: Record<string, string> = {}
+  if (!targetTag) {
+    problems.target_tag = '请选择或填写一个具体的出站成员标签。'
+  } else if (targetTag.length > 128 || /[\s\0]/.test(targetTag)) {
+    problems.target_tag = '出站成员标签不能包含空白或控制字符，且长度不能超过 128。'
+  }
+  if (!await halfCloseErrors.applyValidation(problems, halfCloseRoot) || sequence !== halfCloseSequence) return
+
+  halfCloseLoading.value = true
+  try {
+    const result = await runNodeTCPHalfCloseProbe(props.nodeId, { target_tag: targetTag })
+    if (sequence === halfCloseSequence) {
+      halfCloseResponse.value = result
+    }
+  } catch (cause: any) {
+    if (sequence === halfCloseSequence) {
+      await halfCloseErrors.applyApiError(cause, '执行 TCP 半关闭检测失败，请检查节点控制通道状态。', halfCloseRoot)
+    }
+  } finally {
+    if (sequence === halfCloseSequence) halfCloseLoading.value = false
   }
 }
 
@@ -515,5 +835,10 @@ function reasonLabel(reason?: NodeDiagnosticReason) {
 .trace-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
 .trace-facts>div{display:grid;gap:2px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
 .trace-facts dt{font-size:11px;color:var(--muted)}.trace-facts dd{margin:0;font-size:12px;color:var(--text-strong);word-break:break-all}
-@media(max-width:640px){.diagnostic-summary{align-items:stretch;flex-direction:column}.diagnostic-facts,.trace-facts{grid-template-columns:1fr}}
+.half-close-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.half-close-step-card{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface-soft);align-content:start}
+.half-close-step-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-strong)}
+.half-close-step-meta{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--muted)}
+.half-close-step-reason{margin:0;font-size:12px;color:var(--text-body);line-height:1.5;word-break:break-word}
+@media(max-width:640px){.diagnostic-summary{align-items:stretch;flex-direction:column}.diagnostic-facts,.trace-facts,.half-close-steps{grid-template-columns:1fr}}
 </style>

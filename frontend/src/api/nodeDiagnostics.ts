@@ -165,6 +165,103 @@ export interface TraceRouteResponse {
   result: TraceRouteResult
 }
 
+export interface TCPHalfCloseCapabilityStatus {
+  status: 'supported' | 'unsupported' | 'unavailable' | string
+  supported: boolean
+  source: 'control_link' | 'ssh_control_socket' | 'none' | string
+  feature: string
+  summary: string
+}
+
+export interface TCPHalfCloseOutboundOption {
+  tag: string
+  label: string
+  protocol?: string
+  source: 'proxy_pool' | 'endpoint_egress' | 'entry_path' | string
+  pool_id?: number
+  pool_name?: string
+  binding?: string
+}
+
+export interface NodeTCPHalfCloseOptionsResponse {
+  node_id: number
+  capability: TCPHalfCloseCapabilityStatus
+  outbounds: TCPHalfCloseOutboundOption[]
+}
+
+export interface TCPHalfCloseProbeParams {
+  target_tag: string
+}
+
+export interface TCPHalfCloseStepOutcome {
+  status: 'passed' | 'failed' | 'skipped' | string
+  latency_ms?: number | null
+  bytes_sent: number
+  bytes_received: number
+  stage?: string
+  error_code?: string
+  reason?: string
+}
+
+export interface TCPHalfCloseSecondStepOutcome {
+  status: 'passed' | 'failed' | 'skipped' | string
+  latency_ms?: number | null
+  bytes_sent: number
+  bytes_received: number
+  early_response_detected: boolean
+  eof_before_response: boolean
+  timed_out: boolean
+  stage?: string
+  error_code?: string
+  reason?: string
+}
+
+export interface TCPHalfCloseProbeResult {
+  operation_id?: string
+  core_instance_id?: string
+  operation_kind?: string
+  protocol?: string
+  target_tag: string
+  actual_outbound_tag?: string
+  probe_target?: string
+  verdict: 'passed' | 'failed' | 'inconclusive' | string
+  terminal_status?: string
+  failure_stage?: string
+  error_code?: string
+  reason?: string
+  control?: TCPHalfCloseStepOutcome | null
+  half_close?: TCPHalfCloseSecondStepOutcome | null
+  affects_policy_selection: boolean
+  affects_outbound_health: boolean
+  bypasses_outbound_health_quarantine: boolean
+  timeout_ms?: number
+  dns_budget_ms?: number
+  transport_budget_ms?: number
+  deadline_capped?: boolean
+  started_at_unix_ms?: number | null
+  completed_at_unix_ms?: number | null
+  duration_ms?: number | null
+}
+
+export interface TCPHalfClosePresentation {
+  verdict: 'passed' | 'failed' | 'inconclusive' | string
+  verdict_label: string
+  tone: 'success' | 'danger' | 'warning' | string
+  title: string
+  stage_label: string
+  summary: string
+  next_step?: string
+}
+
+export interface NodeTCPHalfCloseProbeResponse {
+  node_id: number
+  source: 'control_link' | 'ssh_control_socket' | string
+  capability_supported: boolean
+  checked_at: string
+  presentation?: TCPHalfClosePresentation | null
+  result: TCPHalfCloseProbeResult
+}
+
 export interface FlowSource {
   ip?: string
   port?: number
@@ -450,6 +547,39 @@ export async function runNodeTraceRoute(nodeId: number, params: TraceRouteParams
       { timeout: 30_000, headers: authHeaders() },
     )
     return response.data?.data as TraceRouteResponse
+  } catch (cause: any) {
+    if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
+    throw cause
+  }
+}
+
+export async function fetchNodeTCPHalfCloseOptions(
+  nodeId: number,
+  signal?: AbortSignal,
+): Promise<NodeTCPHalfCloseOptionsResponse> {
+  try {
+    const response = await axios.get(
+      `${API_BASE}/nodes/${nodeId}/diagnostics/tcp-half-close/options`,
+      { timeout: 15_000, headers: authHeaders(), signal },
+    )
+    return response.data?.data as NodeTCPHalfCloseOptionsResponse
+  } catch (cause: any) {
+    if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
+    throw cause
+  }
+}
+
+export async function runNodeTCPHalfCloseProbe(
+  nodeId: number,
+  params: TCPHalfCloseProbeParams,
+): Promise<NodeTCPHalfCloseProbeResponse> {
+  try {
+    const response = await axios.post(
+      `${API_BASE}/nodes/${nodeId}/diagnostics/tcp-half-close`,
+      { target_tag: params.target_tag },
+      { timeout: 30_000, headers: authHeaders() },
+    )
+    return response.data?.data as NodeTCPHalfCloseProbeResponse
   } catch (cause: any) {
     if (cause?.response) cause.response.data = normalizeApiErrorPayload(cause.response.data)
     throw cause

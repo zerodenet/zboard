@@ -3327,6 +3327,47 @@ paths:
               schema: { $ref: "#/components/schemas/ApiResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/diagnostics/tcp-half-close/options:
+    get:
+      operationId: getNodeTCPHalfCloseOptions
+      tags: [nodes, admin]
+      summary: Read selectable concrete outbound members and live TCP half-close capability for a node
+      description: Admin only. Read-only inspection of concrete outbounds configured on the node and whether the live Zero kernel advertises diagnostic_tcp_half_close_v1.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200":
+          description: Kernel capability status and selectable concrete outbound members
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/nodes/{id}/diagnostics/tcp-half-close:
+    post:
+      operationId: probeNodeTCPHalfClose
+      tags: [nodes, admin]
+      summary: Run Zero diagnostics.probe_tcp_half_close on a single concrete outbound member
+      description: Admin only. Verifies live diagnostic_tcp_half_close_v1 capability first and returns inconclusive without falling back to URL speed tests on legacy kernels. On-demand and strictly read-only; never mutates policy selection, health counters, quarantine state, or active connections.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_tag]
+              properties:
+                target_tag: { type: string }
+      responses:
+        "200":
+          description: Structured two-step TCP half-close diagnostic verdict and presentation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/nodes/{id}/flows:
     get:
       operationId: getNodeFlows

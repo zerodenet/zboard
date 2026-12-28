@@ -201,6 +201,8 @@ func RegisterRoutesWithProjectionSupervisor(srv *rest.Server, db *gorm.DB, jwtSe
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/system-actions", h.NodeSystemActionsHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/diagnostics", h.NodeRuntimeDiagnosticsHandler),
 		newRoute(http.MethodPost, "/api/v1/nodes/:id/diagnostics/trace-route", h.NodeTraceRouteHandler),
+		newRoute(http.MethodGet, "/api/v1/nodes/:id/diagnostics/tcp-half-close/options", h.NodeTCPHalfCloseOptionsHandler),
+		newRoute(http.MethodPost, "/api/v1/nodes/:id/diagnostics/tcp-half-close", h.NodeTCPHalfCloseProbeHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/flows", h.NodeFlowsHandler),
 		newRoute(http.MethodGet, "/api/v1/nodes/:id/route-policy", h.NodeRoutePolicyHandler),
 		newRoute(http.MethodPut, "/api/v1/nodes/:id/route-policy", h.NodeRoutePolicyHandler),

@@ -24,6 +24,7 @@ import (
 	"github.com/zerodenet/zboard/backend/internal/capabilities/platform"
 	"github.com/zerodenet/zboard/backend/internal/readtiming"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -363,6 +364,7 @@ type handlers struct {
 	controlLinkOnce         sync.Once
 	controlLink             *zeroControlLinkHub
 	externalTCPProbe        func(ctx context.Context, address string, port int) (time.Duration, error)
+	openNodeControlSocket   func(ctx context.Context, node model.Node) (net.Conn, func(), error)
 	maintenanceOnce         sync.Once
 	maintenanceHub          *maintenanceReportHub
 	releaseCacheOnce        sync.Once
