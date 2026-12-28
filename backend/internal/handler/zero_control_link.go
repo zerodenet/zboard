@@ -982,7 +982,11 @@ func (h *handlers) tcpHalfCloseProbeTargetSuppressed(node model.Node, probe kern
 	if session := hub.Get(node.ID); session != nil && session.CapabilitiesKnown() {
 		return !session.SupportsDiagnosticTCPHalfClose()
 	}
-	return false
+	// Fail closed: when target kernel capability is unknown (e.g. cold cache,
+	// incomplete SSH probe, or legacy kernel without capability reporting),
+	// conservatively omit runtime.tcp_half_close_probe_target during rendering
+	// without modifying the persisted Node.Config value.
+	return true
 }
 
 func (h *handlers) controlLinkDetourSuppressed(node model.Node, probe kernelProbe) bool {

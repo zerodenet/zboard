@@ -1237,7 +1237,13 @@ func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, 
 	enableControlLink := len(controlLink) > 0 && controlLink[0]
 	suppressExtended := len(controlLink) > 1 && controlLink[1]
 	suppressDetour := len(controlLink) > 2 && controlLink[2]
-	suppressHalfCloseTarget := len(controlLink) > 3 && controlLink[3]
+	// Conservatively omit runtime.tcp_half_close_probe_target whenever the caller
+	// did not explicitly confirm target kernel support (e.g. install, explicit
+	// downgrade, or bootstrap before live capability confirmation).
+	suppressHalfCloseTarget := true
+	if len(controlLink) > 3 {
+		suppressHalfCloseTarget = controlLink[3]
+	}
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
@@ -1600,11 +1606,11 @@ func parseKernelProbe(output string) (kernelProbe, error) {
 		Installed: values["ZBOARD_INSTALLED"] == "1", Version: strings.TrimPrefix(values["ZBOARD_VERSION"], "v"),
 		BinarySHA256: strings.ToLower(values["ZBOARD_BINARY_SHA"]), ConfigSHA256: strings.ToLower(values["ZBOARD_CONFIG_SHA"]),
 		ServiceStatus: values["ZBOARD_SERVICE"], ControlStatus: values["ZBOARD_CONTROL"], DeviceLoad: values["ZBOARD_DEVICE_LOAD"] == "1",
-		DeviceLoadKnown:          values["ZBOARD_DEVICE_LOAD"] == "1" || values["ZBOARD_DEVICE_LOAD"] == "0",
-		ControlLink:              values["ZBOARD_CONTROL_LINK"] == "1",
-		ControlLinkKnown:         values["ZBOARD_CONTROL_LINK"] == "1" || values["ZBOARD_CONTROL_LINK"] == "0",
-		ControlLinkExtended:      values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1",
-		ControlLinkExtendedKnown: values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1" || values["ZBOARD_CONTROL_LINK_EXTENDED"] == "0",
+		DeviceLoadKnown:             values["ZBOARD_DEVICE_LOAD"] == "1" || values["ZBOARD_DEVICE_LOAD"] == "0",
+		ControlLink:                 values["ZBOARD_CONTROL_LINK"] == "1",
+		ControlLinkKnown:            values["ZBOARD_CONTROL_LINK"] == "1" || values["ZBOARD_CONTROL_LINK"] == "0",
+		ControlLinkExtended:         values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1",
+		ControlLinkExtendedKnown:    values["ZBOARD_CONTROL_LINK_EXTENDED"] == "1" || values["ZBOARD_CONTROL_LINK_EXTENDED"] == "0",
 		ControlLinkDetour:           values["ZBOARD_CONTROL_LINK_DETOUR"] == "1",
 		ControlLinkDetourKnown:      values["ZBOARD_CONTROL_LINK_DETOUR"] == "1" || values["ZBOARD_CONTROL_LINK_DETOUR"] == "0",
 		DiagnosticTCPHalfClose:      values["ZBOARD_TCP_HALF_CLOSE_TARGET"] == "1",

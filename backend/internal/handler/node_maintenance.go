@@ -801,7 +801,15 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressExtended := h.controlLinkForPublication(node, probe)
 	suppressDetour := h.controlLinkDetourSuppressed(node, probe)
-	suppressHalfCloseTarget := h.tcpHalfCloseProbeTargetSuppressed(node, probe)
+	// During maintenance install/upgrade/downgrade to a different release binary,
+	// conservatively omit runtime.tcp_half_close_probe_target until the target
+	// kernel boots and advertises diagnostic_tcp_half_close_v1.
+	suppressHalfCloseTarget := true
+	if !action.AllowDowngrade &&
+		strings.TrimPrefix(strings.TrimSpace(probe.Version), "v") != "" &&
+		strings.TrimPrefix(strings.TrimSpace(probe.Version), "v") == strings.TrimPrefix(strings.TrimSpace(release.Version), "v") {
+		suppressHalfCloseTarget = h.tcpHalfCloseProbeTargetSuppressed(node, probe)
+	}
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
 		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, suppressDetour, suppressHalfCloseTarget,
 	)

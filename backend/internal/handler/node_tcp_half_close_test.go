@@ -1109,20 +1109,38 @@ func TestNodeTCPHalfCloseRuntimeTargetPersistencePublishAndLegacySuppression(t *
 func TestParseKernelProbeAndSSHLegacySuppressionForTCPHalfCloseTarget(t *testing.T) {
 	f := newOrderFixture(t)
 	h := f.h
-	sha := strings.Repeat("a", 64)
+	if err := h.db.Create(&model.Installation{ID: 1, SiteURL: "https://panel.example.com"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	legacySHA := strings.Repeat("a", 64)
+	supportedSHA := strings.Repeat("b", 64)
+	unknownSHA := strings.Repeat("c", 64)
+
+	node := model.Node{
+		Name:      "ssh-publish-node",
+		Region:    "CN-GD",
+		Address:   "198.51.100.96",
+		Config:    `{"runtime":{"tcp_half_close_probe_target":"127.0.0.1:18080"}}`,
+		IsEnabled: true,
+	}
+	if err := h.db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
 	baseLines := []string{
 		"ZBOARD_OS=debian 12",
 		"ZBOARD_ARCH=x86_64",
 		"ZBOARD_LIBC=glibc 2.36",
 		"ZBOARD_SYSTEMD=1",
 		"ZBOARD_INSTALLED=1",
-		"ZBOARD_VERSION=0.1.9",
-		"ZBOARD_BINARY_SHA=" + sha,
+		"ZBOARD_VERSION=0.0.3-dev.202612111711",
+		"ZBOARD_BINARY_SHA=" + legacySHA,
 		"ZBOARD_CONFIG_SHA=",
 		"ZBOARD_SERVICE=active",
 		"ZBOARD_CONTROL=healthy",
 	}
 
+	// 1. Legacy SSH binary probe (ZBOARD_TCP_HALF_CLOSE_TARGET=0) suppresses target before render/SHA.
 	legacyProbe, err := parseKernelProbe(strings.Join(append(append([]string(nil), baseLines...), "ZBOARD_TCP_HALF_CLOSE_TARGET=0"), "\n"))
 	if err != nil {
 		t.Fatalf("parseKernelProbe legacy: %v", err)
@@ -1130,20 +1148,27 @@ func TestParseKernelProbeAndSSHLegacySuppressionForTCPHalfCloseTarget(t *testing
 	if !legacyProbe.DiagnosticTCPHalfCloseKnown || legacyProbe.DiagnosticTCPHalfClose {
 		t.Fatalf("expected legacy SSH probe to record known=true supported=false, got %+v", legacyProbe)
 	}
-	node := model.Node{
-		ID:     42,
-		Config: `{"runtime":{"tcp_half_close_probe_target":"127.0.0.1:18080"}}`,
-	}
-	if !h.tcpHalfCloseProbeTargetSuppressed(node, legacyProbe) {
+	suppressLegacy := h.tcpHalfCloseProbeTargetSuppressed(node, legacyProbe)
+	if !suppressLegacy {
 		t.Fatal("expected SSH legacy probe ZBOARD_TCP_HALF_CLOSE_TARGET=0 to suppress runtime.tcp_half_close_probe_target")
 	}
-	// Cached by binary SHA so subsequent publish without control link keeps suppressing.
-	if !h.tcpHalfCloseProbeTargetSuppressed(node, kernelProbe{BinarySHA256: sha}) {
+	legacyPayload, legacyConfigSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
+		context.Background(), node, "conn-secret", false, false, false, false, false, suppressLegacy,
+	)
+	if err != nil {
+		t.Fatalf("compile legacy SSH runtime config: %v", err)
+	}
+	if strings.Contains(string(legacyPayload), "tcp_half_close_probe_target") {
+		t.Fatalf("legacy SSH payload must omit runtime.tcp_half_close_probe_target: %s", legacyPayload)
+	}
+	// Cached by binary SHA so subsequent SSH publication keeps suppressing.
+	if !h.tcpHalfCloseProbeTargetSuppressed(node, kernelProbe{BinarySHA256: legacySHA}) {
 		t.Fatal("expected cached binary SHA suppression to persist across SSH publications")
 	}
 
-	supportedSHA := strings.Repeat("b", 64)
+	// 2. Supported SSH binary probe (ZBOARD_TCP_HALF_CLOSE_TARGET=1) emits target and updates SHA.
 	supportedLines := append([]string(nil), baseLines...)
+	supportedLines[5] = "ZBOARD_VERSION=0.0.3-dev.202612290600"
 	supportedLines[6] = "ZBOARD_BINARY_SHA=" + supportedSHA
 	supportedProbe, err := parseKernelProbe(strings.Join(append(supportedLines, "ZBOARD_TCP_HALF_CLOSE_TARGET=1"), "\n"))
 	if err != nil {
@@ -1152,7 +1177,114 @@ func TestParseKernelProbeAndSSHLegacySuppressionForTCPHalfCloseTarget(t *testing
 	if !supportedProbe.DiagnosticTCPHalfCloseKnown || !supportedProbe.DiagnosticTCPHalfClose {
 		t.Fatalf("expected supported SSH probe to record known=true supported=true, got %+v", supportedProbe)
 	}
-	if h.tcpHalfCloseProbeTargetSuppressed(node, supportedProbe) {
+	suppressSupported := h.tcpHalfCloseProbeTargetSuppressed(node, supportedProbe)
+	if suppressSupported {
 		t.Fatal("expected SSH supported probe ZBOARD_TCP_HALF_CLOSE_TARGET=1 to retain runtime.tcp_half_close_probe_target")
+	}
+	supportedPayload, supportedConfigSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
+		context.Background(), node, "conn-secret", false, false, false, false, false, suppressSupported,
+	)
+	if err != nil {
+		t.Fatalf("compile supported SSH runtime config: %v", err)
+	}
+	var supportedDoc map[string]any
+	if err := json.Unmarshal(supportedPayload, &supportedDoc); err != nil {
+		t.Fatal(err)
+	}
+	rt, ok := supportedDoc["runtime"].(map[string]any)
+	if !ok || rt["tcp_half_close_probe_target"] != "127.0.0.1:18080" {
+		t.Fatalf("expected supported SSH payload to include runtime.tcp_half_close_probe_target, got %#v", supportedDoc["runtime"])
+	}
+	if supportedConfigSHA == legacyConfigSHA {
+		t.Fatalf("expected rendered config SHA to reflect presence/omission of tcp_half_close_probe_target (both %s)", supportedConfigSHA)
+	}
+
+	// 3. Unknown SSH capability (no ZBOARD_TCP_HALF_CLOSE_TARGET line, uncached) conservatively omits target.
+	unknownLines := append([]string(nil), baseLines...)
+	unknownLines[6] = "ZBOARD_BINARY_SHA=" + unknownSHA
+	unknownProbe, err := parseKernelProbe(strings.Join(unknownLines, "\n"))
+	if err != nil {
+		t.Fatalf("parseKernelProbe unknown: %v", err)
+	}
+	if unknownProbe.DiagnosticTCPHalfCloseKnown {
+		t.Fatalf("expected unknown SSH probe to have DiagnosticTCPHalfCloseKnown=false, got %+v", unknownProbe)
+	}
+	if !h.tcpHalfCloseProbeTargetSuppressed(node, unknownProbe) {
+		t.Fatal("unknown capability must conservatively omit runtime.tcp_half_close_probe_target")
+	}
+
+	// 4. Install / bootstrap / downgrade paths conservatively omit target even when node has it configured.
+	installPayload, _, err := h.compileNodeRuntimeConfigContext(context.Background(), node, "conn-secret", "0.0.3-dev.202612111711")
+	if err != nil {
+		t.Fatalf("compileNodeRuntimeConfigContext (install/downgrade): %v", err)
+	}
+	if strings.Contains(string(installPayload), "tcp_half_close_probe_target") {
+		t.Fatalf("install/downgrade default compile path must conservatively omit tcp_half_close_probe_target: %s", installPayload)
+	}
+	bootstrapPayload, _, _, err := h.compileNodeRuntimeConfigForCapabilities(context.Background(), node, "conn-secret", false, true, true, false)
+	if err != nil {
+		t.Fatalf("compileNodeRuntimeConfigForCapabilities (bootstrap): %v", err)
+	}
+	if strings.Contains(string(bootstrapPayload), "tcp_half_close_probe_target") {
+		t.Fatalf("bootstrap compile path without explicit half-close confirmation must conservatively omit tcp_half_close_probe_target: %s", bootstrapPayload)
+	}
+
+	// 5. Fast-cache path in resolvePublicationKernelProbe respects cached capability and bypasses when uncached.
+	now := time.Now().UTC()
+	node.ConnectorLastSeenAt = &now
+	node.AssetTag = "asset-ssh-fast-cache"
+	node.KernelState = &model.NodeKernelState{
+		NodeID:           node.ID,
+		PlatformOS:       "debian 12",
+		Architecture:     "x86_64",
+		Libc:             "glibc 2.36",
+		InstalledVersion: "0.0.3-dev.202612111711",
+		InstalledSHA256:  legacySHA,
+		ServiceStatus:    "active",
+		ControlStatus:    "healthy",
+	}
+	h.controlLinkHub().SetCapability(node.ID, legacySHA, false)
+	h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, legacySHA, false)
+	if err := h.services.NodeDeviceLoad.SetCapability(context.Background(), node, legacySHA, true, now); err != nil {
+		t.Fatal(err)
+	}
+	cachedLegacyProbe, err := h.resolvePublicationKernelProbe(context.Background(), node)
+	if err != nil {
+		t.Fatalf("resolvePublicationKernelProbe fast-cache legacy: %v", err)
+	}
+	if !cachedLegacyProbe.DiagnosticTCPHalfCloseKnown || cachedLegacyProbe.DiagnosticTCPHalfClose {
+		t.Fatalf("expected fast-cache to preserve cached legacy DiagnosticTCPHalfClose=false, got %+v", cachedLegacyProbe)
+	}
+	if !h.tcpHalfCloseProbeTargetSuppressed(node, cachedLegacyProbe) {
+		t.Fatal("expected fast-cache legacy probe to suppress runtime.tcp_half_close_probe_target")
+	}
+
+	// Fast-cache hit for confirmed-supported binary SHA preserves runtime.tcp_half_close_probe_target.
+	node.KernelState.InstalledVersion = "0.0.3-dev.202612290600"
+	node.KernelState.InstalledSHA256 = supportedSHA
+	h.controlLinkHub().SetCapability(node.ID, supportedSHA, false)
+	h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, supportedSHA, true)
+	if err := h.services.NodeDeviceLoad.SetCapability(context.Background(), node, supportedSHA, true, now); err != nil {
+		t.Fatal(err)
+	}
+	cachedSupportedProbe, err := h.resolvePublicationKernelProbe(context.Background(), node)
+	if err != nil {
+		t.Fatalf("resolvePublicationKernelProbe fast-cache supported: %v", err)
+	}
+	if !cachedSupportedProbe.DiagnosticTCPHalfCloseKnown || !cachedSupportedProbe.DiagnosticTCPHalfClose {
+		t.Fatalf("expected fast-cache to preserve cached supported DiagnosticTCPHalfClose=true, got %+v", cachedSupportedProbe)
+	}
+	if h.tcpHalfCloseProbeTargetSuppressed(node, cachedSupportedProbe) {
+		t.Fatal("expected fast-cache supported probe to retain runtime.tcp_half_close_probe_target")
+	}
+
+	// Switch to uncached binary SHA: fast-cache MUST NOT silently return unknown without probing SSH.
+	node.KernelState.InstalledSHA256 = unknownSHA
+	h.controlLinkHub().SetCapability(node.ID, unknownSHA, false)
+	if err := h.services.NodeDeviceLoad.SetCapability(context.Background(), node, unknownSHA, true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.resolvePublicationKernelProbe(context.Background(), node); err == nil {
+		t.Fatal("expected uncached binary SHA with configured tcp_half_close_probe_target to bypass fast-cache and attempt SSH probe")
 	}
 }
