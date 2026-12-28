@@ -347,10 +347,10 @@
               full
             >
               <UiInput
-                v-model.trim="halfCloseManualTag"
+                v-model="halfCloseManualTag"
                 v-bind="controlAttrs"
                 :disabled="!canDiagnose || halfCloseLoading || halfCloseUnsupported"
-                placeholder="pool-1/hk-01"
+                placeholder="pool-1/香港 01"
               />
             </FormField>
           </form>
@@ -570,7 +570,7 @@ const halfClosePresentation = computed(() =>
 )
 const halfCloseCheckedAt = computed(() => resolveTCPHalfCloseCheckedAt(halfCloseResponse.value))
 const halfClosePhenomena = computed(() =>
-  tcpHalfClosePhenomenonLabels(halfCloseResponse.value?.result?.half_close),
+  tcpHalfClosePhenomenonLabels(halfCloseResponse.value?.result?.half_close, halfCloseResponse.value?.result),
 )
 
 const traceLoading = ref(false)
@@ -742,8 +742,8 @@ async function runHalfClose() {
   const problems: Record<string, string> = {}
   if (!targetTag) {
     problems.target_tag = '请选择或填写一个具体的出站成员标签。'
-  } else if (targetTag.length > 128 || /[\s\0]/.test(targetTag)) {
-    problems.target_tag = '出站成员标签不能包含空白或控制字符，且长度不能超过 128。'
+  } else if (Array.from(targetTag).length > 256 || /[\u0000-\u001f\u007f]/.test(targetTag)) {
+    problems.target_tag = '出站成员标签不能包含控制字符，且长度不能超过 256。'
   }
   if (!await halfCloseErrors.applyValidation(problems, halfCloseRoot) || sequence !== halfCloseSequence) return
 

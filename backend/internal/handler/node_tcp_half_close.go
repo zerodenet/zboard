@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	zeroadapter "github.com/zerodenet/zboard/backend/internal/adapters/zero"
 	networkcap "github.com/zerodenet/zboard/backend/internal/capabilities/network"
@@ -245,8 +247,8 @@ func normalizeAndValidateTCPHalfCloseTarget(raw string) (string, map[string]stri
 		fields["target_tag"] = "请选择或填写一个具体的出站成员标签。"
 		return "", fields
 	}
-	if len(targetTag) > 128 || strings.ContainsAny(targetTag, " \t\r\n\x00") {
-		fields["target_tag"] = "出站成员标签不能包含空白或控制字符，且长度不能超过 128。"
+	if utf8.RuneCountInString(targetTag) > 256 || strings.IndexFunc(targetTag, unicode.IsControl) >= 0 {
+		fields["target_tag"] = "出站成员标签不能包含控制字符，且长度不能超过 256。"
 		return "", fields
 	}
 	return targetTag, fields
@@ -591,10 +593,33 @@ func buildTCPHalfCloseProbeResponse(nodeID uint, source string, result zeroadapt
 // presentTCPHalfCloseResult converts Core #164's `(verdict, failure_stage,
 // error_code, half_close)` contract into clear, operator-friendly Chinese
 // diagnostics without over-generalizing to an entire protocol or provider.
+// Explicit `(stage, code)` pairs always take precedence over raw boolean flags
+// (for example Core sets both `error_code="truncated_response"` and
+// `eof_before_response=true` when a partial response ends in EOF).
 func presentTCPHalfCloseResult(res zeroadapter.TCPHalfCloseProbeResult) tcpHalfClosePresentation {
 	verdict := strings.ToLower(strings.TrimSpace(res.Verdict))
 	stage := strings.ToLower(strings.TrimSpace(res.FailureStage))
 	code := strings.ToLower(strings.TrimSpace(res.ErrorCode))
+	if stage == "" && res.HalfClose != nil {
+		stage = strings.ToLower(strings.TrimSpace(res.HalfClose.Stage))
+	}
+	if code == "" && res.HalfClose != nil {
+		code = strings.ToLower(strings.TrimSpace(res.HalfClose.ErrorCode))
+	}
+	if stage == "" && res.Control != nil {
+		stage = strings.ToLower(strings.TrimSpace(res.Control.Stage))
+	}
+	if code == "" && res.Control != nil {
+		code = strings.ToLower(strings.TrimSpace(res.Control.ErrorCode))
+	}
+
+	earlyResp := res.HalfClose != nil && res.HalfClose.EarlyResponseDetected
+	eofBeforeResp := res.HalfClose != nil && res.HalfClose.EOFBeforeResponse
+	timedOut := res.HalfClose != nil && res.HalfClose.TimedOut
+	bytesReceived := uint64(0)
+	if res.HalfClose != nil {
+		bytesReceived = res.HalfClose.BytesReceived
+	}
 
 	switch verdict {
 	case "passed":
@@ -608,72 +633,132 @@ func presentTCPHalfCloseResult(res zeroadapter.TCPHalfCloseProbeResult) tcpHalfC
 		}
 
 	case "failed":
-		earlyResp := res.HalfClose != nil && res.HalfClose.EarlyResponseDetected
-		eofBeforeResp := res.HalfClose != nil && res.HalfClose.EOFBeforeResponse
-		timedOut := res.HalfClose != nil && res.HalfClose.TimedOut
+		switch stage {
+		case "half_close_before_fin":
+			switch {
+			case code == "early_response" || (code == "" && earlyResp):
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 写端关闭前收到提前响应",
+					StageLabel:   "写端关闭前守卫窗口",
+					Summary:      "普通对照请求已通过，但在客户端发送 COMMIT 并关闭写端（FIN）前已收到对端字节；仅收到早期响应不能判定通过。该现象仅代表本次单路径实测结果，不能直接归因于整个协议或供应商。",
+					NextStep:     "核对受控测试端是否严格在确认 EOF 后才回复，以及中间链路是否存在提前回包代理。",
+				}
+			case code == "premature_eof" || (code == "" && eofBeforeResp):
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 写端关闭前连接提前断开",
+					StageLabel:   "写端关闭前守卫窗口",
+					Summary:      "普通对照请求已通过，但在半关闭连接尚未关闭写端前对端或转发路径已提前断开连接。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
+			case code == "probe_timeout" || (code == "" && timedOut):
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 写端关闭前守卫窗口超时",
+					StageLabel:   "写端关闭前守卫窗口",
+					Summary:      "普通对照请求已通过，但在写端关闭前守卫窗口阶段超时，未能完成半关闭验证。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
+			default:
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 写端关闭前连接异常",
+					StageLabel:   "写端关闭前守卫窗口",
+					Summary:      "普通对照请求已通过，但在写端关闭（发送 FIN）前连接发生异常，未能完成半关闭验证。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
+			}
 
-		switch {
-		case stage == "half_close_before_fin" && (code == "early_response" || earlyResp):
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 写端关闭前收到提前响应",
-				StageLabel:   "写端关闭前守卫窗口",
-				Summary:      "普通对照请求已通过，但在客户端发送 COMMIT 并关闭写端（FIN）前已收到对端字节；仅收到早期响应不能判定通过。该现象仅代表本次单路径实测结果，不能直接归因于整个协议或供应商。",
-				NextStep:     "核对受控测试端是否严格在确认 EOF 后才回复，以及中间链路是否存在提前回包代理。",
+		case "half_close_read":
+			switch {
+			case code == "truncated_response":
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后响应被截断",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但半关闭后仅收到部分响应字节连接即断开，未能收到完整专属回执。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
+			case code == "premature_eof":
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后提前断流（未收到回包）",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后立即收到连接关闭（EOF），未收到受控测试端在确认 EOF 后返回的专属响应。该现象仅反映本次所选出站路径表现，不直接对整个协议或供应商下结论。",
+					NextStep:     "如需承载依赖半关闭后回包的业务，建议切换其他已通过检测的具体出站成员或排查该上游节点的连接转发实现。",
+				}
+			case code == "probe_timeout":
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后等待回包超时",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后在限定超时内未收到受控测试端确认 EOF 后的专属回执（可能 FIN 未送达对端或回包被阻断）。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+					NextStep:     "可复测确认是否为瞬时抖动，或排查该上游链路对半关闭 FIN 透传及延迟回包的处理。",
+				}
+			case code == "invalid_response":
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭回执校验未通过",
+					StageLabel:   "半关闭回包校验阶段",
+					Summary:      "普通对照请求已通过，但半关闭后收到的回执与本次专属请求标识、字节数或 EOF 确认字段不匹配，不能判定通过。",
+					NextStep:     "请确认部署方受控测试端版本符合 zero-tcp-half-close/v1 协议，且中间路径未篡改或复用旧响应。",
+				}
+			case code == "" && eofBeforeResp && bytesReceived > 0:
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后响应被截断",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但半关闭后仅收到部分响应字节连接即断开，未能收到完整专属回执。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
+			case code == "" && eofBeforeResp:
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后提前断流（未收到回包）",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后立即收到连接关闭（EOF），未收到受控测试端在确认 EOF 后返回的专属响应。该现象仅反映本次所选出站路径表现，不直接对整个协议或供应商下结论。",
+					NextStep:     "如需承载依赖半关闭后回包的业务，建议切换其他已通过检测的具体出站成员或排查该上游节点的连接转发实现。",
+				}
+			case code == "" && timedOut:
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭后等待回包超时",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后在限定超时内未收到受控测试端确认 EOF 后的专属回执（可能 FIN 未送达对端或回包被阻断）。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+					NextStep:     "可复测确认是否为瞬时抖动，或排查该上游链路对半关闭 FIN 透传及延迟回包的处理。",
+				}
+			default:
+				return tcpHalfClosePresentation{
+					Verdict:      "failed",
+					VerdictLabel: "未通过",
+					Tone:         "danger",
+					Title:        "未通过 · 半关闭等待回包阶段读取失败",
+					StageLabel:   "半关闭等待回包阶段",
+					Summary:      "普通对照请求已通过，但半关闭后读取受控测试端回包时发生连接异常，未能收到完整专属回执。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
+				}
 			}
-		case stage == "half_close_before_fin" && (code == "premature_eof" || eofBeforeResp):
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 写端关闭前连接提前断开",
-				StageLabel:   "写端关闭前守卫窗口",
-				Summary:      "普通对照请求已通过，但在半关闭连接尚未关闭写端前对端或转发路径已提前断开连接。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
-			}
-		case stage == "half_close_read" && (code == "premature_eof" || eofBeforeResp):
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 半关闭后提前断流（未收到回包）",
-				StageLabel:   "半关闭等待回包阶段",
-				Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后立即收到连接关闭（EOF），未收到受控测试端在确认 EOF 后返回的专属响应。该现象仅反映本次所选出站路径表现，不直接对整个协议或供应商下结论。",
-				NextStep:     "如需承载依赖半关闭后回包的业务，建议切换其他已通过检测的具体出站成员或排查该上游节点的连接转发实现。",
-			}
-		case stage == "half_close_read" && (code == "probe_timeout" || timedOut):
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 半关闭后等待回包超时",
-				StageLabel:   "半关闭等待回包阶段",
-				Summary:      "普通对照请求已通过，但客户端关闭写端（发送 FIN）后在限定超时内未收到受控测试端确认 EOF 后的专属回执（可能 FIN 未送达对端或回包被阻断）。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
-				NextStep:     "可复测确认是否为瞬时抖动，或排查该上游链路对半关闭 FIN 透传及延迟回包的处理。",
-			}
-		case stage == "half_close_read" && code == "truncated_response":
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 半关闭后响应被截断",
-				StageLabel:   "半关闭等待回包阶段",
-				Summary:      "普通对照请求已通过，但半关闭后仅收到部分响应字节连接即断开，未能收到完整专属回执。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
-			}
-		case stage == "half_close_read" && code == "invalid_response":
-			return tcpHalfClosePresentation{
-				Verdict:      "failed",
-				VerdictLabel: "未通过",
-				Tone:         "danger",
-				Title:        "未通过 · 半关闭回执校验未通过",
-				StageLabel:   "半关闭回包校验阶段",
-				Summary:      "普通对照请求已通过，但半关闭后收到的回执与本次专属请求标识、字节数或 EOF 确认字段不匹配，不能判定通过。",
-				NextStep:     "请确认部署方受控测试端版本符合 zero-tcp-half-close/v1 协议，且中间路径未篡改或复用旧响应。",
-			}
-		case stage == "half_close_shutdown":
+
+		case "half_close_shutdown":
 			title := "未通过 · 半关闭写端关闭失败"
-			if code == "probe_timeout" || timedOut {
+			if code == "probe_timeout" || (code == "" && timedOut) {
 				title = "未通过 · 半关闭写端关闭超时"
 			}
 			return tcpHalfClosePresentation{
@@ -684,24 +769,35 @@ func presentTCPHalfCloseResult(res zeroadapter.TCPHalfCloseProbeResult) tcpHalfC
 				StageLabel:   "半关闭写端关闭阶段",
 				Summary:      "普通对照请求已通过，但在执行写端半关闭（shutdown）阶段失败或超时，未能完成半关闭回包验证。该现象仅反映本次路径表现，不对整个协议或供应商下结论。",
 			}
-		case stage == "half_close_connect":
+
+		case "half_close_connect":
+			title := "未通过 · 半关闭二次建连失败"
+			if code == "probe_timeout" || (code == "" && timedOut) {
+				title = "未通过 · 半关闭二次建连超时"
+			}
 			return tcpHalfClosePresentation{
 				Verdict:      "failed",
 				VerdictLabel: "未通过",
 				Tone:         "danger",
-				Title:        "未通过 · 半关闭二次建连失败",
+				Title:        title,
 				StageLabel:   "半关闭建连阶段",
-				Summary:      "普通对照请求已通过，但二次半关闭连接在建连阶段失败，未能完成半关闭验证。",
+				Summary:      "普通对照请求已通过，但二次半关闭连接在建连阶段失败或超时，未能完成半关闭验证。",
 			}
-		case stage == "half_close_write":
+
+		case "half_close_write":
+			title := "未通过 · 半关闭发送测试数据失败"
+			if code == "probe_timeout" || (code == "" && timedOut) {
+				title = "未通过 · 半关闭发送测试数据超时"
+			}
 			return tcpHalfClosePresentation{
 				Verdict:      "failed",
 				VerdictLabel: "未通过",
 				Tone:         "danger",
-				Title:        "未通过 · 半关闭发送测试数据失败",
+				Title:        title,
 				StageLabel:   "半关闭发送阶段",
-				Summary:      "普通对照请求已通过，但二次半关闭连接在发送合成测试数据阶段中断，未能完成半关闭验证。",
+				Summary:      "普通对照请求已通过，但二次半关闭连接在发送合成测试数据阶段失败或超时，未能完成半关闭验证。",
 			}
+
 		default:
 			return tcpHalfClosePresentation{
 				Verdict:      "failed",
@@ -775,21 +871,29 @@ func presentTCPHalfCloseResult(res zeroadapter.TCPHalfCloseProbeResult) tcpHalfC
 				Summary:      "无法从节点当前只读运行快照解析出单一具体出站成员，未发起网络探测。",
 			}
 		case stage == "control_connect":
+			title := "无法判定 · 普通对照请求建连失败"
+			if code == "probe_timeout" {
+				title = "无法判定 · 普通对照请求建连超时"
+			}
 			return tcpHalfClosePresentation{
 				Verdict:      "inconclusive",
 				VerdictLabel: "无法判定",
 				Tone:         "warning",
-				Title:        "无法判定 · 普通对照请求建连失败",
+				Title:        title,
 				StageLabel:   "普通对照建连阶段",
 				Summary:      "经所选出站成员连接受控测试端失败，未建立普通对照基线（已跳过半关闭步骤），因此无法判定半关闭兼容性。",
 				NextStep:     "请先确认所选出站成员可达部署方受控测试端且受控测试端正常监听。",
 			}
 		case stage == "control_write":
+			title := "无法判定 · 普通对照请求发送失败"
+			if code == "probe_timeout" {
+				title = "无法判定 · 普通对照请求发送超时"
+			}
 			return tcpHalfClosePresentation{
 				Verdict:      "inconclusive",
 				VerdictLabel: "无法判定",
 				Tone:         "warning",
-				Title:        "无法判定 · 普通对照请求发送失败",
+				Title:        title,
 				StageLabel:   "普通对照发送阶段",
 				Summary:      "普通对照请求发送阶段失败（已跳过半关闭步骤），未建立普通对照基线，无法判定半关闭兼容性。",
 			}
@@ -812,6 +916,33 @@ func presentTCPHalfCloseResult(res zeroadapter.TCPHalfCloseProbeResult) tcpHalfC
 				StageLabel:   "普通对照回包阶段",
 				Summary:      "普通对照请求未收到合规的 CONTROL_ACK 回包（已跳过半关闭步骤），无法建立对照基线，因此无法判定半关闭兼容性。",
 				NextStep:     "请检查受控测试端是否按 zero-tcp-half-close/v1 协议正常运行。",
+			}
+		case stage == "half_close_connect":
+			title := "无法判定 · 半关闭二次建连失败"
+			if code == "probe_timeout" || (code == "" && timedOut) {
+				title = "无法判定 · 半关闭二次建连超时"
+			}
+			return tcpHalfClosePresentation{
+				Verdict:      "inconclusive",
+				VerdictLabel: "无法判定",
+				Tone:         "warning",
+				Title:        title,
+				StageLabel:   "半关闭建连阶段",
+				Summary:      "普通对照请求已通过，但二次半关闭连接在建连阶段未能建立，尚未进入写端半关闭验证，因此无法判定半关闭兼容性。",
+				NextStep:     "可复测确认是否为上游瞬时波动或并发连接限制。",
+			}
+		case stage == "half_close_write":
+			title := "无法判定 · 半关闭发送请求失败"
+			if code == "probe_timeout" || (code == "" && timedOut) {
+				title = "无法判定 · 半关闭发送请求超时"
+			}
+			return tcpHalfClosePresentation{
+				Verdict:      "inconclusive",
+				VerdictLabel: "无法判定",
+				Tone:         "warning",
+				Title:        title,
+				StageLabel:   "半关闭发送阶段",
+				Summary:      "普通对照请求已通过，但二次半关闭连接在发送初始请求阶段中断或超时，尚未进入写端半关闭验证，因此无法判定半关闭兼容性。",
 			}
 		case stage == "cancelled":
 			return tcpHalfClosePresentation{

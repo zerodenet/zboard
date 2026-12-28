@@ -258,6 +258,7 @@ func TestNodeTCPHalfCloseOptionsListsConcreteMembersAndChecksCapability(t *testi
 		"outbounds": [
 			{"tag": "hk-01", "protocol": {"type": "shadowsocks"}},
 			{"tag": "jp-02", "protocol": {"type": "vless"}},
+			{"tag": "HK IEPL 01", "protocol": {"type": "vless"}},
 			{"tag": "drop-all", "protocol": {"type": "block"}}
 		],
 		"outbound_groups": [
@@ -338,8 +339,8 @@ func TestNodeTCPHalfCloseOptionsListsConcreteMembersAndChecksCapability(t *testi
 	for _, opt := range env.Data.Outbounds {
 		tags[opt.Tag] = true
 	}
-	if !tags[fmt.Sprintf("pool-%d/hk-01", pool.ID)] || !tags[fmt.Sprintf("pool-%d/jp-02", pool.ID)] || !tags[fmt.Sprintf("endpoint-%d-egress", ep2.ID)] {
-		t.Fatalf("expected concrete outbound members in options, got %+v", env.Data.Outbounds)
+	if !tags[fmt.Sprintf("pool-%d/hk-01", pool.ID)] || !tags[fmt.Sprintf("pool-%d/jp-02", pool.ID)] || !tags[fmt.Sprintf("pool-%d/HK IEPL 01", pool.ID)] || !tags[fmt.Sprintf("endpoint-%d-egress", ep2.ID)] {
+		t.Fatalf("expected concrete outbound members (including spaced tags) in options, got %+v", env.Data.Outbounds)
 	}
 	if tags[fmt.Sprintf("pool-%d/auto", pool.ID)] || tags[fmt.Sprintf("pool-%d/lb", pool.ID)] || tags[fmt.Sprintf("pool-%d/drop-all", pool.ID)] {
 		t.Fatalf("groups and block outbounds must be excluded from concrete outbound options: %+v", env.Data.Outbounds)
@@ -431,27 +432,37 @@ func TestNodeTCPHalfCloseProbeMatrixAndStrictParameterPassthrough(t *testing.T) 
 	)
 	defer cleanup()
 
-	// Validation: empty / whitespace target_tag rejected with 400.
-	badReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics/tcp-half-close", node.ID), bytes.NewBufferString(`{"target_tag":"  "}`))
-	badReq.Header.Set("Authorization", "Bearer "+f.token)
-	badRec := httptest.NewRecorder()
-	h.NodeTCPHalfCloseProbeHandler(badRec, badReq)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for blank target_tag, got %d body=%s", badRec.Code, badRec.Body.String())
+	// Validation: empty / whitespace-only or control-character target_tag rejected with 400.
+	for _, invalidBody := range []string{
+		`{"target_tag":"  "}`,
+		`{"target_tag":"pool-1/hk\n01"}`,
+		`{"target_tag":"pool-1/hk\t01"}`,
+		`{"target_tag":"pool-1/hk\u000001"}`,
+	} {
+		badReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics/tcp-half-close", node.ID), bytes.NewBufferString(invalidBody))
+		badReq.Header.Set("Authorization", "Bearer "+f.token)
+		badRec := httptest.NewRecorder()
+		h.NodeTCPHalfCloseProbeHandler(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid target_tag %s, got %d body=%s", invalidBody, badRec.Code, badRec.Body.String())
+		}
 	}
 
 	cases := []struct {
-		name              string
-		body              string
-		zeroResult        map[string]any
-		wantVerdict       string
-		wantVerdictLabel  string
-		wantTitleContains string
-		wantStageLabel    string
+		name                 string
+		body                 string
+		zeroResult           map[string]any
+		wantForwardedTarget  string
+		wantVerdict          string
+		wantVerdictLabel     string
+		wantTitleContains    string
+		wantTitleNotContains []string
+		wantStageLabel       string
 	}{
 		{
-			name: "passed and strips injected extra caller parameters",
-			body: `{"target_tag":" pool-1/hk-01 ","probe_target":"evil.invalid:80","url":"https://evil.invalid","payload":"custom"}`,
+			name:                "passed and strips injected extra caller parameters",
+			body:                `{"target_tag":" pool-1/hk-01 ","probe_target":"evil.invalid:80","url":"https://evil.invalid","payload":"custom"}`,
+			wantForwardedTarget: "pool-1/hk-01",
 			zeroResult: map[string]any{
 				"protocol":                            zeroadapter.DiagnosticTCPHalfCloseProtocol,
 				"target_tag":                          "pool-1/hk-01",
@@ -473,6 +484,52 @@ func TestNodeTCPHalfCloseProbeMatrixAndStrictParameterPassthrough(t *testing.T) 
 			wantStageLabel:    "半关闭回包校验完成",
 		},
 		{
+			name:                "accepts legal outbound member tag containing spaces",
+			body:                `{"target_tag":" pool-1/HK IEPL 01 "}`,
+			wantForwardedTarget: "pool-1/HK IEPL 01",
+			zeroResult: map[string]any{
+				"protocol":            zeroadapter.DiagnosticTCPHalfCloseProtocol,
+				"target_tag":          "pool-1/HK IEPL 01",
+				"actual_outbound_tag": "pool-1/HK IEPL 01",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "passed",
+				"terminal_status":     "succeeded",
+				"control":             map[string]any{"status": "passed", "latency_ms": 9, "bytes_sent": 59, "bytes_received": 63},
+				"half_close":          map[string]any{"status": "passed", "latency_ms": 14, "bytes_sent": 102, "bytes_received": 124},
+			},
+			wantVerdict:       "passed",
+			wantVerdictLabel:  "通过",
+			wantTitleContains: "通过",
+			wantStageLabel:    "半关闭回包校验完成",
+		},
+		{
+			name: "failed truncated_response with eof_before_response=true prioritizes stage+code over boolean",
+			body: `{"target_tag":"pool-1/hk-trunc"}`,
+			zeroResult: map[string]any{
+				"target_tag":          "pool-1/hk-trunc",
+				"actual_outbound_tag": "pool-1/hk-trunc",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "failed",
+				"terminal_status":     "failed",
+				"failure_stage":       "half_close_read",
+				"error_code":          "truncated_response",
+				"control":             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+				"half_close": map[string]any{
+					"status":              "failed",
+					"bytes_sent":          102,
+					"bytes_received":      24,
+					"eof_before_response": true,
+					"stage":               "half_close_read",
+					"error_code":          "truncated_response",
+				},
+			},
+			wantVerdict:          "failed",
+			wantVerdictLabel:     "未通过",
+			wantTitleContains:    "响应被截断",
+			wantTitleNotContains: []string{"未收到回包", "提前断流"},
+			wantStageLabel:       "半关闭等待回包阶段",
+		},
+		{
 			name: "failed premature EOF after half-close FIN",
 			body: `{"target_tag":"pool-1/hk-02"}`,
 			zeroResult: map[string]any{
@@ -492,6 +549,26 @@ func TestNodeTCPHalfCloseProbeMatrixAndStrictParameterPassthrough(t *testing.T) 
 			wantStageLabel:    "半关闭等待回包阶段",
 		},
 		{
+			name: "failed premature EOF before FIN keeps pre-FIN stage wording",
+			body: `{"target_tag":"pool-1/hk-pre-eof"}`,
+			zeroResult: map[string]any{
+				"target_tag":          "pool-1/hk-pre-eof",
+				"actual_outbound_tag": "pool-1/hk-pre-eof",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "failed",
+				"terminal_status":     "failed",
+				"failure_stage":       "half_close_before_fin",
+				"error_code":          "premature_eof",
+				"control":             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+				"half_close":          map[string]any{"status": "failed", "eof_before_response": true, "stage": "half_close_before_fin", "error_code": "premature_eof"},
+			},
+			wantVerdict:          "failed",
+			wantVerdictLabel:     "未通过",
+			wantTitleContains:    "写端关闭前连接提前断开",
+			wantTitleNotContains: []string{"半关闭后"},
+			wantStageLabel:       "写端关闭前守卫窗口",
+		},
+		{
 			name: "failed timeout after half-close FIN",
 			body: `{"target_tag":"pool-1/hk-03"}`,
 			zeroResult: map[string]any{
@@ -509,6 +586,66 @@ func TestNodeTCPHalfCloseProbeMatrixAndStrictParameterPassthrough(t *testing.T) 
 			wantVerdictLabel:  "未通过",
 			wantTitleContains: "等待回包超时",
 			wantStageLabel:    "半关闭等待回包阶段",
+		},
+		{
+			name: "failed shutdown timeout distinguished from read timeout",
+			body: `{"target_tag":"pool-1/hk-shutdown-to"}`,
+			zeroResult: map[string]any{
+				"target_tag":          "pool-1/hk-shutdown-to",
+				"actual_outbound_tag": "pool-1/hk-shutdown-to",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "failed",
+				"terminal_status":     "failed",
+				"failure_stage":       "half_close_shutdown",
+				"error_code":          "probe_timeout",
+				"control":             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+				"half_close":          map[string]any{"status": "failed", "timed_out": true, "stage": "half_close_shutdown", "error_code": "probe_timeout"},
+			},
+			wantVerdict:          "failed",
+			wantVerdictLabel:     "未通过",
+			wantTitleContains:    "写端关闭超时",
+			wantTitleNotContains: []string{"等待回包超时"},
+			wantStageLabel:       "半关闭写端关闭阶段",
+		},
+		{
+			name: "inconclusive half_close_connect timeout distinguished from read timeout",
+			body: `{"target_tag":"pool-1/hk-conn-to"}`,
+			zeroResult: map[string]any{
+				"target_tag":          "pool-1/hk-conn-to",
+				"actual_outbound_tag": "pool-1/hk-conn-to",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "inconclusive",
+				"terminal_status":     "inconclusive",
+				"failure_stage":       "half_close_connect",
+				"error_code":          "probe_timeout",
+				"control":             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+				"half_close":          map[string]any{"status": "failed", "timed_out": true, "stage": "half_close_connect", "error_code": "probe_timeout"},
+			},
+			wantVerdict:          "inconclusive",
+			wantVerdictLabel:     "无法判定",
+			wantTitleContains:    "半关闭二次建连超时",
+			wantTitleNotContains: []string{"等待回包超时"},
+			wantStageLabel:       "半关闭建连阶段",
+		},
+		{
+			name: "inconclusive half_close_write timeout distinguished from read timeout",
+			body: `{"target_tag":"pool-1/hk-write-to"}`,
+			zeroResult: map[string]any{
+				"target_tag":          "pool-1/hk-write-to",
+				"actual_outbound_tag": "pool-1/hk-write-to",
+				"probe_target":        "10.0.0.10:18080",
+				"verdict":             "inconclusive",
+				"terminal_status":     "inconclusive",
+				"failure_stage":       "half_close_write",
+				"error_code":          "probe_timeout",
+				"control":             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+				"half_close":          map[string]any{"status": "failed", "timed_out": true, "stage": "half_close_write", "error_code": "probe_timeout"},
+			},
+			wantVerdict:          "inconclusive",
+			wantVerdictLabel:     "无法判定",
+			wantTitleContains:    "半关闭发送请求超时",
+			wantTitleNotContains: []string{"等待回包超时"},
+			wantStageLabel:       "半关闭发送阶段",
 		},
 		{
 			name: "failed early response before FIN",
@@ -592,13 +729,18 @@ func TestNodeTCPHalfCloseProbeMatrixAndStrictParameterPassthrough(t *testing.T) 
 			if !strings.Contains(env.Data.Presentation.Title, tc.wantTitleContains) {
 				t.Fatalf("expected title containing %q, got %q", tc.wantTitleContains, env.Data.Presentation.Title)
 			}
+			for _, forbidden := range tc.wantTitleNotContains {
+				if strings.Contains(env.Data.Presentation.Title, forbidden) {
+					t.Fatalf("expected title NOT containing %q, got %q", forbidden, env.Data.Presentation.Title)
+				}
+			}
 			if env.Data.Presentation.StageLabel != tc.wantStageLabel {
 				t.Fatalf("expected stage_label %q, got %q", tc.wantStageLabel, env.Data.Presentation.StageLabel)
 			}
-			if idx == 0 {
-				sent := (*capturedParams)[0]
-				if len(sent) != 1 || sent["target_tag"] != "pool-1/hk-01" {
-					t.Fatalf("only sanitized target_tag may be forwarded to Zero, got %#v", sent)
+			if tc.wantForwardedTarget != "" {
+				sent := (*capturedParams)[idx]
+				if len(sent) != 1 || sent["target_tag"] != tc.wantForwardedTarget {
+					t.Fatalf("only sanitized target_tag %q may be forwarded to Zero, got %#v", tc.wantForwardedTarget, sent)
 				}
 			}
 		})
@@ -721,4 +863,245 @@ func TestNodeTCPHalfCloseOverSSHControlSocketSupportedAndAdminGuard(t *testing.T
 	if env.Data.Source != "ssh_control_socket" || !env.Data.CapabilitySupported || env.Data.Result.Verdict != "passed" || env.Data.Presentation.VerdictLabel != "通过" {
 		t.Fatalf("unexpected SSH supported response: %+v", env.Data)
 	}
+}
+
+func TestNodeTCPHalfCloseRuntimeTargetPersistencePublishAndLegacySuppression(t *testing.T) {
+	f := newOrderFixture(t)
+	h := f.h
+	if err := h.db.Create(&model.Installation{ID: 1, SiteURL: "https://panel.example.com"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a controlled WSS mock kernel that simulates Zero's strict config.validate/apply
+	// and tracks the active runtime.tcp_half_close_probe_target across publication.
+	runPublishAndProbeScenario := func(t *testing.T, name string, supportedKernel bool) {
+		t.Helper()
+		rawKey := "zero-hc-pub-" + name
+		encKey, err := h.credentialCipher.Encrypt(rawKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node := model.Node{
+			Name:                 name,
+			Region:               "CN-GD",
+			Address:              "198.51.100.95",
+			Config:               "{}",
+			IsEnabled:            true,
+			NodeCredential:       encKey,
+			NodeCredentialPrefix: "zero-hc-pub-",
+		}
+		if err := h.db.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		h.invalidateZeroEventCredential(node.ID)
+
+		// 1. Deployer rejects unknown runtime keys and invalid probe URLs on NodeUpdateHandler.
+		badUpdateReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/nodes/%d", node.ID), bytes.NewBufferString(`{"config":"{\"runtime\":{\"arbitrary_flag\":true}}"}`))
+		badUpdateReq.Header.Set("Authorization", "Bearer "+f.token)
+		badUpdateRec := httptest.NewRecorder()
+		h.NodeUpdateHandler(badUpdateRec, badUpdateReq)
+		if badUpdateRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for arbitrary runtime key, got %d body=%s", badUpdateRec.Code, badUpdateRec.Body.String())
+		}
+
+		// 2. Deployer persists controlled runtime.tcp_half_close_probe_target via NodeUpdateHandler.
+		goodUpdateReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/nodes/%d", node.ID), bytes.NewBufferString(`{"config":"{\"runtime\":{\"tcp_half_close_probe_target\":\"127.0.0.1:18080\"}}"}`))
+		goodUpdateReq.Header.Set("Authorization", "Bearer "+f.token)
+		goodUpdateRec := httptest.NewRecorder()
+		h.NodeUpdateHandler(goodUpdateRec, goodUpdateReq)
+		if goodUpdateRec.Code != http.StatusOK {
+			t.Fatalf("NodeUpdateHandler failed: status=%d body=%s", goodUpdateRec.Code, goodUpdateRec.Body.String())
+		}
+
+		// 3. Updating route_policy must preserve runtime.tcp_half_close_probe_target in Node.Config.
+		rpReq := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/nodes/%d/route-policy", node.ID), bytes.NewBufferString(`{"route_policy":{"rules":[]}}`))
+		rpReq.Header.Set("Authorization", "Bearer "+f.token)
+		rpRec := httptest.NewRecorder()
+		h.NodeRoutePolicyHandler(rpRec, rpReq)
+		if rpRec.Code != http.StatusOK {
+			t.Fatalf("NodeRoutePolicyHandler failed: status=%d body=%s", rpRec.Code, rpRec.Body.String())
+		}
+		var reloaded model.Node
+		if err := h.db.First(&reloaded, node.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		parsedCfg, err := zeroadapter.ParseAndValidateNodeZeroConfig(reloaded.Config)
+		if err != nil || parsedCfg.Runtime == nil || parsedCfg.Runtime.TCPHalfCloseProbeTarget != "127.0.0.1:18080" {
+			t.Fatalf("expected runtime.tcp_half_close_probe_target preserved after route_policy save, got cfg=%+v err=%v", parsedCfg, err)
+		}
+
+		// 4. Connect live WSS kernel and run normal publication pipeline.
+		server := httptest.NewServer(http.HandlerFunc(h.ZeroControlLinkWSHandler))
+		defer server.Close()
+		wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/zero/control/ws"
+		headers := http.Header{
+			"Authorization":    {"Bearer " + rawKey},
+			"X-Zero-Source-Id": {fmt.Sprintf("node-%d", node.ID)},
+			"X-Zero-Api-Id":    {"zero.api.v2"},
+		}
+		kernelConn, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err != nil {
+			t.Fatalf("dial control link: %v", err)
+		}
+		defer kernelConn.Close()
+
+		var appliedProbeTarget string
+		var mu sync.Mutex
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			features := []string{"control.connect.v1"}
+			if supportedKernel {
+				features = append(features, zeroadapter.DiagnosticTCPHalfCloseCapability)
+			}
+			for {
+				_, raw, readErr := kernelConn.ReadMessage()
+				if readErr != nil {
+					return
+				}
+				var req struct {
+					ID      any                        `json:"id"`
+					Type    string                     `json:"type"`
+					Method  string                     `json:"method"`
+					Params  map[string]any             `json:"params"`
+					Request map[string]json.RawMessage `json:"request"`
+				}
+				if json.Unmarshal(raw, &req) != nil {
+					return
+				}
+				reply := map[string]any{"api_id": "zero.api.v2", "version": "0.2.0-dev", "id": req.ID, "ok": true}
+				switch {
+				case req.Type == "query" && req.Request["capabilities"] != nil:
+					reply["result"] = map[string]any{
+						"capabilities": map[string]any{
+							"api_id":    "zero.api.v2",
+							"features":  features,
+							"protocols": []any{},
+						},
+					}
+				case req.Type == "query" && req.Request["health"] != nil:
+					reply["result"] = map[string]any{
+						"health": map[string]any{
+							"core_instance_id": "core-pub-" + name,
+							"engine_build_id":  "0.2.0-dev",
+							"healthy":          true,
+						},
+					}
+				case req.Type == "command" && (req.Method == "config.validate" || req.Method == "config.apply"):
+					cfgMap, _ := req.Params["config"].(map[string]any)
+					rtMap, _ := cfgMap["runtime"].(map[string]any)
+					target, _ := rtMap["tcp_half_close_probe_target"].(string)
+					if !supportedKernel && target != "" {
+						// Legacy Zero rejects unknown runtime.tcp_half_close_probe_target via deny_unknown_fields.
+						reply["ok"] = false
+						reply["error"] = map[string]any{
+							"code":    "invalid_argument",
+							"message": "unknown field `tcp_half_close_probe_target`",
+						}
+					} else if req.Method == "config.apply" {
+						mu.Lock()
+						appliedProbeTarget = target
+						mu.Unlock()
+						reply["result"] = map[string]any{"committed": true}
+					} else {
+						reply["result"] = map[string]any{"valid": true}
+					}
+				case req.Type == "command" && req.Method == zeroadapter.DiagnosticTCPHalfCloseMethod:
+					mu.Lock()
+					activeTarget := appliedProbeTarget
+					mu.Unlock()
+					targetTag, _ := req.Params["target_tag"].(string)
+					if activeTarget == "" {
+						reply["result"] = map[string]any{
+							"target_tag":    targetTag,
+							"verdict":       "inconclusive",
+							"failure_stage": "configuration",
+							"error_code":    "target_not_configured",
+						}
+					} else {
+						reply["result"] = map[string]any{
+							"target_tag":                          targetTag,
+							"actual_outbound_tag":                 targetTag,
+							"probe_target":                        activeTarget,
+							"verdict":                             "passed",
+							"terminal_status":                     "succeeded",
+							"affects_policy_selection":            false,
+							"affects_outbound_health":             false,
+							"bypasses_outbound_health_quarantine": true,
+							"control":                             map[string]any{"status": "passed", "latency_ms": 10, "bytes_sent": 59, "bytes_received": 63},
+							"half_close":                          map[string]any{"status": "passed", "latency_ms": 16, "bytes_sent": 102, "bytes_received": 124},
+						}
+					}
+				}
+				if err := kernelConn.WriteJSON(reply); err != nil {
+					return
+				}
+			}
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if h.controlLinkHub().Get(node.ID) != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		session := h.controlLinkHub().Get(node.ID)
+		if session == nil {
+			t.Fatal("control link session did not connect")
+		}
+
+		// Run the exact publication compilation & apply sequence used by publishNodeConfigWithOwnerLocked.
+		probe, err := h.resolvePublicationKernelProbe(context.Background(), reloaded)
+		if err != nil {
+			t.Fatalf("resolvePublicationKernelProbe: %v", err)
+		}
+		controlLink, suppressExtended := h.controlLinkForPublication(reloaded, probe)
+		suppressDetour := h.controlLinkDetourSuppressed(reloaded, probe)
+		suppressHalfClose := h.tcpHalfCloseProbeTargetSuppressed(reloaded, probe)
+		runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
+			context.Background(), reloaded, rawKey, false, false, controlLink, suppressExtended, suppressDetour, suppressHalfClose,
+		)
+		if err != nil {
+			t.Fatalf("compileNodeRuntimeConfigForCapabilities: %v", err)
+		}
+		pubRes, err := publishViaControlLink(context.Background(), h.controlLinkHub(), session, runtimeConfig, configSHA)
+		if err != nil || !pubRes.Committed {
+			t.Fatalf("publishViaControlLink failed (supported=%v): res=%+v err=%v", supportedKernel, pubRes, err)
+		}
+
+		// Verify post-publish behavior!
+		probeReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/diagnostics/tcp-half-close", node.ID), bytes.NewBufferString(`{"target_tag":"pool-7/香港 01"}`))
+		probeReq.Header.Set("Authorization", "Bearer "+f.token)
+		probeRec := httptest.NewRecorder()
+		h.NodeTCPHalfCloseProbeHandler(probeRec, probeReq)
+		if probeRec.Code != http.StatusOK {
+			t.Fatalf("post-publish probe status=%d body=%s", probeRec.Code, probeRec.Body.String())
+		}
+		var env struct {
+			Data nodeTCPHalfCloseProbeResponse `json:"data"`
+		}
+		if err := json.Unmarshal(probeRec.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		if supportedKernel {
+			if env.Data.Result.Verdict != "passed" || env.Data.Result.ProbeTarget != "127.0.0.1:18080" || env.Data.Result.ActualOutboundTag != "pool-7/香港 01" {
+				t.Fatalf("expected post-publish probe to pass using persisted target, got %+v", env.Data)
+			}
+		} else {
+			if env.Data.CapabilitySupported || env.Data.Presentation.Title != tcpHalfCloseUnsupportedTitle {
+				t.Fatalf("expected legacy kernel post-publish probe to return unsupported title, got %+v", env.Data)
+			}
+		}
+
+		_ = kernelConn.Close()
+		<-done
+	}
+
+	t.Run("supported kernel publishes tcp_half_close_probe_target and passes probe", func(t *testing.T) {
+		runPublishAndProbeScenario(t, "pub-supported", true)
+	})
+	t.Run("legacy kernel suppresses tcp_half_close_probe_target during publish without breaking config.apply", func(t *testing.T) {
+		runPublishAndProbeScenario(t, "pub-legacy", false)
+	})
 }

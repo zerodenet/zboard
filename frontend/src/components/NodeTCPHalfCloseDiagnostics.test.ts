@@ -299,6 +299,8 @@ describe('NodeRuntimeDiagnosticsModal TCP half-close diagnostics (#89)', () => {
     expect(wrapper.get('[data-testid="tcp-half-close-verdict-badge"]').text()).toContain('无法判定')
     expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).toContain('节点未配置受控测试目标')
     expect(wrapper.get('[data-testid="tcp-half-close-result"]').text()).toContain('未配置')
+    // When actual_outbound_tag is unresolved, path must NEVER masquerade requested target_tag as actual path.
+    expect(wrapper.get('[data-testid="tcp-half-close-path"]').text()).toBe('未解析（请求目标：pool-1/ix-up-b）')
   })
 
   it('shows exact legacy kernel unsupported warning and blocks probe submission without falling back to speed tests', async () => {
@@ -377,5 +379,266 @@ describe('NodeRuntimeDiagnosticsModal TCP half-close diagnostics (#89)', () => {
     await flushPromises()
     expect(mocks.runNodeTCPHalfCloseProbe).toHaveBeenCalledWith(18, { target_tag: 'manual-outbound-1' })
     expect(wrapper.get('[data-testid="tcp-half-close-path"]').text()).toContain('manual-outbound-1')
+  })
+
+  it('prioritizes stage + code over raw flags for truncated_response, pre-FIN EOF, and connect/write/shutdown timeouts', async () => {
+    mocks.fetchNodeTCPHalfCloseOptions.mockResolvedValue({
+      node_id: 18,
+      capability: {
+        status: 'supported',
+        supported: true,
+        source: 'control_link',
+        feature: 'diagnostic_tcp_half_close_v1',
+        summary: '当前节点内核支持 TCP 半关闭检测（diagnostic_tcp_half_close_v1）。',
+      },
+      outbounds: [{ tag: 'pool-1/HK IEPL 01', label: '代理池「粤港池」· HK IEPL 01（VLESS）', source: 'proxy_pool' }],
+    })
+    mocks.runNodeTCPHalfCloseProbe
+      // 1. Core half_close.rs:1060-1076 emits truncated_response + eof_before_response=true simultaneously.
+      .mockResolvedValueOnce({
+        node_id: 18,
+        source: 'control_link',
+        capability_supported: true,
+        checked_at: '2026-12-28T22:16:00Z',
+        result: {
+          target_tag: 'pool-1/HK IEPL 01',
+          actual_outbound_tag: 'pool-1/HK IEPL 01',
+          probe_target: '10.10.0.5:18080',
+          verdict: 'failed',
+          failure_stage: 'half_close_read',
+          error_code: 'truncated_response',
+          affects_policy_selection: false,
+          affects_outbound_health: false,
+          bypasses_outbound_health_quarantine: true,
+          control: { status: 'passed', latency_ms: 10, bytes_sent: 59, bytes_received: 63 },
+          half_close: {
+            status: 'failed',
+            bytes_sent: 102,
+            bytes_received: 24,
+            early_response_detected: false,
+            eof_before_response: true,
+            timed_out: false,
+            stage: 'half_close_read',
+            error_code: 'truncated_response',
+          },
+        },
+      })
+      // 2. Pre-FIN EOF must NOT be labelled as post-FIN ("半关闭后").
+      .mockResolvedValueOnce({
+        node_id: 18,
+        source: 'control_link',
+        capability_supported: true,
+        checked_at: '2026-12-28T22:16:05Z',
+        result: {
+          target_tag: 'pool-1/HK IEPL 01',
+          actual_outbound_tag: 'pool-1/HK IEPL 01',
+          probe_target: '10.10.0.5:18080',
+          verdict: 'failed',
+          failure_stage: 'half_close_before_fin',
+          error_code: 'premature_eof',
+          affects_policy_selection: false,
+          affects_outbound_health: false,
+          bypasses_outbound_health_quarantine: true,
+          control: { status: 'passed', latency_ms: 10, bytes_sent: 59, bytes_received: 63 },
+          half_close: {
+            status: 'failed',
+            bytes_sent: 59,
+            bytes_received: 0,
+            early_response_detected: false,
+            eof_before_response: true,
+            timed_out: false,
+            stage: 'half_close_before_fin',
+            error_code: 'premature_eof',
+          },
+        },
+      })
+      // 3. half_close_connect timeout (inconclusive) must NOT be labelled as 等待回包超时.
+      .mockResolvedValueOnce({
+        node_id: 18,
+        source: 'control_link',
+        capability_supported: true,
+        checked_at: '2026-12-28T22:16:10Z',
+        result: {
+          target_tag: 'pool-1/HK IEPL 01',
+          actual_outbound_tag: 'pool-1/HK IEPL 01',
+          probe_target: '10.10.0.5:18080',
+          verdict: 'inconclusive',
+          failure_stage: 'half_close_connect',
+          error_code: 'probe_timeout',
+          affects_policy_selection: false,
+          affects_outbound_health: false,
+          bypasses_outbound_health_quarantine: true,
+          control: { status: 'passed', latency_ms: 10, bytes_sent: 59, bytes_received: 63 },
+          half_close: {
+            status: 'failed',
+            bytes_sent: 0,
+            bytes_received: 0,
+            early_response_detected: false,
+            eof_before_response: false,
+            timed_out: true,
+            stage: 'half_close_connect',
+            error_code: 'probe_timeout',
+          },
+        },
+      })
+      // 4. half_close_shutdown timeout (failed) must NOT be labelled as 等待回包超时.
+      .mockResolvedValueOnce({
+        node_id: 18,
+        source: 'control_link',
+        capability_supported: true,
+        checked_at: '2026-12-28T22:16:15Z',
+        result: {
+          target_tag: 'pool-1/HK IEPL 01',
+          actual_outbound_tag: 'pool-1/HK IEPL 01',
+          probe_target: '10.10.0.5:18080',
+          verdict: 'failed',
+          failure_stage: 'half_close_shutdown',
+          error_code: 'probe_timeout',
+          affects_policy_selection: false,
+          affects_outbound_health: false,
+          bypasses_outbound_health_quarantine: true,
+          control: { status: 'passed', latency_ms: 10, bytes_sent: 59, bytes_received: 63 },
+          half_close: {
+            status: 'failed',
+            bytes_sent: 102,
+            bytes_received: 0,
+            early_response_detected: false,
+            eof_before_response: false,
+            timed_out: true,
+            stage: 'half_close_shutdown',
+            error_code: 'probe_timeout',
+          },
+        },
+      })
+
+    const wrapper = mountDiagnosticsModal()
+    await flushPromises()
+    await openHalfCloseTab(wrapper)
+
+    // Legal outbound member tag containing spaces must submit cleanly without client validation rejection.
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.runNodeTCPHalfCloseProbe).toHaveBeenLastCalledWith(18, { target_tag: 'pool-1/HK IEPL 01' })
+    expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).toBe('未通过 · 半关闭后响应被截断')
+    expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).not.toContain('未收到回包')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).toContain('半关闭后响应截断 (EOF)')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).not.toContain('半关闭后提前断流')
+
+    // 2. Pre-FIN EOF
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).toBe('未通过 · 写端关闭前连接提前断开')
+    expect(wrapper.get('[data-testid="tcp-half-close-stage"]').text()).toBe('写端关闭前守卫窗口')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).toContain('写端关闭前提前断流 (EOF)')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).not.toContain('半关闭后提前断流')
+
+    // 3. Connect timeout
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="tcp-half-close-verdict-badge"]').text()).toContain('无法判定')
+    expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).toBe('无法判定 · 半关闭二次建连超时')
+    expect(wrapper.get('[data-testid="tcp-half-close-stage"]').text()).toBe('半关闭建连阶段')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).toContain('半关闭建连超时')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).not.toContain('等待回包超时')
+
+    // 4. Shutdown timeout
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="tcp-half-close-verdict-badge"]').text()).toContain('未通过')
+    expect(wrapper.get('[data-testid="tcp-half-close-title"]').text()).toBe('未通过 · 半关闭写端关闭超时')
+    expect(wrapper.get('[data-testid="tcp-half-close-stage"]').text()).toBe('半关闭写端关闭阶段')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).toContain('半关闭写端关闭超时')
+    expect(wrapper.get('[data-testid="tcp-half-close-steps"]').text()).not.toContain('等待回包超时')
+  })
+
+  it('allows manual tags with spaces while still rejecting control characters', async () => {
+    mocks.fetchNodeTCPHalfCloseOptions.mockResolvedValue({
+      node_id: 18,
+      capability: {
+        status: 'supported',
+        supported: true,
+        source: 'control_link',
+        feature: 'diagnostic_tcp_half_close_v1',
+        summary: '当前节点内核支持 TCP 半关闭检测（diagnostic_tcp_half_close_v1）。',
+      },
+      outbounds: [],
+    })
+    mocks.runNodeTCPHalfCloseProbe.mockResolvedValue({
+      node_id: 18,
+      source: 'control_link',
+      capability_supported: true,
+      checked_at: '2026-12-28T22:17:00Z',
+      result: {
+        target_tag: 'pool-2/新加坡 专线 02',
+        actual_outbound_tag: 'pool-2/新加坡 专线 02',
+        probe_target: '10.10.0.5:18080',
+        verdict: 'passed',
+        affects_policy_selection: false,
+        affects_outbound_health: false,
+        bypasses_outbound_health_quarantine: true,
+      },
+    })
+
+    const wrapper = mountDiagnosticsModal()
+    await flushPromises()
+    await openHalfCloseTab(wrapper)
+
+    // Control character rejected client-side.
+    await wrapper.find('#half-close-target-tag').setValue('pool-2/bad\ttag')
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.runNodeTCPHalfCloseProbe).not.toHaveBeenCalled()
+    expect(wrapper.get('#half-close-target-tag').attributes('aria-invalid')).toBe('true')
+
+    // Legal tag with spaces submits cleanly.
+    await wrapper.find('#half-close-target-tag').setValue('pool-2/新加坡 专线 02')
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.runNodeTCPHalfCloseProbe).toHaveBeenCalledWith(18, { target_tag: 'pool-2/新加坡 专线 02' })
+  })
+
+  it('submits concrete pool member containing spaces selected from dropdown verbatim and displays unresolved path honestly', async () => {
+    mocks.fetchNodeTCPHalfCloseOptions.mockResolvedValue({
+      node_id: 18,
+      capability: {
+        status: 'supported',
+        supported: true,
+        source: 'control_link',
+        feature: 'diagnostic_tcp_half_close_v1',
+        summary: '当前节点内核支持 TCP 半关闭检测（diagnostic_tcp_half_close_v1）。',
+      },
+      outbounds: [
+        { tag: 'pool-7/hk-01', label: '代理池「主池」· hk-01', source: 'proxy_pool' },
+        { tag: 'pool-7/香港 01', label: '代理池「主池」· 香港 01（VLESS）', source: 'proxy_pool' },
+      ],
+    })
+    mocks.runNodeTCPHalfCloseProbe.mockResolvedValue({
+      node_id: 18,
+      source: 'control_link',
+      capability_supported: true,
+      checked_at: '2026-12-28T22:18:00Z',
+      result: {
+        target_tag: 'pool-7/香港 01',
+        verdict: 'inconclusive',
+        failure_stage: 'target_resolution',
+        error_code: 'target_not_found',
+        affects_policy_selection: false,
+        affects_outbound_health: false,
+        bypasses_outbound_health_quarantine: true,
+      },
+    })
+
+    const wrapper = mountDiagnosticsModal()
+    await flushPromises()
+    await openHalfCloseTab(wrapper)
+
+    const select = wrapper.findComponent({ name: 'UiSelect' })
+    select.vm.$emit('update:modelValue', 'pool-7/香港 01')
+    await flushPromises()
+    await wrapper.find('#tcp-half-close-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.runNodeTCPHalfCloseProbe).toHaveBeenCalledWith(18, { target_tag: 'pool-7/香港 01' })
+    expect(wrapper.get('[data-testid="tcp-half-close-path"]').text()).toBe('未解析（请求目标：pool-7/香港 01）')
   })
 })
