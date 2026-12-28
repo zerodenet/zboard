@@ -31,12 +31,14 @@ type zeroControlLinkApplied struct {
 }
 
 type zeroControlLinkCapability struct {
-	BinarySHA256  string
-	Supported     bool
-	Extended      bool
-	ExtendedKnown bool
-	Detour        bool
-	DetourKnown   bool
+	BinarySHA256                string
+	Supported                   bool
+	Extended                    bool
+	ExtendedKnown               bool
+	Detour                      bool
+	DetourKnown                 bool
+	DiagnosticTCPHalfClose      bool
+	DiagnosticTCPHalfCloseKnown bool
 }
 
 type zeroControlLinkStatus struct {
@@ -313,6 +315,8 @@ func (hub *zeroControlLinkHub) SetCapability(nodeID uint, binarySHA string, supp
 		capRecord.ExtendedKnown = existing.ExtendedKnown
 		capRecord.Detour = existing.Detour
 		capRecord.DetourKnown = existing.DetourKnown
+		capRecord.DiagnosticTCPHalfClose = existing.DiagnosticTCPHalfClose
+		capRecord.DiagnosticTCPHalfCloseKnown = existing.DiagnosticTCPHalfCloseKnown
 	}
 	if len(extended) > 0 {
 		capRecord.Extended = extended[0]
@@ -353,6 +357,35 @@ func (hub *zeroControlLinkHub) DetourCapability(nodeID uint, binarySHA string) (
 		return false, false
 	}
 	return record.Detour, true
+}
+
+func (hub *zeroControlLinkHub) SetDiagnosticTCPHalfCloseCapability(nodeID uint, binarySHA string, supported bool) {
+	if nodeID == 0 || binarySHA == "" {
+		return
+	}
+	lowerSHA := strings.ToLower(binarySHA)
+	hub.mu.Lock()
+	record := hub.capabilities[nodeID]
+	if record.BinarySHA256 != lowerSHA {
+		record = zeroControlLinkCapability{BinarySHA256: lowerSHA, Supported: true}
+	}
+	record.DiagnosticTCPHalfClose = supported
+	record.DiagnosticTCPHalfCloseKnown = true
+	hub.capabilities[nodeID] = record
+	hub.mu.Unlock()
+}
+
+func (hub *zeroControlLinkHub) DiagnosticTCPHalfCloseCapability(nodeID uint, binarySHA string) (supported bool, known bool) {
+	if nodeID == 0 || binarySHA == "" {
+		return false, false
+	}
+	hub.mu.RLock()
+	record, ok := hub.capabilities[nodeID]
+	hub.mu.RUnlock()
+	if !ok || record.BinarySHA256 != strings.ToLower(binarySHA) || !record.DiagnosticTCPHalfCloseKnown {
+		return false, false
+	}
+	return record.DiagnosticTCPHalfClose, true
 }
 
 func (hub *zeroControlLinkHub) Capability(nodeID uint, binarySHA string) (supported bool, known bool) {
@@ -397,6 +430,7 @@ type zeroControlLinkSession struct {
 	healthUpdatedAt                 *time.Time
 	controlLink                     *zeroadapter.ControlLinkSnapshot
 	features                        []string
+	capabilitiesKnown               bool
 	maintenanceNotifySupported      bool
 	diagnosticTCPHalfCloseSupported bool
 	connectedAt                     time.Time
@@ -449,6 +483,7 @@ func (s *zeroControlLinkSession) CoreInstanceID() string {
 func (s *zeroControlLinkSession) RecordCapabilities(caps zeroadapter.ControlCapabilities) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
+	s.capabilitiesKnown = true
 	if len(caps.Features) > 0 {
 		s.features = append([]string(nil), caps.Features...)
 	} else {
@@ -456,6 +491,12 @@ func (s *zeroControlLinkSession) RecordCapabilities(caps zeroadapter.ControlCapa
 	}
 	s.maintenanceNotifySupported = caps.SupportsMaintenanceNotify()
 	s.diagnosticTCPHalfCloseSupported = caps.SupportsDiagnosticTCPHalfClose()
+}
+
+func (s *zeroControlLinkSession) CapabilitiesKnown() bool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.capabilitiesKnown
 }
 
 func (s *zeroControlLinkSession) SupportsMaintenanceNotify() bool {
@@ -923,6 +964,25 @@ func (h *handlers) ZeroControlLinkWSHandler(w http.ResponseWriter, r *http.Reque
 	}
 
 	session.runReadLoop(touchDB, onHealth, onEvent)
+}
+
+func (h *handlers) tcpHalfCloseProbeTargetSuppressed(node model.Node, probe kernelProbe) bool {
+	hub := h.controlLinkHub()
+	if probe.DiagnosticTCPHalfCloseKnown {
+		if probe.BinarySHA256 != "" {
+			hub.SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, probe.DiagnosticTCPHalfClose)
+		}
+		return !probe.DiagnosticTCPHalfClose
+	}
+	if probe.BinarySHA256 != "" {
+		if supported, known := hub.DiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256); known {
+			return !supported
+		}
+	}
+	if session := hub.Get(node.ID); session != nil && session.CapabilitiesKnown() {
+		return !session.SupportsDiagnosticTCPHalfClose()
+	}
+	return false
 }
 
 func (h *handlers) controlLinkDetourSuppressed(node model.Node, probe kernelProbe) bool {

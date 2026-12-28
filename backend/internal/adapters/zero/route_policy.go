@@ -95,11 +95,19 @@ type NodeBootstrapTokenRecord struct {
 	CreatedAt   string `json:"created_at,omitempty"`
 }
 
+// NodeRuntimeOptions captures strictly-allowlisted deployer-managed fields
+// emitted into Zero's `runtime` configuration section. Unknown fields are
+// rejected so arbitrary runtime settings cannot be smuggled through Node.Config.
+type NodeRuntimeOptions struct {
+	TCPHalfCloseProbeTarget string `json:"tcp_half_close_probe_target,omitempty"`
+}
+
 // NodeZeroConfig is the structured subset of `Node.Config` interpreted by
 // ZBoard's Zero runtime compiler.
 type NodeZeroConfig struct {
 	ControlLink    *ControlLinkConnectOptions `json:"control_link,omitempty"`
 	RoutePolicy    *NodeRoutePolicy           `json:"route_policy,omitempty"`
+	Runtime        *NodeRuntimeOptions        `json:"runtime,omitempty"`
 	BootstrapToken *NodeBootstrapTokenRecord  `json:"bootstrap_token,omitempty"`
 }
 
@@ -416,6 +424,9 @@ func ParseAndValidateNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 	if err := ValidateNodeRoutePolicy(cfg.RoutePolicy); err != nil {
 		return NodeZeroConfig{}, err
 	}
+	if err := ValidateNodeRuntimeOptions(cfg.Runtime); err != nil {
+		return NodeZeroConfig{}, err
+	}
 	return cfg, nil
 }
 
@@ -453,6 +464,15 @@ func ReadNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 		}
 		cfg.RoutePolicy = &rp
 	}
+	if rawRT, ok := envelope["runtime"]; ok && len(bytes.TrimSpace(rawRT)) > 0 && string(bytes.TrimSpace(rawRT)) != "null" {
+		var rt NodeRuntimeOptions
+		dec := json.NewDecoder(bytes.NewReader(rawRT))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&rt); err != nil {
+			return NodeZeroConfig{}, fmt.Errorf("runtime 配置格式无效（仅支持白名单字段 tcp_half_close_probe_target）: %w", err)
+		}
+		cfg.Runtime = &rt
+	}
 	if rawBT, ok := envelope["bootstrap_token"]; ok && len(bytes.TrimSpace(rawBT)) > 0 && string(bytes.TrimSpace(rawBT)) != "null" {
 		var bt NodeBootstrapTokenRecord
 		if err := json.Unmarshal(rawBT, &bt); err != nil {
@@ -461,6 +481,78 @@ func ReadNodeZeroConfig(raw string) (NodeZeroConfig, error) {
 		cfg.BootstrapToken = &bt
 	}
 	return cfg, nil
+}
+
+// ValidateNodeRuntimeOptions validates strictly-allowlisted deployer runtime
+// options persisted in `Node.Config["runtime"]`.
+func ValidateNodeRuntimeOptions(opts *NodeRuntimeOptions) error {
+	if opts == nil {
+		return nil
+	}
+	normalized, err := ValidateTCPHalfCloseProbeTarget(opts.TCPHalfCloseProbeTarget)
+	if err != nil {
+		return err
+	}
+	opts.TCPHalfCloseProbeTarget = normalized
+	return nil
+}
+
+// ValidateTCPHalfCloseProbeTarget validates `runtime.tcp_half_close_probe_target`
+// using the same strict format rules as Zero Core #164 (`TcpHalfCloseProbeTarget::parse`):
+// empty (unset), `host:port`, `[ipv6]:port`, or `tcp://host:port` / `tcp://[ipv6]:port`.
+func ValidateTCPHalfCloseProbeTarget(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n\v\f\x00") {
+		return "", errors.New("runtime.tcp_half_close_probe_target 不能包含空白或控制字符")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("runtime.tcp_half_close_probe_target 不能包含控制字符")
+		}
+	}
+	authority := trimmed
+	if strings.HasPrefix(authority, "tcp://") {
+		authority = strings.TrimPrefix(authority, "tcp://")
+	} else if strings.Contains(authority, "://") {
+		return "", errors.New("runtime.tcp_half_close_probe_target 仅支持 host:port、[ipv6]:port 或 tcp://host:port")
+	}
+	if strings.ContainsAny(authority, "/?#@") {
+		return "", errors.New("runtime.tcp_half_close_probe_target 不能包含路径、查询串、片段或用户信息")
+	}
+	var host, portStr string
+	if strings.HasPrefix(authority, "[") {
+		idx := strings.IndexByte(authority, ']')
+		if idx < 0 {
+			return "", errors.New("runtime.tcp_half_close_probe_target 的 IPv6 地址缺少闭合方括号")
+		}
+		host = authority[1:idx]
+		suffix := authority[idx+1:]
+		if !strings.HasPrefix(suffix, ":") {
+			return "", errors.New("runtime.tcp_half_close_probe_target 必须显式指定 :port")
+		}
+		portStr = strings.TrimPrefix(suffix, ":")
+	} else {
+		idx := strings.LastIndexByte(authority, ':')
+		if idx < 0 {
+			return "", errors.New("runtime.tcp_half_close_probe_target 必须显式指定 host:port")
+		}
+		host = authority[:idx]
+		portStr = authority[idx+1:]
+		if strings.Contains(host, ":") {
+			return "", errors.New("runtime.tcp_half_close_probe_target 的 IPv6 地址必须使用方括号包裹")
+		}
+	}
+	if host == "" {
+		return "", errors.New("runtime.tcp_half_close_probe_target 主机地址不能为空")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return "", errors.New("runtime.tcp_half_close_probe_target 端口必须是 1–65535 之间的整数")
+	}
+	return trimmed, nil
 }
 
 // ValidateNodeRoutePolicy validates a node's Zero route policy rules and DNS

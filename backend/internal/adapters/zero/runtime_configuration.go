@@ -34,8 +34,12 @@ type RuntimeConfigurationRenderRequest struct {
 	// SuppressControlLinkDetour omits api.control.connect.detour when a binary
 	// probe explicitly confirmed the installed kernel does not support it.
 	SuppressControlLinkDetour bool
-	Now                       time.Time
-	Snapshot                  network.RuntimeConfigurationSnapshot
+	// SuppressTCPHalfCloseProbeTarget omits runtime.tcp_half_close_probe_target
+	// when a live capability probe explicitly confirmed the installed kernel does
+	// not advertise diagnostic_tcp_half_close_v1.
+	SuppressTCPHalfCloseProbeTarget bool
+	Now                             time.Time
+	Snapshot                        network.RuntimeConfigurationSnapshot
 }
 
 type RuntimeConfigurationRenderer struct {
@@ -96,6 +100,7 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 		"mode":      map[string]interface{}{"type": "rule"},
 		"route":     routeCfg,
 	}
+	runtimeCfg := map[string]any{}
 	if nodeZeroCfg.RoutePolicy != nil && len(nodeZeroCfg.RoutePolicy.DNSServers) > 0 {
 		dispatch := make([]interface{}, 0, len(nodeZeroCfg.RoutePolicy.DNSDispatch))
 		for _, item := range nodeZeroCfg.RoutePolicy.DNSDispatch {
@@ -104,9 +109,17 @@ func (r RuntimeConfigurationRenderer) render(request RuntimeConfigurationRenderR
 				"server":    item.Server,
 			})
 		}
-		config["runtime"] = map[string]any{"dns": map[string]any{
+		runtimeCfg["dns"] = map[string]any{
 			"servers": nodeZeroCfg.RoutePolicy.DNSServers, "default_server": nodeZeroCfg.RoutePolicy.DNSDefaultServer, "dispatch": dispatch,
-		}}
+		}
+	}
+	if !request.SuppressTCPHalfCloseProbeTarget && nodeZeroCfg.Runtime != nil {
+		if probeTarget := strings.TrimSpace(nodeZeroCfg.Runtime.TCPHalfCloseProbeTarget); probeTarget != "" {
+			runtimeCfg["tcp_half_close_probe_target"] = probeTarget
+		}
+	}
+	if len(runtimeCfg) > 0 {
+		config["runtime"] = runtimeCfg
 	}
 	loadedPools := map[uint]*loadedPoolGraph{}
 	for _, endpoint := range request.Snapshot.Endpoints {

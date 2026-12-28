@@ -91,25 +91,27 @@ type kernelReconcileRequest struct {
 }
 
 type kernelProbe struct {
-	OperatingSystem          string
-	Architecture             string
-	Libc                     string
-	Systemd                  bool
-	Installed                bool
-	Version                  string
-	BinarySHA256             string
-	ConfigSHA256             string
-	ServiceStatus            string
-	ControlStatus            string
-	DeviceLoad               bool
-	DeviceLoadKnown          bool
-	ControlLink              bool
-	ControlLinkKnown         bool
-	ControlLinkExtended      bool
-	ControlLinkExtendedKnown bool
-	ControlLinkDetour        bool
-	ControlLinkDetourKnown   bool
-	SSHVerified              bool
+	OperatingSystem             string
+	Architecture                string
+	Libc                        string
+	Systemd                     bool
+	Installed                   bool
+	Version                     string
+	BinarySHA256                string
+	ConfigSHA256                string
+	ServiceStatus               string
+	ControlStatus               string
+	DeviceLoad                  bool
+	DeviceLoadKnown             bool
+	ControlLink                 bool
+	ControlLinkKnown            bool
+	ControlLinkExtended         bool
+	ControlLinkExtendedKnown    bool
+	ControlLinkDetour           bool
+	ControlLinkDetourKnown      bool
+	DiagnosticTCPHalfClose      bool
+	DiagnosticTCPHalfCloseKnown bool
+	SSHVerified                 bool
 }
 
 type preparedHandlerKernelReconciliation struct {
@@ -1235,11 +1237,12 @@ func (h *handlers) compileNodeRuntimeConfigForCapabilities(ctx context.Context, 
 	enableControlLink := len(controlLink) > 0 && controlLink[0]
 	suppressExtended := len(controlLink) > 1 && controlLink[1]
 	suppressDetour := len(controlLink) > 2 && controlLink[2]
+	suppressHalfCloseTarget := len(controlLink) > 3 && controlLink[3]
 	return (zeroadapter.RuntimeConfigurationRenderer{Cipher: h.credentialCipher}).RenderWithCredentialTargets(zeroadapter.RuntimeConfigurationRenderRequest{
 		NodeID: node.ID, APIKey: apiKey,
 		SuppressMieruFallback: suppressMieruFallback, Now: now, Snapshot: snapshot,
 		DeviceLoad: deviceLoad, ControlLink: enableControlLink, SuppressControlLinkExtended: suppressExtended,
-		SuppressControlLinkDetour: suppressDetour,
+		SuppressControlLinkDetour: suppressDetour, SuppressTCPHalfCloseProbeTarget: suppressHalfCloseTarget,
 	})
 }
 
@@ -1359,6 +1362,19 @@ func (h *handlers) resolvePublicationKernelProbe(ctx context.Context, node model
 					probe.ControlLinkDetourKnown = true
 				}
 				cancel()
+			}
+		}
+		if caps, capErr := session.RefreshCapabilities(ctx); capErr == nil {
+			probe.DiagnosticTCPHalfClose = caps.SupportsDiagnosticTCPHalfClose()
+			probe.DiagnosticTCPHalfCloseKnown = true
+			if probe.BinarySHA256 != "" {
+				h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, probe.DiagnosticTCPHalfClose)
+			}
+		} else if isUnsupportedControlMethodError(capErr) {
+			probe.DiagnosticTCPHalfClose = false
+			probe.DiagnosticTCPHalfCloseKnown = true
+			if probe.BinarySHA256 != "" {
+				h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, false)
 			}
 		}
 		return probe, nil
@@ -1506,6 +1522,19 @@ func (h *handlers) probeNodeKernelViaControlLink(ctx context.Context, node model
 		probe.ControlLinkDetourKnown = true
 		if probe.BinarySHA256 != "" {
 			h.controlLinkHub().SetDetourCapability(node.ID, probe.BinarySHA256, detour)
+		}
+	}
+	if caps, capErr := client.CapabilitiesContext(probeCtx); capErr == nil {
+		probe.DiagnosticTCPHalfClose = caps.SupportsDiagnosticTCPHalfClose()
+		probe.DiagnosticTCPHalfCloseKnown = true
+		if probe.BinarySHA256 != "" {
+			h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, probe.DiagnosticTCPHalfClose)
+		}
+	} else if isUnsupportedControlMethodError(capErr) {
+		probe.DiagnosticTCPHalfClose = false
+		probe.DiagnosticTCPHalfCloseKnown = true
+		if probe.BinarySHA256 != "" {
+			h.controlLinkHub().SetDiagnosticTCPHalfCloseCapability(node.ID, probe.BinarySHA256, false)
 		}
 	}
 	if h.services != nil {

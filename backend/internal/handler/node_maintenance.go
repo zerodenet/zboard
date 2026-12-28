@@ -801,8 +801,9 @@ func (h *handlers) reconcileNodeViaControlLink(ctx context.Context, node model.N
 	deviceLoad := h.deviceLoadForPublication(ctx, node, probe)
 	controlLink, suppressExtended := h.controlLinkForPublication(node, probe)
 	suppressDetour := h.controlLinkDetourSuppressed(node, probe)
+	suppressHalfCloseTarget := h.tcpHalfCloseProbeTargetSuppressed(node, probe)
 	runtimeConfig, configSHA, _, err := h.compileNodeRuntimeConfigForCapabilities(
-		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, suppressDetour,
+		ctx, node, connectorCred.Raw, false, deviceLoad, controlLink, suppressExtended, suppressDetour, suppressHalfCloseTarget,
 	)
 	if err != nil {
 		return failPreHandoff(err)
