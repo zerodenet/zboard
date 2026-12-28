@@ -887,6 +887,15 @@ func singBoxOutbound(endpoint subscriptionTemplateEndpoint) (map[string]interfac
 			return nil, err
 		}
 		outbound["password"] = password
+		if secs, ok := positiveConfigInt(config, "idle_session_check_interval_secs"); ok {
+			outbound["idle_session_check_interval"] = fmt.Sprintf("%ds", secs)
+		}
+		if secs, ok := positiveConfigInt(config, "idle_session_timeout_secs"); ok {
+			outbound["idle_session_timeout"] = fmt.Sprintf("%ds", secs)
+		}
+		if minIdle, ok := nonNegativeConfigInt(config, "min_idle_session"); ok {
+			outbound["min_idle_session"] = minIdle
+		}
 	case "tuic":
 		uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
 		if err != nil {
@@ -1221,6 +1230,26 @@ func copyZeroWebSocket(target, source map[string]interface{}) {
 	if len(sanitized) > 0 {
 		target["ws"] = sanitized
 	}
+}
+
+func positiveConfigInt(source map[string]interface{}, key string) (uint64, bool) {
+	raw, exists := source[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	val, ok := jsonStrictUint64(raw)
+	if !ok || val == 0 {
+		return 0, false
+	}
+	return val, true
+}
+
+func nonNegativeConfigInt(source map[string]interface{}, key string) (uint64, bool) {
+	raw, exists := source[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	return jsonStrictUint64(raw)
 }
 
 func marshalIndentedJSON(value interface{}) (string, error) {

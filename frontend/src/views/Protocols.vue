@@ -102,7 +102,7 @@
     </DataWorkbench>
 
     <details class="protocol-guidance">
-      <summary><UiIcon name="info" />Mieru / Hysteria2 用户凭证规则<UiIcon name="chevron" /></summary>
+      <summary><UiIcon name="info" />Mieru / Hysteria2 / AnyTLS 用户凭证规则<UiIcon name="chevron" /></summary>
       <p>尚无有效订阅凭证时，服务配置可正常保存和发布，暂不启动监听；订阅开通后自动生成用户凭证并发布，最后一个有效凭证失效后停止监听。</p>
     </details>
 
@@ -329,11 +329,76 @@
               <FormField v-slot="{ controlAttrs }" label="Reality 私钥" full><UiInput v-model.trim="structured.reality_private_key" v-bind="controlAttrs" class="mono" type="password" readonly /></FormField>
             </template>
             <template v-if="usesTLS">
+              <AnytlsWizardHelper
+                v-if="form.protocol === 'anytls'"
+                class="field-full"
+                :address="form.address"
+                :public-port="form.public_port"
+                :managed-certificate-id="form.managed_certificate_id"
+                :managed-certificates="managedCertificates"
+                :cert-path="structured.cert_path"
+                :key-path="structured.key_path"
+                :server-name="structured.server_name"
+                :padding-scheme-text="structured.anytls_padding_scheme"
+                :idle-check-interval-secs="structured.anytls_idle_check_interval_secs"
+                :idle-timeout-secs="structured.anytls_idle_timeout_secs"
+                :min-idle-session="structured.anytls_min_idle_session"
+                @apply="applyAnytlsRecommendation"
+              />
               <FormField v-slot="{ controlAttrs }" label="TLS 证书来源" name="protocol-managed-certificate" :error="editorErrors.fields.managed_certificate_id" hint="选择本节点已签发证书；续期后会自动重新发布完整节点配置。" full><UiSelect v-model="form.managed_certificate_id" v-bind="controlAttrs" :options="managedCertificateOptions" /></FormField>
               <FormField v-if="!form.managed_certificate_id" v-slot="{ controlAttrs }" label="证书文件路径" name="protocol-cert-path" :error="editorErrors.fields['structured.cert_path']" :required="requiresTLSFiles"><UiInput v-model.trim="structured.cert_path" v-bind="controlAttrs" placeholder="/etc/zero/tls/cert.pem" /></FormField>
               <FormField v-if="!form.managed_certificate_id" v-slot="{ controlAttrs }" label="私钥文件路径" name="protocol-key-path" :error="editorErrors.fields['structured.key_path']" :required="requiresTLSFiles"><UiInput v-model.trim="structured.key_path" v-bind="controlAttrs" placeholder="/etc/zero/tls/key.pem" /></FormField>
-              <FormField v-if="form.protocol !== 'hysteria2'" v-slot="{ controlAttrs }" :label="form.protocol === 'trojan' ? 'TLS 域名（SNI）' : '证书域名'" hint="通常与对外地址一致；使用 IP 连接时请填写证书对应域名。" full><UiInput v-model.trim="structured.server_name" v-bind="controlAttrs" :placeholder="form.address || 'edge.example.com'" /></FormField>
+              <FormField v-if="form.protocol !== 'hysteria2'" v-slot="{ controlAttrs }" :label="form.protocol === 'trojan' ? 'TLS 域名（SNI）' : form.protocol === 'anytls' ? '证书域名（SNI）' : '证书域名'" name="protocol-server-name" :error="editorErrors.fields['structured.server_name']" hint="通常与对外地址一致；使用 IP 连接时请填写证书对应域名。" full><UiInput v-model.trim="structured.server_name" v-bind="controlAttrs" :placeholder="form.address || 'edge.example.com'" /></FormField>
               <p v-if="managedCertificateOptions.length <= 1" class="protocol-form-note field-full">本节点暂无可选证书。可在 <RouterLink to="/admin/certificates">免费证书</RouterLink> 页面申请。</p>
+              <details v-if="form.protocol === 'anytls'" class="field-full protocol-mtls-panel" :open="hasAnytlsAdvancedConfig || hasAnytlsAdvancedError" data-testid="anytls-advanced-panel">
+                <summary>AnyTLS 高级参数（可选，留空沿用内核默认）</summary>
+                <div class="form-grid" style="margin-top:10px">
+                  <FormField
+                    v-slot="{ controlAttrs }"
+                    label="服务端填充方案（padding_scheme）"
+                    name="protocol-anytls-padding-scheme"
+                    :error="editorErrors.fields['structured.anytls_padding_scheme']"
+                    hint="作用端：服务端（仅下发至节点，绝不写入用户订阅）。每行一条 key=value 规则，必须包含 stop=<N>；留空沿用内核默认。"
+                    full
+                  >
+                    <UiTextarea
+                      v-model="structured.anytls_padding_scheme"
+                      v-bind="controlAttrs"
+                      rows="4"
+                      spellcheck="false"
+                      placeholder="stop=8&#10;0=30-30&#10;1=100-400"
+                    />
+                  </FormField>
+                  <FormField
+                    v-slot="{ controlAttrs }"
+                    label="空闲会话检查间隔（秒）"
+                    name="protocol-anytls-idle-check-interval"
+                    :error="editorErrors.fields['structured.anytls_idle_check_interval_secs']"
+                    hint="作用端：客户端 · 单位：秒（1–31536000）。留空沿用内核默认（30 秒）；按客户端格式能力导出至 Zero / Clash / sing-box。"
+                  >
+                    <UiInput v-model.trim="structured.anytls_idle_check_interval_secs" v-bind="controlAttrs" type="number" min="1" placeholder="30（默认）" />
+                  </FormField>
+                  <FormField
+                    v-slot="{ controlAttrs }"
+                    label="空闲会话超时（秒）"
+                    name="protocol-anytls-idle-timeout"
+                    :error="editorErrors.fields['structured.anytls_idle_timeout_secs']"
+                    hint="作用端：客户端 · 单位：秒（1–31536000）。留空沿用内核默认（30 秒）；按客户端格式能力导出至 Zero / Clash / sing-box。"
+                  >
+                    <UiInput v-model.trim="structured.anytls_idle_timeout_secs" v-bind="controlAttrs" type="number" min="1" placeholder="30（默认）" />
+                  </FormField>
+                  <FormField
+                    v-slot="{ controlAttrs }"
+                    label="最少空闲会话数（个）"
+                    name="protocol-anytls-min-idle-session"
+                    :error="editorErrors.fields['structured.anytls_min_idle_session']"
+                    hint="作用端：客户端 · 单位：个（0–4096）。留空沿用内核默认（0）；按客户端格式能力导出至 Zero / Clash / sing-box。"
+                    full
+                  >
+                    <UiInput v-model.trim="structured.anytls_min_idle_session" v-bind="controlAttrs" type="number" min="0" max="4096" placeholder="0（默认）" />
+                  </FormField>
+                </div>
+              </details>
               <details class="field-full protocol-mtls-panel" :open="hasMtlsConfig || Boolean(editorErrors.fields['structured.mtls'])">
                 <summary>零信任入站 mTLS 与 CRL 吊销列表（可选）</summary>
                 <div class="form-grid" style="margin-top:10px">
@@ -432,6 +497,24 @@
               <div><dt>流量倍率</dt><dd>{{ formatMultiplier(form.multiplier_milli) }}</dd></div>
             </template>
           </dl>
+          <AnytlsPredeploySummary
+            v-if="!isForwardForm && form.protocol === 'anytls'"
+            :address="form.address"
+            :public-port="form.public_port"
+            :managed-certificate-id="form.managed_certificate_id"
+            :managed-certificates="managedCertificates"
+            :cert-path="structured.cert_path"
+            :key-path="structured.key_path"
+            :server-name="structured.server_name"
+            :is-new="!form.id"
+            :is-active="Boolean(form.is_active)"
+            :active-credentials="Number(form.active_credentials) || 0"
+            :node-group-count="form.node_group_memberships.length"
+            :padding-scheme-text="structured.anytls_padding_scheme"
+            :idle-check-interval-secs="structured.anytls_idle_check_interval_secs"
+            :idle-timeout-secs="structured.anytls_idle_timeout_secs"
+            :min-idle-session="structured.anytls_min_idle_session"
+          />
           <section class="protocol-form-section" aria-labelledby="protocol-delivery-heading">
             <h3 id="protocol-delivery-heading">启用与交付</h3>
             <PageAlert v-if="membershipRevisionConflict" tone="warning" title="节点组关联已在其他会话更新">
@@ -506,6 +589,8 @@ import TablePager from '../components/TablePager.vue'
 import TransientFeedback from '../components/TransientFeedback.vue'
 import UiIcon from '../components/UiIcon.vue'
 import RealityDomainProbe from '../components/RealityDomainProbe.vue'
+import AnytlsWizardHelper from '../components/AnytlsWizardHelper.vue'
+import AnytlsPredeploySummary from '../components/AnytlsPredeploySummary.vue'
 import UiStepNav from '../components/UiStepNav.vue'
 import WorkbenchFilterBar from '../components/WorkbenchFilterBar.vue'
 import WorkbenchFilterInput from '../components/WorkbenchFilterInput.vue'
@@ -531,6 +616,7 @@ import { buildProtocolNodeGroupMembershipChanges } from '../utils/protocolNodeGr
 import { moveProtocolEndpointOrder, moveProtocolEndpointOrderTo } from '../utils/protocolEndpointOrdering'
 import { isIntegerInRange } from '../utils/validation'
 import { splitListInput, validateServerTlsMtlsOptions } from '../utils/zeroRoutePolicy'
+import { evaluateAnytlsPrecheck, formatPaddingSchemeLines, parseOptionalNonNegativeInt, parsePaddingSchemeLines, validateAnytlsAdvancedFields } from '../utils/anytlsWizard'
 
 // The service column takes remaining space; selection stays exactly 42px for sticky alignment.
 const protocolColumns: { width?: number; priority?: number }[] = [
@@ -639,8 +725,8 @@ const toggleTaskIDs = reactive<Record<number, number>>({})
 const message = ref(''), editorError = ref(''), deferredMessage = ref('')
 const protocolUsageRefreshIntervalMS = 15_000
 let protocolUsageRefreshTimer: number | undefined
-const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
-const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', transport_host: '', split_http_mode: 'auto', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', tls_require_client_cert: false, tls_client_ca_paths: '', tls_client_crl_paths: '', tls_allowed_spiffe_trust_domains: '', tls_allowed_client_sans: '', tls_reload_interval_secs: '', congestion_control: 'bbr', udp_relay_mode: 'native', zero_rtt_handshake: false, alpn: 'h3', sniff: false, sniff_override_destination: true, reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
+const emptyForm = () => ({ id: 0, node_id: 0, name: '', protocol: 'vless', address: '', listen_address: '::', port: 443, public_port: 443, multiplier_milli: 1000, sort_order: 0, parent_protocol_id: 0, deployment_mode: 'managed' as 'managed' | 'external', forward_network: 'tcp_udp' as 'tcp_udp' | 'tcp', forward_path_mode: 'direct' as 'direct' | 'pool' | 'keep', forward_has_path: false, revision: 0, managed_certificate_id: 0, managed_principal_ready: false, active_credentials: 0, is_active: true, config: '{}', egress_config: '', egress_proxy_pool_id: 0, egress_pool_selector: '', client_config: '{}', optional_config: '{}', tags: '[]', node_group_memberships: [] as ProtocolEndpointNodeGroupMembership[] })
+const emptyStructured = () => ({ credential: randomUUID(), username: 'subscriber', password: randomSecret(), cipher: 'aes-128-gcm', security: 'none', transport: 'tcp', transport_path: '/', transport_host: '', split_http_mode: 'auto', grpc_service_name: 'zboard', cert_path: '', key_path: '', server_name: '', tls_require_client_cert: false, tls_client_ca_paths: '', tls_client_crl_paths: '', tls_allowed_spiffe_trust_domains: '', tls_allowed_client_sans: '', tls_reload_interval_secs: '', anytls_padding_scheme: '', anytls_idle_check_interval_secs: '', anytls_idle_timeout_secs: '', anytls_min_idle_session: '', congestion_control: 'bbr', udp_relay_mode: 'native', zero_rtt_handshake: false, alpn: 'h3', sniff: false, sniff_override_destination: true, reality_private_key: '', reality_public_key: '', reality_short_id: '', reality_server_name: '', reality_fingerprint: 'chrome' })
 const emptyEgress = () => ({ enabled: false, mode: 'manual', import_text: '', protocol: 'direct', address_family: 'auto', interface: '', source_ip: '', server: '', port: 1080, username: '', password: '', cipher: 'chacha20-ietf-poly1305', id: '', congestion_control: 'bbr', server_name: '', insecure: false, base: {} as Record<string, any> })
 const form = reactive<any>(emptyForm())
 const isForwardForm = computed(() => Number(form.parent_protocol_id) > 0)
@@ -768,6 +854,7 @@ const protocolDraftRecovery = useReauthenticationDraft({
     membershipRevisionConflict.value = false
     Object.assign(form, emptyForm(), detail || {}, {
       parent_protocol_id: detail?.parent_protocol_id || 0, managed_certificate_id: detail?.managed_certificate_id || 0,
+      active_credentials: detail?.usage?.active_credentials || 0,
       listen_address: detail ? detail.listen_address || '0.0.0.0' : '::',
       config: detail?.config || '{}', client_config: detail?.client_config || '{}', egress_config: detail?.egress_config || '', optional_config: detail?.optional_config || '{}', tags: detail?.tags || '[]',
       node_group_memberships: (detail?.node_group_memberships || []).map((item: ProtocolEndpointNodeGroupMembership) => ({ ...item })),
@@ -868,7 +955,19 @@ const hasMtlsConfig = computed(() => Boolean(
   || String(structured.tls_allowed_client_sans || '').trim()
   || Number(structured.tls_reload_interval_secs || 0) > 0,
 ))
-const requiresTLSFiles = computed(() => ['vmess', 'trojan'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
+const hasAnytlsAdvancedConfig = computed(() => Boolean(
+  String(structured.anytls_padding_scheme || '').trim()
+  || String(structured.anytls_idle_check_interval_secs || '').trim()
+  || String(structured.anytls_idle_timeout_secs || '').trim()
+  || String(structured.anytls_min_idle_session || '').trim(),
+))
+const hasAnytlsAdvancedError = computed(() => Boolean(
+  editorErrors.fields['structured.anytls_padding_scheme']
+  || editorErrors.fields['structured.anytls_idle_check_interval_secs']
+  || editorErrors.fields['structured.anytls_idle_timeout_secs']
+  || editorErrors.fields['structured.anytls_min_idle_session'],
+))
+const requiresTLSFiles = computed(() => ['vmess', 'trojan', 'anytls'].includes(form.protocol) || (form.protocol === 'vless' && structured.security === 'tls'))
 const managedCertificateOptions = computed(() => [
   { label: '手动维护节点文件路径', value: 0 },
   ...managedCertificates.value
@@ -894,6 +993,11 @@ for (const [source, field] of [
 for (const [source, field] of [
   [() => structured.username, 'structured.username'], [() => structured.password, 'structured.password'],
   [() => structured.cert_path, 'structured.cert_path'], [() => structured.key_path, 'structured.key_path'],
+  [() => structured.server_name, 'structured.server_name'],
+  [() => structured.anytls_padding_scheme, 'structured.anytls_padding_scheme'],
+  [() => structured.anytls_idle_check_interval_secs, 'structured.anytls_idle_check_interval_secs'],
+  [() => structured.anytls_idle_timeout_secs, 'structured.anytls_idle_timeout_secs'],
+  [() => structured.anytls_min_idle_session, 'structured.anytls_min_idle_session'],
   [() => structured.transport_path, 'structured.transport_path'], [() => structured.grpc_service_name, 'structured.grpc_service_name'],
   [() => structured.reality_server_name, 'structured.reality_server_name'], [() => structured.reality_short_id, 'structured.reality_short_id'],
 ] as Array<[() => unknown, string]>) watch(source, () => editorErrors.clear(field))
@@ -1298,6 +1402,14 @@ async function applyRealityTemplate() {
     realityTemplateBusy.value = false
   }
 }
+function applyAnytlsRecommendation(payload: { managedCertificateId: number; serverName: string; updateServerName: boolean }) {
+  form.managed_certificate_id = payload.managedCertificateId
+  if (payload.updateServerName) structured.server_name = payload.serverName
+  editorErrors.clear('managed_certificate_id')
+  editorErrors.clear('structured.cert_path')
+  editorErrors.clear('structured.key_path')
+  editorErrors.clear('structured.server_name')
+}
 async function loadManagedCertificates(nodeID: number) {
   if (!nodeID) { managedCertificates.value = []; return }
   try { managedCertificates.value = (await fetchManagedCertificatesPage({ nodeId: nodeID, limit: 200 })).items }
@@ -1537,6 +1649,7 @@ async function openEdit(endpoint: any) {
     Object.assign(form, emptyForm(), detail, {
       parent_protocol_id: detail.parent_protocol_id || 0,
       managed_certificate_id: detail.managed_certificate_id || 0,
+      active_credentials: detail.usage?.active_credentials || 0,
       listen_address: detail.listen_address || '0.0.0.0',
       config: detail.config || '{}',
       egress_config: detail.egress_config || '',
@@ -1585,6 +1698,7 @@ async function openCopy(endpoint: ProtocolEndpointListItem) {
       id: 0,
       name: `${detail.name} 副本`,
       is_active: true,
+      active_credentials: 0,
       parent_protocol_id: detail.parent_protocol_id || 0,
       listen_address: detail.listen_address || '0.0.0.0',
       config: detail.config || '{}',
@@ -1648,7 +1762,12 @@ function readStructuredConfig() {
   structured.tls_allowed_spiffe_trust_domains = Array.isArray(mtlsSource.allowed_spiffe_trust_domains) ? mtlsSource.allowed_spiffe_trust_domains.join('\n') : ''
   structured.tls_allowed_client_sans = Array.isArray(mtlsSource.allowed_client_sans) ? mtlsSource.allowed_client_sans.join('\n') : ''
   structured.tls_reload_interval_secs = mtlsSource.reload_interval_secs ? String(mtlsSource.reload_interval_secs) : ''
-  structured.server_name = client.tls?.server_name || client.server_name || client.sni || server.sni || form.address || ''
+  const configuredServerName = client.tls?.server_name || client.server_name || client.sni || server.sni || ''
+  structured.server_name = form.protocol === 'anytls' ? configuredServerName : (configuredServerName || form.address || '')
+  structured.anytls_padding_scheme = formatPaddingSchemeLines(server.padding_scheme)
+  structured.anytls_idle_check_interval_secs = client.idle_session_check_interval_secs !== undefined && client.idle_session_check_interval_secs !== null ? String(client.idle_session_check_interval_secs) : ''
+  structured.anytls_idle_timeout_secs = client.idle_session_timeout_secs !== undefined && client.idle_session_timeout_secs !== null ? String(client.idle_session_timeout_secs) : ''
+  structured.anytls_min_idle_session = client.min_idle_session !== undefined && client.min_idle_session !== null ? String(client.min_idle_session) : ''
   structured.congestion_control = server.congestion_control || client.congestion_control || 'bbr'
   structured.udp_relay_mode = client.udp_relay_mode || 'native'
   structured.zero_rtt_handshake = Boolean(client.zero_rtt_handshake)
@@ -1715,10 +1834,33 @@ function buildGeneratedConfigs() {
   else if (form.protocol === 'hysteria2') { delete server.password; server.users = []; if (structured.cert_path) server.cert_path = structured.cert_path; else delete server.cert_path; if (structured.key_path) server.key_path = structured.key_path; else delete server.key_path; delete client.password; Object.assign(client, { insecure: false }) }
   else if (form.protocol === 'anytls') {
     delete server.password; server.users = []
-    if (structured.cert_path && structured.key_path) server.tls = { ...(server.tls || {}), cert_path: structured.cert_path, key_path: structured.key_path }
-    else if (!form.managed_certificate_id) delete server.tls
+    const certPath = String(structured.cert_path || '').trim()
+    const keyPath = String(structured.key_path || '').trim()
+    if (form.managed_certificate_id) {
+      if (server.tls && typeof server.tls === 'object') {
+        const nextTls = { ...server.tls }
+        if (certPath) nextTls.cert_path = certPath; else delete nextTls.cert_path
+        if (keyPath) nextTls.key_path = keyPath; else delete nextTls.key_path
+        if (Object.keys(nextTls).length > 0) server.tls = nextTls; else delete server.tls
+      }
+    } else {
+      server.tls = { ...(server.tls || {}), cert_path: certPath, key_path: keyPath }
+    }
+    const paddingLines = parsePaddingSchemeLines(structured.anytls_padding_scheme)
+    if (paddingLines.length) server.padding_scheme = paddingLines; else delete server.padding_scheme
     delete client.password
-    client.tls = { ...(client.tls || {}), server_name: structured.server_name || form.address, insecure: false }
+    delete client.padding_scheme
+    const effectiveSni = String(structured.server_name || '').trim() || String(form.address || '').trim()
+    client.tls = { ...(client.tls || {}), server_name: effectiveSni, insecure: false }
+    const checkInterval = parseOptionalNonNegativeInt(structured.anytls_idle_check_interval_secs)
+    if (checkInterval.present && checkInterval.valid && checkInterval.value > 0) client.idle_session_check_interval_secs = checkInterval.value
+    else delete client.idle_session_check_interval_secs
+    const idleTimeout = parseOptionalNonNegativeInt(structured.anytls_idle_timeout_secs)
+    if (idleTimeout.present && idleTimeout.valid && idleTimeout.value > 0) client.idle_session_timeout_secs = idleTimeout.value
+    else delete client.idle_session_timeout_secs
+    const minIdle = parseOptionalNonNegativeInt(structured.anytls_min_idle_session)
+    if (minIdle.present && minIdle.valid) client.min_idle_session = minIdle.value
+    else delete client.min_idle_session
   }
   else if (form.protocol === 'tuic') {
     delete server.uuid; delete server.password; server.users = []
@@ -1801,9 +1943,35 @@ async function validateStep(step: number) {
     if (!usesManagedCredentials.value && form.protocol !== 'mieru' && !structured.password) fields['structured.password'] = '请输入连接密码。'
     if (!form.managed_certificate_id && requiresTLSFiles.value && !structured.cert_path.trim()) fields['structured.cert_path'] = '请选择托管证书或输入证书文件路径。'
     if (!form.managed_certificate_id && requiresTLSFiles.value && !structured.key_path.trim()) fields['structured.key_path'] = '请选择托管证书或输入私钥文件路径。'
-    if (!form.managed_certificate_id && ['hysteria2', 'anytls', 'tuic'].includes(form.protocol) && Boolean(structured.cert_path.trim()) !== Boolean(structured.key_path.trim())) {
+    if (!form.managed_certificate_id && ['hysteria2', 'tuic'].includes(form.protocol) && Boolean(structured.cert_path.trim()) !== Boolean(structured.key_path.trim())) {
       fields['structured.cert_path'] = '证书和私钥路径需要同时填写，或同时留空。'
       fields['structured.key_path'] = '证书和私钥路径需要同时填写，或同时留空。'
+    }
+    if (form.protocol === 'anytls') {
+      Object.assign(fields, validateAnytlsAdvancedFields({
+        paddingSchemeText: structured.anytls_padding_scheme,
+        idleCheckIntervalSecs: structured.anytls_idle_check_interval_secs,
+        idleTimeoutSecs: structured.anytls_idle_timeout_secs,
+        minIdleSession: structured.anytls_min_idle_session,
+      }))
+      const precheck = evaluateAnytlsPrecheck({
+        address: form.address,
+        publicPort: form.public_port,
+        managedCertificateId: form.managed_certificate_id,
+        managedCertificates: managedCertificates.value,
+        certPath: structured.cert_path,
+        keyPath: structured.key_path,
+        serverName: structured.server_name,
+        paddingSchemeText: structured.anytls_padding_scheme,
+        idleCheckIntervalSecs: structured.anytls_idle_check_interval_secs,
+        idleTimeoutSecs: structured.anytls_idle_timeout_secs,
+        minIdleSession: structured.anytls_min_idle_session,
+      })
+      for (const item of precheck.items) {
+        if (item.status !== 'error') continue
+        if (item.id === 'certificate' && form.managed_certificate_id) fields.managed_certificate_id = item.detail
+        if (item.id === 'sni') fields['structured.server_name'] = item.detail
+      }
     }
     if (usesTLS.value && hasMtlsConfig.value) {
       const reloadRaw = String(structured.tls_reload_interval_secs ?? '').trim()

@@ -10,7 +10,9 @@ import NodeGroupMembershipEditor from '../components/NodeGroupMembershipEditor.v
 import NodeGroupLookup from '../components/NodeGroupLookup.vue'
 import WorkbenchFilterLookup from '../components/WorkbenchFilterLookup.vue'
 import RealityDomainProbe from '../components/RealityDomainProbe.vue'
-import { deployProtocolEndpoint, fetchProtocolEndpoint, fetchProtocolEndpointUsageResets, fetchProtocolEndpointsPage, getVersion, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpointsBatch } from '../api/client'
+import AnytlsWizardHelper from '../components/AnytlsWizardHelper.vue'
+import AnytlsPredeploySummary from '../components/AnytlsPredeploySummary.vue'
+import { deployProtocolEndpoint, fetchManagedCertificatesPage, fetchProtocolEndpoint, fetchProtocolEndpointUsageResets, fetchProtocolEndpointsPage, getVersion, resetProtocolEndpointUsage, saveNetworkEntry, updateProtocolEndpoint, updateProtocolEndpointsBatch } from '../api/client'
 import { trackedTaskSummaries } from '../utils/taskTracker'
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), order: vi.fn(), saveOrder: vi.fn() }))
@@ -28,6 +30,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   generateRealityKeyPair: vi.fn(async () => ({ private_key: 'private-fixture', public_key: 'public-fixture', short_id: '0123456789abcdef' })),
   fetchNodeGroupsPage: vi.fn(async () => ({ items: [], total: 0 })),
   createProtocolEndpoint: mocks.create,
+  updateProtocolEndpoint: vi.fn(),
   fetchSubscriptionDeliveryOrder: mocks.order,
   updateSubscriptionDeliveryOrder: mocks.saveOrder,
   saveNetworkEntry: vi.fn(),
@@ -513,4 +516,167 @@ it('keeps forward multipliers read-only and synchronizes them after editing the 
   expect(view.findAllComponents(ProtocolMultiplierCell).map(cell => cell.props('multiplierMilli'))).toEqual([2500, 7000])
   expect(view.get('.protocol-multiplier-readonly').text()).toBe('2.5')
   view.unmount()
+})
+
+describe('AnyTLS wizard recommendations, precheck, summary, and custom config round-trip', () => {
+  const managedCertFixture = {
+    id: 41,
+    node_id: 1,
+    node_name: 'Fixture VPS',
+    name: 'Edge Cert',
+    domains: ['edge.example.test'],
+    contact_email: 'ops@example.test',
+    environment: 'production' as const,
+    challenge_type: 'dns-01' as const,
+    webroot_path: '',
+    status: 'active' as const,
+    cert_path: '/etc/zero/certs/edge.crt',
+    key_path: '/etc/zero/certs/edge.key',
+    serial_number: '01',
+    fingerprint_sha256: 'abc',
+    not_after: '2027-06-01T00:00:00Z',
+    auto_renew: true,
+    renew_before_days: 30,
+    last_error: '',
+    revision: 1,
+    usage_count: 0,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [], total: 0 } as any)
+    vi.mocked(fetchManagedCertificatesPage).mockResolvedValue({ items: [] } as any)
+    vi.mocked(getVersion).mockResolvedValue({ protocol_capabilities: {} } as any)
+    mocks.create.mockResolvedValue({ protocol_endpoint: { id: 90 }, publish_status: 'queued', timing: {} })
+    vi.mocked(updateProtocolEndpoint).mockResolvedValue({ protocol_endpoint: { id: 90 }, publish_status: 'queued', timing: {} } as any)
+  })
+
+  it('blocks AnyTLS when no managed cert is chosen and manual TLS paths are empty', async () => {
+    const wrapper = await render()
+    await click(wrapper, '创建协议服务')
+    const state = (wrapper.vm as any).$.setupState
+    state.form.protocol = 'anytls'
+    state.handleProtocolChange()
+    state.form.name = 'AnyTLS Missing TLS'
+    await flushPromises()
+    await click(wrapper, '下一步')
+    expect(state.editorStep).toBe(2)
+
+    await click(wrapper, '下一步')
+    expect(state.editorStep).toBe(2)
+    expect(state.editorErrors.fields['structured.cert_path']).toBeTruthy()
+    expect(state.editorErrors.fields['structured.key_path']).toBeTruthy()
+    expect(mocks.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('recommends managed certificate for IP endpoint, preserves public IP, and shows predeploy summary', async () => {
+    vi.mocked(fetchManagedCertificatesPage).mockResolvedValue({ items: [managedCertFixture] } as any)
+    const wrapper = await render()
+    await click(wrapper, '创建协议服务')
+    const state = (wrapper.vm as any).$.setupState
+    state.form.protocol = 'anytls'
+    state.handleProtocolChange()
+    state.form.name = 'IP AnyTLS'
+    state.form.address = '192.0.2.1'
+    await flushPromises()
+    await click(wrapper, '下一步')
+
+    const helper = wrapper.getComponent(AnytlsWizardHelper)
+    helper.vm.$emit('apply', { managedCertificateId: 41, serverName: 'edge.example.test', updateServerName: true })
+    await flushPromises()
+    expect(state.form.managed_certificate_id).toBe(41)
+    expect(state.form.address).toBe('192.0.2.1')
+    expect(state.structured.server_name).toBe('edge.example.test')
+
+    await click(wrapper, '下一步')
+    expect(state.editorStep).toBe(3)
+    const summary = wrapper.getComponent(AnytlsPredeploySummary)
+    expect(summary.props('address')).toBe('192.0.2.1')
+    expect(summary.props('serverName')).toBe('edge.example.test')
+    expect(summary.props('activeCredentials')).toBe(0)
+
+    await wrapper.get('#protocol-form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    const submitted = mocks.create.mock.calls[0][0]
+    expect(submitted.managed_certificate_id).toBe(41)
+    expect(submitted.address).toBe('192.0.2.1')
+    expect(JSON.parse(submitted.client_config).tls).toEqual({ server_name: 'edge.example.test', insecure: false })
+    wrapper.unmount()
+  })
+
+  it('round-trips custom AnyTLS padding_scheme and client idle session params without leaking server fields to client_config', async () => {
+    vi.mocked(fetchManagedCertificatesPage).mockResolvedValue({ items: [managedCertFixture] } as any)
+    const existing = {
+      id: 90,
+      service_kind: 'listener',
+      node_id: 1,
+      name: 'Existing AnyTLS',
+      protocol: 'anytls',
+      address: '198.51.100.20',
+      listen_address: '::',
+      port: 8443,
+      public_port: 443,
+      managed_certificate_id: 41,
+      is_active: true,
+      kernel_supported: true,
+      usage: { active_credentials: 3 },
+      config: JSON.stringify({
+        type: 'anytls',
+        users: [],
+        padding_scheme: ['stop=8', '0=30-30', '1=100-400'],
+      }),
+      client_config: JSON.stringify({
+        type: 'anytls',
+        server: '198.51.100.20',
+        port: 443,
+        idle_session_check_interval_secs: 45,
+        idle_session_timeout_secs: 120,
+        min_idle_session: 2,
+        tls: {
+          server_name: 'edge.example.test',
+          insecure: false,
+          client_fingerprint: 'chrome',
+        },
+      }),
+      node_group_memberships: [],
+    }
+    vi.mocked(fetchProtocolEndpointsPage).mockResolvedValue({ items: [existing], total: 1 } as any)
+    vi.mocked(fetchProtocolEndpoint).mockResolvedValue(existing as any)
+
+    const wrapper = await render()
+    await wrapper.get('button[aria-label="编辑协议服务 Existing AnyTLS"]').trigger('click')
+    await flushPromises()
+    const state = (wrapper.vm as any).$.setupState
+    expect(state.structured.server_name).toBe('edge.example.test')
+    expect(state.structured.anytls_padding_scheme).toBe('stop=8\n0=30-30\n1=100-400')
+    expect(state.structured.anytls_idle_check_interval_secs).toBe('45')
+    expect(state.structured.anytls_idle_timeout_secs).toBe('120')
+    expect(state.structured.anytls_min_idle_session).toBe('2')
+    expect(state.form.active_credentials).toBe(3)
+
+    await click(wrapper, '下一步')
+    await click(wrapper, '下一步')
+    await wrapper.get('#protocol-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateProtocolEndpoint).toHaveBeenCalledTimes(1)
+    const updated = vi.mocked(updateProtocolEndpoint).mock.calls[0][1]
+    const savedServer = JSON.parse(updated.config)
+    const savedClient = JSON.parse(updated.client_config)
+    expect(savedServer.padding_scheme).toEqual(['stop=8', '0=30-30', '1=100-400'])
+    expect(savedClient.padding_scheme).toBeUndefined()
+    expect(savedClient.idle_session_check_interval_secs).toBe(45)
+    expect(savedClient.idle_session_timeout_secs).toBe(120)
+    expect(savedClient.min_idle_session).toBe(2)
+    expect(savedClient.tls).toEqual({
+      server_name: 'edge.example.test',
+      insecure: false,
+      client_fingerprint: 'chrome',
+    })
+    wrapper.unmount()
+  })
 })

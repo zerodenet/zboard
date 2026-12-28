@@ -1879,7 +1879,11 @@ func (h *handlers) saveProtocolEndpoint(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	if err := validateNodeProtocolConfigs(protocol, req.Config, req.ClientConfig); err != nil {
+	managedCertificateID := uint(0)
+	if req.ManagedCertificateID != nil {
+		managedCertificateID = *req.ManagedCertificateID
+	}
+	if err := validateNodeProtocolConfigsWithCertificate(protocol, req.Config, req.ClientConfig, managedCertificateID); err != nil {
 		BadRequestError(w, err)
 		return
 	}
@@ -3439,6 +3443,10 @@ func (h *handlers) protocolKernelCapabilities() map[string]protocolKernelCapabil
 }
 
 func validateNodeProtocolConfigs(protocol, serverConfig, clientConfig string) error {
+	return validateNodeProtocolConfigsWithCertificate(protocol, serverConfig, clientConfig, 0)
+}
+
+func validateNodeProtocolConfigsWithCertificate(protocol, serverConfig, clientConfig string, managedCertificateID uint) error {
 	fields := make(map[string]string)
 	var serverObject map[string]interface{}
 	if strings.TrimSpace(serverConfig) == "" || json.Unmarshal([]byte(serverConfig), &serverObject) != nil || serverObject == nil {
@@ -3487,6 +3495,11 @@ func validateNodeProtocolConfigs(protocol, serverConfig, clientConfig string) er
 	}
 	if len(fields) == 0 && strings.EqualFold(protocol, "vless") {
 		if err := validateVLESSRealityConfigs(serverObject, clientObject); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 0 && strings.EqualFold(protocol, "anytls") {
+		if err := validateAnyTLSConfigs(serverObject, clientObject, managedCertificateID); err != nil {
 			return err
 		}
 	}
