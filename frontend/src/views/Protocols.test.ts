@@ -633,6 +633,10 @@ describe('AnyTLS wizard recommendations, precheck, summary, and custom config ro
         type: 'anytls',
         server: '198.51.100.20',
         port: 443,
+        sni: 'old.example.test',
+        server_name: 'obsolete.example.test',
+        insecure: true,
+        client_fingerprint: 'legacy',
         idle_session_check_interval_secs: 45,
         idle_session_timeout_secs: 120,
         min_idle_session: 2,
@@ -672,6 +676,9 @@ describe('AnyTLS wizard recommendations, precheck, summary, and custom config ro
     expect(savedClient.idle_session_check_interval_secs).toBe(45)
     expect(savedClient.idle_session_timeout_secs).toBe(120)
     expect(savedClient.min_idle_session).toBe(2)
+    for (const key of ['sni', 'server_name', 'insecure', 'client_fingerprint']) {
+      expect(savedClient).not.toHaveProperty(key)
+    }
     expect(savedClient.tls).toEqual({
       server_name: 'edge.example.test',
       insecure: false,

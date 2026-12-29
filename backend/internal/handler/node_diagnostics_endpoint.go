@@ -299,13 +299,31 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 	if len(work) > 0 {
 		budgetCtx, budgetCancel := context.WithTimeout(ctx, nodeExternalProbeTotalBudget)
 		defer budgetCancel()
+		deadline, _ := budgetCtx.Deadline()
 		for _, item := range work {
-			probeCtx, cancel := context.WithTimeout(budgetCtx, nodeExternalProbeTimeout)
-			latency, probeErr := h.probeExternalTCP(probeCtx, host, item.port)
-			cancel()
-			checkedAt := time.Now().UTC()
-			ms := latency.Milliseconds()
 			p := &snapshot.Protocols[item.index]
+			var latency time.Duration
+			probeErr := budgetCtx.Err()
+			if probeErr == nil && !time.Now().Before(deadline) {
+				probeErr = context.DeadlineExceeded
+			}
+			if probeErr == nil {
+				probeCtx, cancel := context.WithTimeout(budgetCtx, nodeExternalProbeTimeout)
+				latency, probeErr = h.probeExternalTCP(probeCtx, host, item.port)
+				cancel()
+			}
+			checkedAt := time.Now().UTC()
+			// A per-port timeout is a real result. Cancellation of the whole
+			// batch is not evidence about a port, even for an in-flight dial.
+			if probeErr != nil && (budgetCtx.Err() != nil || !checkedAt.Before(deadline)) {
+				reason, message := "budget_exhausted", "探测总时限已到，未取得此端口的结果"
+				if errors.Is(budgetCtx.Err(), context.Canceled) {
+					reason, message = "request_canceled", "请求已取消，未取得此端口的结果"
+				}
+				p.ExternalProbe = &nodeExternalProbeResult{Status: nodeDiagnosticSkipped, Reason: reason, Summary: message, CheckedAt: &checkedAt}
+				continue
+			}
+			ms := latency.Milliseconds()
 			if probeErr == nil {
 				p.ExternalProbe = &nodeExternalProbeResult{
 					Status:    "reachable",
@@ -334,6 +352,7 @@ func (h *handlers) runNodeDiagnosticExternalProbes(
 }
 
 func summarizeExternalProbes(routes []nodeDiagnosticProtocolResult, summary *nodeExternalProbeSummary) *nodeExternalProbeSummary {
+	interrupted := false
 	for _, p := range routes {
 		if p.ExternalProbe == nil {
 			continue
@@ -344,6 +363,7 @@ func summarizeExternalProbes(routes []nodeDiagnosticProtocolResult, summary *nod
 		case "reachable":
 			summary.ReachableCount++
 		case nodeDiagnosticSkipped:
+			interrupted = interrupted || p.ExternalProbe.interrupted()
 			summary.SkippedCount++
 			continue
 		}
@@ -355,6 +375,9 @@ func summarizeExternalProbes(routes []nodeDiagnosticProtocolResult, summary *nod
 	case summary.FailedCount > 0:
 		summary.Status = nodeDiagnosticDegraded
 		summary.Summary = "部分入口本机已监听但外部 TCP 探测失败（单独展示，不会触发节点重启）"
+	case interrupted:
+		summary.Status = nodeDiagnosticSkipped
+		summary.Summary = "外部 TCP 探测超时或已取消，未完成的入口已跳过"
 	case summary.ReachableCount > 0:
 		summary.Status = nodeDiagnosticHealthy
 		summary.Summary = "已检测 TCP 入口外部连通性正常"

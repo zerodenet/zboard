@@ -1536,14 +1536,23 @@ func retainDiagnosticAnomaly(snap, previous *nodeDiagnosticSnapshot, link zeroCo
 	}
 }
 
+func (p *nodeExternalProbeResult) interrupted() bool {
+	return p != nil && p.Status == nodeDiagnosticSkipped && (p.Reason == "budget_exhausted" || p.Reason == "request_canceled")
+}
+
 func applyIndependentExternalProbe(snapshot *nodeDiagnosticSnapshot, extCache *nodeExternalProbeCache, controlOnline bool) {
-	if extCache == nil || len(extCache.byTarget) == 0 || snapshot.ExternalProbe != nil {
+	if extCache == nil || len(extCache.byTarget) == 0 {
 		return
 	}
 	appliedFailure := false
 	matched := false
 	for i, target := range snapshot.targets {
 		p := &snapshot.Protocols[i]
+		// A canceled batch is not recovery. In a cloned list/detail view,
+		// fill interrupted slots only, keeping completed observations intact.
+		if snapshot.ExternalProbe != nil && !p.ExternalProbe.interrupted() {
+			continue
+		}
 		epCopy, ok := extCache.byTarget[probeTarget(target)]
 		if !ok {
 			continue

@@ -103,3 +103,71 @@ func safeMarketArtifactPath(raw, prefix string) bool {
 	name, err := url.PathUnescape(strings.TrimPrefix(raw, prefix))
 	return err == nil && name != "" && !strings.ContainsAny(name, "/\\\x00") && !strings.Contains(name, "..") && strings.HasSuffix(name, ".zbplugin")
 }
+
+// Both sources return newest-first lists. Never default to a downgrade or
+// change prerelease tracks when the installed version disappears from a feed.
+func (d MarketDetail) selectUpdate(requested string) (MarketDetail, error) {
+	installed := d.Installed != nil && d.Installed.State != "uninstalled"
+	var current *semver.Version
+	if installed {
+		current, _ = semver.StrictNewVersion(strings.TrimPrefix(d.Installed.Version, "v"))
+	}
+	if strings.TrimSpace(requested) != "" {
+		release, err := selectMarketRelease(d.Releases, requested)
+		if err != nil {
+			return d, err
+		}
+		d.Release = release
+		if _, err := d.hostArtifact(); err != nil {
+			d.Notice += "此版本没有适用于当前服务器的安装包，或超过 32 MiB 安装上限。你仍可下载发行包。"
+		}
+		if v, err := semver.StrictNewVersion(release.Version); err == nil && current != nil && v.LessThan(current) {
+			d.Notice += "所选版本低于本地已安装版本，请确认是否需要降级。"
+		}
+		return d, nil
+	}
+	var native []MarketRelease
+	for i := range d.Releases {
+		candidate := &d.Releases[i]
+		if _, err := (MarketDetail{Platform: d.Platform, Release: candidate}).hostArtifact(); err == nil {
+			native = append(native, *candidate)
+		}
+	}
+	if len(native) == 0 {
+		if len(d.Releases) > 0 && !installed {
+			d.Release, _ = selectMarketRelease(d.Releases, "")
+		}
+		if d.Notice == "" || len(d.Releases) > 0 {
+			d.Notice += "暂无适用于当前宿主和平台的发行包。"
+		}
+		return d, nil
+	}
+	if !installed {
+		var err error
+		d.Release, err = selectMarketRelease(native, "")
+		return d, err
+	}
+	if current == nil {
+		d.Notice += "无法识别已安装版本，请手动选择发行版本。"
+		return d, nil
+	}
+	channel, _ := marketReleaseChannel(d.Installed.Version)
+	for i := range native {
+		candidate := &native[i]
+		v, err := semver.StrictNewVersion(candidate.Version)
+		if err != nil {
+			continue
+		}
+		if v.GreaterThan(current) && (candidate.Channel == channel || candidate.Channel == "stable") {
+			d.Release = candidate
+			return d, nil
+		}
+		if candidate.Version == current.String() {
+			d.Release = candidate
+		}
+	}
+	if d.Notice == "" {
+		d.Notice = "当前渠道暂无兼容更新，可手动选择其他发行版本。"
+	}
+	return d, nil
+}

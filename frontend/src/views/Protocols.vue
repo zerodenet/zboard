@@ -1762,7 +1762,9 @@ function readStructuredConfig() {
   structured.tls_allowed_spiffe_trust_domains = Array.isArray(mtlsSource.allowed_spiffe_trust_domains) ? mtlsSource.allowed_spiffe_trust_domains.join('\n') : ''
   structured.tls_allowed_client_sans = Array.isArray(mtlsSource.allowed_client_sans) ? mtlsSource.allowed_client_sans.join('\n') : ''
   structured.tls_reload_interval_secs = mtlsSource.reload_interval_secs ? String(mtlsSource.reload_interval_secs) : ''
-  const configuredServerName = client.tls?.server_name || client.server_name || client.sni || server.sni || ''
+  const configuredServerName = form.protocol === 'anytls'
+    ? [client.tls?.server_name, client.sni, client.server_name, server.sni].find(value => typeof value === 'string' && value.trim()) || ''
+    : client.tls?.server_name || client.server_name || client.sni || server.sni || ''
   structured.server_name = form.protocol === 'anytls' ? configuredServerName : (configuredServerName || form.address || '')
   structured.anytls_padding_scheme = formatPaddingSchemeLines(server.padding_scheme)
   structured.anytls_idle_check_interval_secs = client.idle_session_check_interval_secs !== undefined && client.idle_session_check_interval_secs !== null ? String(client.idle_session_check_interval_secs) : ''
@@ -1852,6 +1854,8 @@ function buildGeneratedConfigs() {
     delete client.padding_scheme
     const effectiveSni = String(structured.server_name || '').trim() || String(form.address || '').trim()
     client.tls = { ...(client.tls || {}), server_name: effectiveSni, insecure: false }
+    if (!client.tls.client_fingerprint && client.client_fingerprint) client.tls.client_fingerprint = client.client_fingerprint
+    for (const key of ['sni', 'server_name', 'insecure', 'client_fingerprint']) delete client[key]
     const checkInterval = parseOptionalNonNegativeInt(structured.anytls_idle_check_interval_secs)
     if (checkInterval.present && checkInterval.valid && checkInterval.value > 0) client.idle_session_check_interval_secs = checkInterval.value
     else delete client.idle_session_check_interval_secs

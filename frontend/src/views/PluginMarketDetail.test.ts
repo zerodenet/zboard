@@ -123,6 +123,7 @@ it('retries the selected version after a request failure and does not install st
  api.detail.mockRejectedValueOnce(new Error('offline'))
  wrapper.findAllComponents(UiSelect)[0].vm.$emit('update:modelValue', 'rc'); await flushPromises()
  expect(wrapper.text()).toContain('无法读取所选版本')
+ expect(wrapper.find('a[href$="linux.zbplugin"]').exists()).toBe(false)
  expect(wrapper.findAll('button').find(b => b.text() === '在线安装')!.attributes('disabled')).toBeDefined()
  await click('重试')
  expect(api.detail).toHaveBeenLastCalledWith('zboard.oauth', '0.0.2-rc.1', expect.any(AbortSignal))
@@ -174,4 +175,38 @@ it('does not preselect a prerelease when an installed stable build has no compat
  expect(wrapper.text()).not.toContain('查看变更并切换版本')
  expect(api.detail).toHaveBeenCalledTimes(1)
  expect(api.preview).not.toHaveBeenCalled()
+})
+
+it('keeps other channels selectable after a single-version check and never selects an older release on refresh', async () => {
+ const value = detail()
+ const dev = value.releases[2]
+ const installed = { version: '0.0.4-dev.1', digest: 'local', state: 'enabled' }
+ api.detail.mockResolvedValueOnce(value)
+   .mockResolvedValueOnce({ ...value, releases: [dev], release: dev, notice: '市场快照可能滞后' })
+   .mockResolvedValueOnce({ ...value, installed, releases: [stableRelease], release: undefined, notice: '市场快照可能滞后' })
+ await render()
+ wrapper.findAllComponents(UiSelect)[0].vm.$emit('update:modelValue', 'dev')
+ await flushPromises()
+ expect(wrapper.text()).toContain('已选 开发版')
+ expect(wrapper.findAllComponents(UiSelect)[0].props('options')).toHaveLength(3)
+ await click('刷新发行信息')
+ expect(wrapper.text()).toContain('市场快照可能滞后')
+ expect(wrapper.text()).not.toContain('已选 正式版')
+ expect(wrapper.text()).not.toContain('查看变更并切换版本')
+ expect(api.detail).toHaveBeenCalledTimes(3)
+})
+
+it('only allows a lower version after explicit selection and shows the fallback warning', async () => {
+ const value = { ...detail(), installed: { version: '0.0.3-dev.1', state: 'enabled', digest: 'local' }, releases: [stableRelease] }
+ api.detail.mockResolvedValueOnce({ ...value, release: undefined, notice: '市场快照可能滞后' })
+   .mockResolvedValueOnce({ ...value, notice: '市场快照可能滞后。所选版本低于本地已安装版本，请确认是否需要降级。' })
+ await render()
+ expect(wrapper.text()).not.toContain('查看变更并切换版本')
+ wrapper.findAllComponents(UiSelect)[1].vm.$emit('update:modelValue', stableRelease.version)
+ await flushPromises()
+ expect(wrapper.text()).toContain('市场快照可能滞后')
+ expect(wrapper.text()).toContain('确认是否需要降级')
+ expect(wrapper.text()).toContain('查看变更并切换版本')
+ expect(api.preview).not.toHaveBeenCalled()
+ expect(api.install).not.toHaveBeenCalled()
 })

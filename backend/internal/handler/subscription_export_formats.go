@@ -673,28 +673,6 @@ func zeroOutboundProtocol(endpoint subscriptionTemplateEndpoint) (map[string]int
 		copySanitizedMap(outbound, config, "tls", []string{
 			"server_name", "disable_sni", "ca_cert_path", "insecure", "alpn", "client_fingerprint",
 		})
-		tlsMap, _ := outbound["tls"].(map[string]interface{})
-		if tlsMap == nil {
-			tlsMap = map[string]interface{}{}
-		}
-		if _, exists := tlsMap["server_name"]; !exists {
-			if sni := firstConfigString(configString(config, "sni"), configString(config, "server_name")); sni != "" {
-				tlsMap["server_name"] = sni
-			}
-		}
-		if _, exists := tlsMap["insecure"]; !exists {
-			if insecure, ok := config["insecure"].(bool); ok {
-				tlsMap["insecure"] = insecure
-			}
-		}
-		if _, exists := tlsMap["client_fingerprint"]; !exists {
-			if fp := configString(config, "client_fingerprint"); fp != "" {
-				tlsMap["client_fingerprint"] = fp
-			}
-		}
-		if len(tlsMap) > 0 {
-			outbound["tls"] = tlsMap
-		}
 	case "tuic":
 		uuid, err := requiredConfigString(endpoint, config, "uuid", "id")
 		if err != nil {
@@ -934,6 +912,28 @@ func normalizedZeroClientConfig(endpoint subscriptionTemplateEndpoint) map[strin
 		port = endpoint.Port
 	}
 	config["port"] = port
+	// Normalize once for all AnyTLS renderers. Older clients stored TLS
+	// options at the top level. An explicit nested false must win over true.
+	if config["type"] == "anytls" {
+		tls := cloneStringMap(configMap(config, "tls"))
+		if sni := firstConfigString(configString(tls, "server_name"), configString(config, "sni"), configString(config, "server_name")); sni != "" {
+			tls["server_name"] = sni
+		}
+		if _, present := tls["insecure"]; !present {
+			if value, ok := config["insecure"].(bool); ok {
+				tls["insecure"] = value
+			}
+		}
+		if fp := firstConfigString(configString(tls, "client_fingerprint"), configString(config, "client_fingerprint")); fp != "" {
+			tls["client_fingerprint"] = fp
+		}
+		for _, key := range []string{"sni", "server_name", "insecure", "client_fingerprint"} {
+			delete(config, key)
+		}
+		if len(tls) > 0 {
+			config["tls"] = tls
+		}
+	}
 	return config
 }
 

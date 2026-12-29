@@ -3,10 +3,10 @@ package plugins
 import (
 	"context"
 	"errors"
-	"gorm.io/gorm"
 	"runtime"
-	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 type MarketArtifact struct {
@@ -66,7 +66,7 @@ func (m *Manager) MarketDetail(ctx context.Context, id, requestedVersion string)
 		return MarketDetail{}, gorm.ErrRecordNotFound
 	}
 	detail := MarketDetail{
-		Entry: *entry, Platform: runtime.GOOS + "-" + runtime.GOARCH,
+		Entry: *entry, Notice: market.Notice, Platform: runtime.GOOS + "-" + runtime.GOARCH,
 		publicKey: entry.PublicKey, trusted: market.Kind == "registry" || market.Kind == "signed",
 	}
 	m.mu.Lock()
@@ -93,22 +93,8 @@ func (m *Manager) MarketDetail(ctx context.Context, id, requestedVersion string)
 		return detail, err
 	}
 	if entry.ReleaseSource.Type == "marketplace-snapshot" {
-		if len(entry.releases) == 0 {
-			if strings.TrimSpace(requestedVersion) != "" {
-				return MarketDetail{}, errors.New("所选版本不适用于当前 ZBoard 版本")
-			}
-			detail.Notice = "暂无适用于当前 ZBoard 版本的发行包，请检查插件的版本要求。"
-			return detail, nil
-		}
 		detail.Releases = append([]MarketRelease(nil), entry.releases...)
-		detail.Release, err = selectMarketRelease(detail.Releases, requestedVersion)
-		if err != nil {
-			return MarketDetail{}, err
-		}
-		if _, artifactErr := detail.hostArtifact(); artifactErr != nil {
-			detail.Notice = "此版本没有适用于当前服务器的安装包，或超过 32 MiB 安装上限。你仍可下载发行包。"
-		}
-		return detail, nil
+		return detail.selectUpdate(requestedVersion)
 	}
 
 	if entry.ProductID != "" {

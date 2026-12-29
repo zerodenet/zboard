@@ -33,6 +33,7 @@ type zeroControlLinkApplied struct {
 type zeroControlLinkCapability struct {
 	BinarySHA256                string
 	Supported                   bool
+	SupportedKnown              bool
 	Extended                    bool
 	ExtendedKnown               bool
 	Detour                      bool
@@ -307,8 +308,9 @@ func (hub *zeroControlLinkHub) SetCapability(nodeID uint, binarySHA string, supp
 	hub.mu.Lock()
 	existing := hub.capabilities[nodeID]
 	capRecord := zeroControlLinkCapability{
-		BinarySHA256: strings.ToLower(binarySHA),
-		Supported:    supported,
+		BinarySHA256:   strings.ToLower(binarySHA),
+		Supported:      supported,
+		SupportedKnown: true,
 	}
 	if existing.BinarySHA256 == capRecord.BinarySHA256 {
 		capRecord.Extended = existing.Extended
@@ -338,7 +340,7 @@ func (hub *zeroControlLinkHub) SetDetourCapability(nodeID uint, binarySHA string
 	hub.mu.Lock()
 	record := hub.capabilities[nodeID]
 	if record.BinarySHA256 != lowerSHA {
-		record = zeroControlLinkCapability{BinarySHA256: lowerSHA, Supported: true}
+		record = zeroControlLinkCapability{BinarySHA256: lowerSHA}
 	}
 	record.Detour = supported
 	record.DetourKnown = true
@@ -367,7 +369,7 @@ func (hub *zeroControlLinkHub) SetDiagnosticTCPHalfCloseCapability(nodeID uint, 
 	hub.mu.Lock()
 	record := hub.capabilities[nodeID]
 	if record.BinarySHA256 != lowerSHA {
-		record = zeroControlLinkCapability{BinarySHA256: lowerSHA, Supported: true}
+		record = zeroControlLinkCapability{BinarySHA256: lowerSHA}
 	}
 	record.DiagnosticTCPHalfClose = supported
 	record.DiagnosticTCPHalfCloseKnown = true
@@ -398,7 +400,7 @@ func (hub *zeroControlLinkHub) Capability(nodeID uint, binarySHA string) (suppor
 	if !ok || record.BinarySHA256 != strings.ToLower(binarySHA) {
 		return false, false
 	}
-	return record.Supported, true
+	return record.Supported, record.SupportedKnown
 }
 
 func (hub *zeroControlLinkHub) ExtendedCapability(nodeID uint, binarySHA string) (supported bool, known bool) {
