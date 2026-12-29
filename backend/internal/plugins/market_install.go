@@ -35,10 +35,10 @@ func (m *Manager) inspectMarketPackage(ctx context.Context, id, version string) 
 	if preview.Manifest.ID != id || preview.Manifest.Version != d.Release.Version || preview.Publisher != d.Entry.Publisher {
 		return d, nil, preview, errors.New("安装包身份与市场条目不符")
 	}
-	if (d.Entry.ReleaseSource.Type != "" || len(d.Entry.Surfaces) > 0) && !withinListingBoundary(preview.Manifest.Surfaces, d.Entry.Surfaces) {
+	if !d.Release.bounded && (d.Entry.ReleaseSource.Type != "" || len(d.Entry.Surfaces) > 0) && !withinListingBoundary(preview.Manifest.Surfaces, d.Entry.Surfaces) {
 		return d, nil, preview, errors.New("安装包界面范围超出市场准入上限")
 	}
-	if (d.Entry.ReleaseSource.Type != "" || len(d.Entry.Capabilities) > 0) && !withinListingBoundary(preview.Manifest.Capabilities, d.Entry.Capabilities) {
+	if !d.Release.bounded && (d.Entry.ReleaseSource.Type != "" || len(d.Entry.Capabilities) > 0) && !withinListingBoundary(preview.Manifest.Capabilities, d.Entry.Capabilities) {
 		return d, nil, preview, errors.New("安装包能力超出市场准入上限")
 	}
 	if d.Release.bounded && (!withinListingBoundary(preview.Manifest.Surfaces, d.Release.surfaces) || !withinListingBoundary(preview.Manifest.Capabilities, d.Release.capabilities)) {

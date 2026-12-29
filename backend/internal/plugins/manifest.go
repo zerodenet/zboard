@@ -140,16 +140,7 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, c := range m.Capabilities {
-		if seen[c] || !slices.Contains([]string{
-			PageCapability, ConfigCapability, ConfigReadCapability, ConfigWriteCapability,
-			IdentityCapability, StorageCapability, StorageReadCapability, StorageWriteCapability,
-			HTTPRouteCapability, AccountAssertionCapability, SubscriptionProjectionCapability, MessageProjectionCapability,
-			TaskCapability, MeteringReadCapability, CommerceOrdersReadCapability, CommercePaymentsWriteCapability, CommerceQuoteProviderCapability, CommerceDiscountRedemptionCapability, DNSProviderCapability, CertificateProviderCapability,
-			AccountSelfReadCapability, AccountAdminReadCapability, SubscriptionReadCapability, SubscriptionConfigReadCapability, SubscriptionAdminReadCapability,
-			SubscriptionQuotaWriteCapability, SubscriptionTermWriteCapability, SubscriptionStatusWriteCapability,
-			MessageReadCapability, MessageAckCapability, UISlotCapability,
-			HostDiscoveryCapability,
-		}, c) {
+		if seen[c] || !supportedCapability(c) {
 			return fmt.Errorf("unsupported or duplicate capability: %s", c)
 		}
 		seen[c] = true
@@ -394,9 +385,26 @@ func (m Manifest) Compatibility(host string) Compatibility {
 	}
 	if m.Requires.ZBoard != "" {
 		c, err := semver.NewConstraint(m.Requires.ZBoard)
-		if err != nil || !c.Check(v) {
+		if err == nil && v.Prerelease() != "" && !c.Check(v) && c.Check(marketplaceHostReleaseLine(v)) {
+			if !result.Tested {
+				result.Warning = "当前宿主为预发布版，所属版本符合插件要求，发布者未列出此构建的测试结果。"
+			}
+		} else if err != nil || !c.Check(v) {
 			result.Warning = "当前发行版本不在发布者声明范围内；该声明仅供参考，不阻止安装或启用。"
 		}
 	}
 	return result
+}
+
+func supportedCapability(c string) bool {
+	return slices.Contains([]string{
+		PageCapability, ConfigCapability, ConfigReadCapability, ConfigWriteCapability,
+		IdentityCapability, StorageCapability, StorageReadCapability, StorageWriteCapability,
+		HTTPRouteCapability, AccountAssertionCapability, SubscriptionProjectionCapability, MessageProjectionCapability,
+		TaskCapability, MeteringReadCapability, CommerceOrdersReadCapability, CommercePaymentsWriteCapability, CommerceQuoteProviderCapability, CommerceDiscountRedemptionCapability, DNSProviderCapability, CertificateProviderCapability,
+		AccountSelfReadCapability, AccountAdminReadCapability, SubscriptionReadCapability, SubscriptionConfigReadCapability, SubscriptionAdminReadCapability,
+		SubscriptionQuotaWriteCapability, SubscriptionTermWriteCapability, SubscriptionStatusWriteCapability,
+		MessageReadCapability, MessageAckCapability, UISlotCapability,
+		HostDiscoveryCapability,
+	}, c)
 }

@@ -46,6 +46,9 @@ func TestMarketplaceKeepsIncompatibleListingsWithoutRediscoveringReleases(t *tes
 			m, _, _ := testManager(t, nil)
 			m.host = host
 			m.fetch = func(_ context.Context, target string, _ int64) ([]byte, error) {
+				if target == DefaultRegistryURL || target == mirrorRegistryURL {
+					return nil, context.DeadlineExceeded
+				}
 				for _, ch := range []string{"stable", "rc", "dev"} {
 					if target == DefaultMarketplaceAPIURL+"/zboard/"+ch+".json" {
 						return snapshotFixture(t, ch), nil
@@ -88,6 +91,9 @@ func TestMarketplaceRCExposesConnectAndOAuthChannels(t *testing.T) {
 	m, _, _ := testManager(t, nil)
 	m.host = "v0.0.2-rc.202609180411"
 	m.fetch = func(_ context.Context, target string, _ int64) ([]byte, error) {
+		if target == DefaultRegistryURL || target == mirrorRegistryURL {
+			return nil, context.DeadlineExceeded
+		}
 		for _, channel := range []string{"stable", "rc", "dev"} {
 			if target == DefaultMarketplaceAPIURL+"/zboard/"+channel+".json" {
 				return snapshotFixture(t, channel), nil
@@ -123,6 +129,9 @@ func TestMarketplaceRCExposesConnectAndOAuthChannels(t *testing.T) {
 func TestMarketplaceRejectsMixedSnapshotsAndDoesNotResurrectEmptyResults(t *testing.T) {
 	m, _, _ := testManager(t, nil)
 	m.fetch = func(_ context.Context, target string, _ int64) ([]byte, error) {
+		if target == DefaultRegistryURL || target == mirrorRegistryURL {
+			return nil, context.DeadlineExceeded
+		}
 		for _, ch := range []string{"stable", "rc", "dev"} {
 			if target == DefaultMarketplaceAPIURL+"/zboard/"+ch+".json" {
 				raw := snapshotFixture(t, ch)
@@ -139,6 +148,9 @@ func TestMarketplaceRejectsMixedSnapshotsAndDoesNotResurrectEmptyResults(t *test
 		t.Fatal("mixed generation accepted")
 	}
 	m.fetch = func(_ context.Context, target string, _ int64) ([]byte, error) {
+		if target == DefaultRegistryURL || target == mirrorRegistryURL {
+			return nil, context.DeadlineExceeded
+		}
 		if !strings.HasPrefix(target, DefaultMarketplaceAPIURL+"/zboard/") {
 			t.Fatalf("empty market caused fallback %s", target)
 		}
@@ -188,6 +200,9 @@ func TestMarketplaceRejectsProductPackageChangesAcrossChannels(t *testing.T) {
 	m, _, _ := testManager(t, nil)
 	m.host = "0.0.2"
 	m.fetch = func(_ context.Context, target string, _ int64) ([]byte, error) {
+		if target == DefaultRegistryURL || target == mirrorRegistryURL {
+			return nil, context.DeadlineExceeded
+		}
 		for _, ch := range []string{"stable", "rc", "dev"} {
 			if target == DefaultMarketplaceAPIURL+"/zboard/"+ch+".json" {
 				raw := snapshotFixture(t, ch)

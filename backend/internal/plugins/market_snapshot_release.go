@@ -16,6 +16,14 @@ func convertMarketplaceRelease(entry MarketEntry, release snapshotRelease, expec
 	actualChannel, versionErr := marketReleaseChannel(release.Version)
 	notes, notesErr := safeRemoteURL(release.NotesURL)
 	compatible, compatibilityErr := marketplaceHostCompatible(release.HostVersion.Min, release.HostVersion.MaxExclusive, hostVersion)
+	if (release.API != nil && *release.API != 1) || (release.Bridge != nil && *release.Bridge != 1) {
+		compatible = false
+	}
+	for _, capability := range release.Capabilities {
+		if !supportedCapability(capability) {
+			compatible = false
+		}
+	}
 	if versionErr != nil || timeErr != nil || release.Channel != expectedChannel || release.Channel != actualChannel || notesErr != nil || notes.Host != "github.com" || release.NotesURL != strings.TrimRight(entry.Repository, "/")+"/releases/tag/v"+release.Version || compatibilityErr != nil || !withinListingBoundary(release.Surfaces, entry.Surfaces) || !withinListingBoundary(release.Capabilities, entry.Capabilities) {
 		return nil, errors.New("invalid marketplace release")
 	}

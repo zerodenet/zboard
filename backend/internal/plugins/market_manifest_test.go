@@ -94,6 +94,9 @@ func TestUnifiedSnapshotInstallationRechecksSelectedPackageAndWithdrawal(t *test
 	item := map[string]any{"id": "welcome.product", "name": "Welcome", "description": "Signed fixture", "license": "MIT", "maintainers": []string{"example"}, "repository": doc["repository"], "publisher": doc["publisher"], "targets": []any{hostTarget}}
 	withdrawn := false
 	fixture.manager.fetch = func(ctx context.Context, url string, limit int64) ([]byte, error) {
+		if url == DefaultRegistryURL || url == mirrorRegistryURL {
+			return nil, context.DeadlineExceeded
+		}
 		if strings.HasPrefix(url, DefaultMarketplaceAPIURL+"/zboard/") {
 			items := []any{}
 			if strings.HasSuffix(url, "/stable.json") && !withdrawn {

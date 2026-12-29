@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/Masterminds/semver/v3"
 	"net/url"
 	"strings"
 )
@@ -32,6 +33,7 @@ func parsePublisherRelease(raw []byte, entry MarketEntry, selectedVersion string
 			PublicKey string `json:"public_key"`
 		} `json:"publisher"`
 		Releases []struct {
+			Requires     *Requirements    `json:"requires"`
 			Version      string           `json:"version"`
 			Surfaces     []string         `json:"surfaces"`
 			Capabilities []string         `json:"capabilities"`
@@ -55,6 +57,25 @@ func parsePublisherRelease(raw []byte, entry MarketEntry, selectedVersion string
 	channel, err := marketReleaseChannel(version)
 	if err != nil || version != strings.TrimPrefix(selectedVersion, "v") {
 		return nil, errors.New("release metadata version mismatch")
+	}
+	// Legacy manifests identify a single package and declare the host range
+	// inside requires. Apply the same release-line and protocol checks.
+	if entry.ProductID != "" {
+		r := published.Requires
+		if r == nil || r.ZBoard == "" || r.Protocol != 1 || r.Bridge != 1 || len(hostVersions) == 0 || !validListingBoundary(published.Surfaces, published.Capabilities) {
+			return nil, errors.New("invalid legacy release requirements")
+		}
+		v, versionErr := semver.StrictNewVersion(strings.TrimPrefix(hostVersions[0], "v"))
+		constraint, rangeErr := semver.NewConstraint(r.ZBoard)
+		if versionErr != nil || rangeErr != nil || !constraint.Check(marketplaceHostReleaseLine(v)) {
+			return nil, errors.New("unsupported legacy release host")
+		}
+		for _, capability := range published.Capabilities {
+			if !supportedCapability(capability) {
+				return nil, errors.New("unsupported legacy capability")
+			}
+		}
+		entry.Surfaces, entry.Capabilities = published.Surfaces, published.Capabilities
 	}
 	if !withinListingBoundary(published.Surfaces, entry.Surfaces) ||
 		!withinListingBoundary(published.Capabilities, entry.Capabilities) {
@@ -80,7 +101,7 @@ func parsePublisherRelease(raw []byte, entry MarketEntry, selectedVersion string
 		}
 		seen[artifact.Platform] = true
 	}
-	return &MarketRelease{Version: version, Channel: channel, Artifacts: published.Artifacts}, nil
+	return &MarketRelease{Version: version, Channel: channel, Artifacts: published.Artifacts, bounded: true, surfaces: published.Surfaces, capabilities: published.Capabilities}, nil
 }
 
 func withinListingBoundary(requested, admitted []string) bool {

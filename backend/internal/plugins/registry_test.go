@@ -41,8 +41,8 @@ func TestDefaultMarketReadsAdmissionWithoutCopyingReleaseVersions(t *testing.T) 
 		len(entry.Capabilities) != 2 || entry.DiscoveryOnly {
 		t.Fatal(entry)
 	}
-	if calls != 2 {
-		t.Fatal("market did not use the compatibility fallback", calls)
+	if calls != 1 {
+		t.Fatal("unexpected directory fetch count", calls)
 	}
 	var count int64
 	db.Table("plugin_installations").Count(&count)

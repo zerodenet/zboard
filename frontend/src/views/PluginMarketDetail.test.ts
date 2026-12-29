@@ -67,7 +67,7 @@ it('links an installed package to management and avoids installing the identical
 it('offers an online version switch when another package is installed', async () => {
  api.detail.mockResolvedValue({ ...detail(), installed: { version: '0.0.0', digest: 'old-digest', state: 'disabled' } })
  await render()
- expect(wrapper.findAll('button').some(b => b.text() === '切换到此版本')).toBe(true)
+ expect(wrapper.findAll('button').some(b => b.text() === '查看变更并切换版本')).toBe(true)
 })
 it('keeps unavailable releases explicit and does not expose an install action', async () => {
  api.detail.mockResolvedValue({ ...detail(), release: undefined, releases: undefined, notice: '发行信息暂不可用' })
@@ -155,4 +155,23 @@ it('reinstalls an uninstalled identical package with retained data and separate 
  await wrapper.get('input[type="checkbox"]').setValue(true)
  await click('确认安装')
  expect(api.install).toHaveBeenCalledWith('zboard.oauth', '0.0.1', expect.objectContaining({ publisher_migration: migration }), false, true)
+})
+
+it('shows newly requested permissions and surfaces before switching versions', async () => {
+ api.detail.mockResolvedValue({ ...detail(), installed: { state: 'disabled', version: '0.0.0', digest: 'old', capabilities: [], surfaces: [] } })
+ await render()
+ await click('查看变更并切换版本')
+ expect(wrapper.text()).toContain('新增权限包括')
+ expect(wrapper.text()).toContain('新增使用范围包括')
+ expect(api.install).not.toHaveBeenCalled()
+})
+
+it('does not preselect a prerelease when an installed stable build has no compatible update', async () => {
+ const dev = detail().releases.find(r => r.channel === 'dev')!
+ api.detail.mockResolvedValue({ ...detail(), installed: { version: '0.0.1', state: 'enabled' }, release: undefined, releases: [dev], notice: '当前渠道暂无兼容更新' })
+ await render()
+ expect(wrapper.text()).toContain('当前渠道暂无兼容更新')
+ expect(wrapper.text()).not.toContain('查看变更并切换版本')
+ expect(api.detail).toHaveBeenCalledTimes(1)
+ expect(api.preview).not.toHaveBeenCalled()
 })

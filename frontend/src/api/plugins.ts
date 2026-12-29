@@ -115,7 +115,7 @@ export interface MarketDetail {
   entry: MarketEntry; platform: string; notice?: string;
   release?: MarketRelease;
   releases?: MarketRelease[];
-  installed?: { version: string; digest: string; state: string };
+  installed?: { version: string; digest: string; state: string; capabilities?: string[]; surfaces?: string[] };
 }
 export const fetchMarketDetail = (id: string, version = '', signal?: AbortSignal) => api.get(`/admin/plugin-market/${encodeURIComponent(id)}`, { params: version ? { version } : undefined, signal, timeout: 60_000 }).then(data<MarketDetail>);
 export const previewMarketPlugin = (id: string, version: string, signal?: AbortSignal) => api.post(`/admin/plugin-market/${encodeURIComponent(id)}/inspect`, undefined, { params: { version }, signal, timeout: 60_000 }).then(data<ImportPreview>);

@@ -19,6 +19,10 @@
         <p>插件：{{ preview.manifest.id }} · 发布者：{{ preview.publisher }}</p>
         <p>{{ preview.manifest.description }}</p>
         <p>使用范围：{{ preview.manifest.surfaces.map(surfaceLabel).join('、') || '后台服务' }}</p>
+        <PageAlert v-if="addedCapabilities.length || addedSurfaces.length" tone="warning">
+          <p v-if="addedCapabilities.length">新增权限包括 {{ addedCapabilities.map(capabilityLabel).join('、') }}</p>
+          <p v-if="addedSurfaces.length">新增使用范围包括 {{ addedSurfaces.map(surfaceLabel).join('、') }}</p>
+        </PageAlert>
         <p>所需能力：{{ preview.manifest.capabilities.map(capabilityLabel).join('、') }}</p>
         <p class="plugin-key-fingerprint">安装包摘要：{{ preview.digest }}</p>
         <p class="plugin-key-fingerprint">签名指纹：{{ preview.fingerprint }}</p>
@@ -45,7 +49,7 @@
 </template>
 <script setup lang="ts">
 import { vOverflowTitle } from '../directives/overflowTitle'
-import { onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import UiFileUpload from '../components/UiFileUpload.vue'
 import UiButton from '../components/UiButton.vue'
@@ -53,10 +57,12 @@ import UiIcon from '../components/UiIcon.vue'
 import PageAlert from '../components/PageAlert.vue'
 import { importPlugin, previewPlugin, previewMarketPlugin, confirmMarketPlugin, capabilityLabel, surfaceLabel, type ImportPreview, type Plugin } from '../api/plugins'
 import { formatCompactBytes } from '../utils/format'
-const props = defineProps<{ open: boolean; marketId?: string; marketVersion?: string }>()
+const props = defineProps<{ open: boolean; marketId?: string; marketVersion?: string; previousCapabilities?: string[]; previousSurfaces?: string[] }>()
 const emit = defineEmits<{ close: []; imported: [plugin: Plugin] }>()
 const file = ref<File | null>(null), error = ref(''), busy = ref(false)
 const preview = ref<ImportPreview | null>(null), publicKey = ref(''), trust = ref(false), migratePublisher = ref(false)
+const addedCapabilities = computed(() => preview.value?.manifest.capabilities.filter(value => props.previousCapabilities && !props.previousCapabilities.includes(value)) ?? [])
+const addedSurfaces = computed(() => preview.value?.manifest.surfaces.filter(value => props.previousSurfaces && !props.previousSurfaces.includes(value)) ?? [])
 let generation = 0
 let controller: AbortController | undefined
 onScopeDispose(() => { generation++; controller?.abort() })

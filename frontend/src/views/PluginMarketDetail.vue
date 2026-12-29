@@ -2,7 +2,7 @@
   <div class="standard-page plugins-page">
     <PageHeader :title="detail?.entry.name || '插件详情'" :description="detail?.entry.description" :show-section-navigation="false"><template #actions><UiButton as-child variant="secondary"><RouterLink to="/admin/plugin-market">返回市场</RouterLink></UiButton></template></PageHeader>
     <AdminPageNavigation />
-    <PageAlert v-if="error" tone="danger">{{ error }}<template #actions><UiButton @click="load">重试</UiButton></template></PageAlert>
+    <PageAlert v-if="error" tone="danger">{{ error }}<template #actions><UiButton @click="retry">重试</UiButton></template></PageAlert>
     <p v-if="loading && !detail" role="status">正在读取发行信息…</p>
     <template v-if="detail">
       <section class="plugin-card">
@@ -17,15 +17,15 @@
         <p v-if="detail.installed">本地版本 v{{ detail.installed.version }} · {{ pluginStateLabel(detail.installed.state) }}</p>
         <p v-if="detail.installed?.state === 'uninstalled'">重新安装会复用保留的配置和私有数据，完成后保持停用。</p>
         <p v-if="detail.notice" role="status">{{ detail.notice }}</p>
-        <template v-if="selectedRelease">
-          <div class="release-selectors">
+        <div v-if="releases.length" class="release-selectors">
             <label>版本通道<UiSelect v-model="channel" :options="channelOptions" aria-label="版本通道" /></label>
             <label>插件版本<UiSelect v-model="version" :options="versionOptions" aria-label="插件版本" /></label>
-          </div>
+        </div>
+        <template v-if="selectedRelease">
           <p>已选 {{ channelLabel(selectedRelease.channel) }} v{{ selectedRelease.version }} · 服务器平台 {{ detail.platform }}</p>
           <p v-if="!hostArtifact" role="status">此版本没有适用于当前服务器的安装包，或超过 32 MiB 安装上限。你仍可下载发行包。</p>
           <div class="plugin-card-actions">
-            <UiButton :disabled="!hostArtifact || samePackage || loading || !!error" @click="installOpen = true">{{ samePackage ? '当前版本已安装' : detail.installed?.state === 'uninstalled' ? '重新安装' : detail.installed ? '切换到此版本' : '在线安装' }}</UiButton>
+            <UiButton :disabled="!hostArtifact || samePackage || loading || !!error" @click="installOpen = true">{{ samePackage ? '当前版本已安装' : detail.installed?.state === 'uninstalled' ? '重新安装' : detail.installed ? '查看变更并切换版本' : '在线安装' }}</UiButton>
             <UiButton as-child variant="secondary" v-if="detail.installed"><RouterLink :to="`/admin/plugins/${encodeURIComponent(id)}`">管理插件</RouterLink></UiButton>
           </div>
         </template>
@@ -51,7 +51,7 @@
       </section>
       <a v-if="detail.entry.repository" class="plugin-text-link" :href="detail.entry.repository" target="_blank" rel="noopener noreferrer">查看源码与发行记录</a>
     </template>
-    <PluginImportDialog :open="installOpen" :market-id="id" :market-version="version" @close="installOpen = false" @imported="installed" />
+    <PluginImportDialog :open="installOpen" :market-id="id" :market-version="version" :previous-capabilities="detail?.installed?.capabilities" :previous-surfaces="detail?.installed?.surfaces" @close="installOpen = false" @imported="installed" />
   </div>
 </template>
 <script setup lang="ts">
@@ -73,9 +73,18 @@ const id = computed(() => String(route.params.pluginId || ''))
 const installOpen = ref(false), platform = ref(''), channel = ref<MarketReleaseChannel>('stable'), version = ref('')
 const versionLoading = ref(false), versionError = ref('')
 let versionController: AbortController | undefined
-const resource = useRemoteResource<MarketDetail | null>({ initial: () => null, fetch: ({ signal }) => fetchMarketDetail(id.value, version.value, signal), errorMessage: '无法读取插件发行信息，请重试。' })
+let retryVersion = ''
+const resource = useRemoteResource<MarketDetail | null>({ initial: () => null, fetch: ({ signal }) => fetchMarketDetail(id.value, retryVersion, signal), errorMessage: '无法读取插件发行信息，请重试。' })
 const { data: detail, loading: detailLoading, error: detailError, load: loadDetail } = resource
-async function load() { versionController?.abort(); versionController = undefined; versionLoading.value = false; versionError.value = ''; await loadDetail() }
+function retry() { return load(version.value) }
+async function load(requested?: unknown) {
+  retryVersion = typeof requested === 'string' ? requested : ''
+  versionController?.abort()
+  versionController = undefined
+  versionLoading.value = false
+  versionError.value = ''
+  await loadDetail()
+}
 const loading = computed(() => detailLoading.value || versionLoading.value)
 const error = computed(() => detailError.value || versionError.value)
 const releases = computed(() => detail.value?.releases?.length ? detail.value.releases : (detail.value?.release ? [detail.value.release] : []))
@@ -87,10 +96,11 @@ const versionOptions = computed(() => releases.value.filter(release => release.c
 const platformOptions = computed(() => selectedRelease.value?.artifacts.map(a => ({ label: a.platform, value: a.platform })) || [])
 const download = computed(() => selectedRelease.value?.artifacts.find(a => a.platform === platform.value))
 watch(detail, value => {
-  const selected = value?.release || value?.releases?.[0]
+  const selected = value?.release || (!value?.installed ? value?.releases?.[0] : undefined)
   channel.value = selected?.channel || 'stable'; version.value = selected?.version || ''
 })
 watch(channel, value => {
+  if (releases.value.some(release => release.channel === value && release.version === version.value)) return
   const next = releases.value.find(release => release.channel === value)
   if (next && next.version !== version.value) version.value = next.version
 })

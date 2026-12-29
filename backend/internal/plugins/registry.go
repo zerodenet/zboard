@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 )
 
-const DefaultRegistryURL = "https://raw.githubusercontent.com/zerodenet/plugins/main/catalogs/zboard.json"
+const DefaultRegistryURL = "https://plugins.zerodenet.org/api/catalogs/zboard.json"
+const mirrorRegistryURL = "https://zerodenet.github.io/plugins/api/catalogs/zboard.json"
 
-// GitHub Pages is the published origin; the custom domain is not deployed yet.
+var registryRepository = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
+
 const DefaultMarketplaceAPIURL = "https://zerodenet.github.io/plugins/api/plugins"
 
 type MarketReleaseSource struct {
@@ -19,20 +22,20 @@ type MarketReleaseSource struct {
 }
 
 func (m *Manager) publicRegistry(ctx context.Context) (Market, error) {
+	for _, source := range []string{DefaultRegistryURL, mirrorRegistryURL} {
+		raw, err := m.fetch(ctx, source, 2<<20)
+		if err == nil {
+			market, parseErr := parseRegistry(raw)
+			market.SourceURL = source
+			return market, parseErr
+		}
+		if ctx.Err() != nil {
+			return Market{}, ctx.Err()
+		}
+	}
 	market, err := m.publicMarketplaceSnapshot(ctx)
 	if err == nil {
-		return market, nil
-	}
-	if ctx.Err() != nil {
-		return Market{}, ctx.Err()
-	}
-	raw, err := m.fetch(ctx, DefaultRegistryURL, 2<<20)
-	if err != nil {
-		return Market{}, err
-	}
-	market, err = parseRegistry(raw)
-	if err == nil {
-		market.Notice = "统一市场暂不可用，正在使用兼容目录。"
+		market.Notice = "目录暂不可用，正在使用市场快照，版本信息可能滞后。"
 	}
 	return market, err
 }
@@ -42,6 +45,7 @@ func parseRegistry(raw []byte) (Market, error) {
 		SchemaVersion int    `json:"schema_version"`
 		Host          string `json:"host"`
 		Plugins       []struct {
+			ProductID     string              `json:"product_id"`
 			ID            string              `json:"id"`
 			Repository    string              `json:"repository"`
 			Publisher     registryPublisher   `json:"publisher"`
@@ -64,10 +68,17 @@ func parseRegistry(raw []byte) (Market, error) {
 		return Market{}, errors.New("invalid public plugin directory")
 	}
 	market := Market{Kind: "registry", Configured: true, SourceURL: DefaultRegistryURL, Entries: []MarketEntry{}}
+	products := map[string]bool{}
 	seen := map[string]bool{}
 	for _, item := range registry.Plugins {
+		if item.ProductID != "" {
+			if !marketProductIDPattern.MatchString(item.ProductID) || products[item.ProductID] {
+				return Market{}, errors.New("invalid registry product")
+			}
+			products[item.ProductID] = true
+		}
 		u, err := safeRemoteURL(item.Repository)
-		if err != nil || u.Host != "github.com" || len(strings.Split(strings.Trim(u.Path, "/"), "/")) != 2 {
+		if err != nil || u.Host != "github.com" || !registryRepository.MatchString(item.Repository) {
 			return Market{}, errors.New("invalid registry repository")
 		}
 		key, err := base64.StdEncoding.DecodeString(item.Publisher.PublicKey)
@@ -87,7 +98,7 @@ func parseRegistry(raw []byte) (Market, error) {
 		}
 		seen[item.ID] = true
 		market.Entries = append(market.Entries, MarketEntry{
-			ID:        item.ID,
+			ID: item.ID, ProductID: item.ProductID,
 			Publisher: item.Publisher.ID, PublicKey: item.Publisher.PublicKey,
 			Repository: item.Repository, ReleaseSource: item.ReleaseSource,
 			Name: item.Name, Description: item.Description, License: item.License,

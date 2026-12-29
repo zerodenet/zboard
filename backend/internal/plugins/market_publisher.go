@@ -21,10 +21,14 @@ func (m *Manager) discoverPublisherReleases(ctx context.Context, entry MarketEnt
 	m.marketMu.Lock()
 	cached, ok := m.marketReleases[cacheKey]
 	m.marketMu.Unlock()
-	if ok && cached.expiresAt.After(time.Now()) {
+	if entry.ProductID == "" && ok && cached.expiresAt.After(time.Now()) {
 		return append([]MarketRelease(nil), cached.releases...), nil
 	}
-	raw, err := m.fetch(ctx, "https://api.github.com/repos/"+repository+"/releases", 2<<20)
+	endpoint := "https://api.github.com/repos/" + repository + "/releases"
+	if entry.ProductID != "" {
+		endpoint += "?per_page=100"
+	}
+	raw, err := m.fetch(ctx, endpoint, 2<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +96,9 @@ func (m *Manager) discoverPublisherReleases(ctx context.Context, entry MarketEnt
 	})
 	if len(releases) == 0 {
 		return nil, errors.New("publisher has no installable releases")
+	}
+	if entry.ProductID != "" {
+		return releases, nil
 	}
 	m.marketMu.Lock()
 	m.marketReleases[cacheKey] = marketReleaseCache{expiresAt: time.Now().Add(5 * time.Minute), releases: append([]MarketRelease(nil), releases...)}

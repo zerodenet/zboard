@@ -8,6 +8,8 @@ type snapshotArtifact struct {
 	Size   int64  `json:"size"`
 }
 type snapshotRelease struct {
+	API          *int     `json:"api_version"`
+	Bridge       *int     `json:"ui_bridge"`
 	Version      string   `json:"version"`
 	Channel      string   `json:"channel"`
 	PublishedAt  string   `json:"published_at"`

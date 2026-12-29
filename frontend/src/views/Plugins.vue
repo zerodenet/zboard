@@ -46,6 +46,7 @@
           {{ plugin.last_error }}
         </p>
         <div class="plugin-card-actions">
+          <RouterLink class="plugin-text-link" :to="`/admin/plugin-market/${encodeURIComponent(plugin.id)}`">检查更新</RouterLink>
           <UiButton
             v-if="plugin.enabled"
             variant="secondary"

@@ -63,6 +63,14 @@ func parseUnifiedPublisherRelease(raw []byte, entry MarketEntry, version, hostVe
 	if selected == nil {
 		return nil, errors.New("release has no ZBoard package")
 	}
+	// Directory permissions describe the listing. A unified release declares
+	// its own upper bounds, which the signed package must respect at review.
+	if entry.ProductID != "" && entry.ReleaseSource.Type == "github-releases" {
+		if !validListingBoundary(selected.Surfaces, selected.Capabilities) {
+			return nil, errors.New("invalid release permissions")
+		}
+		entry.Surfaces, entry.Capabilities = selected.Surfaces, selected.Capabilities
+	}
 	result, err := convertMarketplaceRelease(entry, *selected, doc.Release.Channel, hostVersion)
 	if err != nil {
 		return nil, err

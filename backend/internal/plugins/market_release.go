@@ -33,9 +33,11 @@ type marketReleaseCache struct {
 	releases  []MarketRelease
 }
 type MarketInstalled struct {
-	Version string `json:"version"`
-	Digest  string `json:"digest"`
-	State   string `json:"state"`
+	Capabilities []string `json:"capabilities"`
+	Surfaces     []string `json:"surfaces"`
+	Version      string   `json:"version"`
+	Digest       string   `json:"digest"`
+	State        string   `json:"state"`
 }
 type MarketDetail struct {
 	Entry     MarketEntry      `json:"entry"`
@@ -71,7 +73,7 @@ func (m *Manager) MarketDetail(ctx context.Context, id, requestedVersion string)
 	installed, loadErr := m.load(id)
 	m.mu.Unlock()
 	if loadErr == nil {
-		detail.Installed = &MarketInstalled{Version: installed.Version, Digest: installed.Digest, State: installed.State}
+		detail.Installed = &MarketInstalled{Capabilities: installed.Manifest.Capabilities, Surfaces: installed.Manifest.Surfaces, Version: installed.Version, Digest: installed.Digest, State: installed.State}
 	} else if !errors.Is(loadErr, gorm.ErrRecordNotFound) {
 		return MarketDetail{}, loadErr
 	}
@@ -109,6 +111,9 @@ func (m *Manager) MarketDetail(ctx context.Context, id, requestedVersion string)
 		return detail, nil
 	}
 
+	if entry.ProductID != "" {
+		return m.publisherDetail(ctx, detail, requestedVersion)
+	}
 	detail.Releases, err = m.discoverPublisherReleases(ctx, *entry)
 	if err != nil {
 		detail.Notice = "无法读取开发者仓库的发行版本，请稍后刷新或前往插件仓库查看。"
