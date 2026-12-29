@@ -11,6 +11,11 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
+const (
+	githubReposAPI   = "https://api.github.com/repos/"
+	releasePageQuery = "?per_page=100"
+)
+
 func (m *Manager) discoverPublisherReleases(ctx context.Context, entry MarketEntry) ([]MarketRelease, error) {
 	repository := strings.TrimPrefix(strings.TrimRight(entry.Repository, "/"), "https://github.com/")
 	if repository == entry.Repository || strings.Count(repository, "/") != 1 ||
@@ -24,9 +29,9 @@ func (m *Manager) discoverPublisherReleases(ctx context.Context, entry MarketEnt
 	if entry.ProductID == "" && ok && cached.expiresAt.After(time.Now()) {
 		return append([]MarketRelease(nil), cached.releases...), nil
 	}
-	endpoint := "https://api.github.com/repos/" + repository + "/releases"
+	endpoint := githubReposAPI + repository + "/releases"
 	if entry.ProductID != "" {
-		endpoint += "?per_page=100"
+		endpoint += releasePageQuery
 	}
 	raw, err := m.fetch(ctx, endpoint, 2<<20)
 	if err != nil {

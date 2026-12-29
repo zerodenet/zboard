@@ -103,11 +103,24 @@ func remoteClient() *http.Client {
 	}}
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: validateMarketRedirect}
 }
-func fetchRemote(ctx context.Context, raw string, max int64) ([]byte, error) {
-	if _, err := safeRemoteURL(raw); err != nil {
+
+// Only the publisher API uses a host-generated query. Directory and
+// package URLs must still pass the query-free safeRemoteURL policy.
+func newMarketRequest(ctx context.Context, raw string) (*http.Request, error) {
+	target := raw
+	if path, ok := strings.CutPrefix(raw, githubReposAPI); ok {
+		if repo, ok := strings.CutSuffix(path, "/releases"+releasePageQuery); ok && registryRepository.MatchString("https://github.com/"+repo) {
+			target = strings.TrimSuffix(raw, releasePageQuery)
+		}
+	}
+	if _, err := safeRemoteURL(target); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	return http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+}
+
+func fetchRemote(ctx context.Context, raw string, max int64) ([]byte, error) {
+	req, err := newMarketRequest(ctx, raw)
 	if err != nil {
 		return nil, err
 	}

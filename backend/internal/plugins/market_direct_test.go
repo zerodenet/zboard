@@ -16,6 +16,9 @@ func TestDirectoryResolvesPublisherWithoutSnapshotAndRechecksOnConfirm(t *testin
 	catalog := strings.Replace(string(f.registry()), `"id":"example.welcome"`, `"product_id":"welcome.product","id":"example.welcome"`, 1)
 	catalog = strings.Replace(catalog, `"zboard.ui.page.v1","zboard.config.v1"`, `"zboard.ui.page.v1"`, 1)
 	f.manager.fetch = func(ctx context.Context, url string, limit int64) ([]byte, error) {
+		if _, err := newMarketRequest(ctx, url); err != nil {
+			t.Fatalf("market request denied: %v", err)
+		}
 		switch {
 		case url == DefaultRegistryURL:
 			if withdrawn {
@@ -100,5 +103,29 @@ func TestLegacyPackageReleaseWithDirectoryIdentity(t *testing.T) {
 	}
 	if _, err = parsePublisherRelease(raw, entry, "1.0.0", "0.0.2"); err == nil {
 		t.Fatal("older host selected incompatible legacy release")
+	}
+}
+
+func TestMarketRequestLimitsQueryToPublisherReleaseList(t *testing.T) {
+	ctx := context.Background()
+	const base = "https://api.github.com/repos/example/demo/releases"
+	const endpoint = base + "?per_page=100"
+	req, err := newMarketRequest(ctx, endpoint)
+	if err != nil || req.URL.String() != endpoint {
+		t.Fatalf("publisher pagination request: %v, %v", req, err)
+	}
+	if _, err := safeRemoteURL(endpoint); err == nil {
+		t.Fatal("external directory URLs must remain query-free")
+	}
+	for _, raw := range []string{
+		base + "?per_page=1", endpoint + "&extra=1", endpoint + "#fragment",
+		base + "/download/v1.0.0/plugin.zip?per_page=100",
+		"https://api.github.com/repos/example/../releases?per_page=100",
+		"https://example.org/repos/example/demo/releases?per_page=100",
+		"https://api.github.com@localhost/repos/example/demo/releases?per_page=100",
+	} {
+		if _, err := newMarketRequest(ctx, raw); err == nil {
+			t.Errorf("accepted unexpected request %q", raw)
+		}
 	}
 }
