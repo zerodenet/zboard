@@ -2,10 +2,11 @@ package handler
 
 import (
 	"encoding/json"
-	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
-	"github.com/zerodenet/zboard/backend/internal/model"
 	"testing"
 	"time"
+
+	"github.com/zerodenet/zboard/backend/internal/capabilities/commerce"
+	"github.com/zerodenet/zboard/backend/internal/model"
 )
 
 func TestRenewalIntentCannotConsumeTheSameTargetTwice(t *testing.T) {
@@ -39,16 +40,27 @@ func assertRenewalIntent(t *testing.T, f orderFixture) {
 	if out, err := service.Pay(t.Context(), 1, first.ID); err != nil || !out.Fulfilled {
 		t.Fatalf("first renewal: %+v %v", out, err)
 	}
+	// The accepted order extends once. Neither the stale receipt nor its replay
+	// may change the end date or reset consumption.
+	wantEnd := addCalendarMonths(before.EndAt, 1)
+	checkGrant := func() {
+		t.Helper()
+		var after model.Subscription
+		if err := f.h.db.First(&after, before.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !after.EndAt.Equal(wantEnd) || after.FlowUsed != 40 {
+			t.Fatalf("renewal from %v: end=%v used=%d, want end=%v used=40", before.EndAt, after.EndAt, after.FlowUsed, wantEnd)
+		}
+	}
+	checkGrant()
 	fact := commerce.PaymentFact{OrderID: second.ID, ProviderEventID: "stale-renewal-event", ProviderTradeNo: "stale-renewal-trade", Status: "paid", AmountMinor: second.PayableAmount, Currency: second.Currency, OccurredAt: time.Now().UTC()}
 	for i := 0; i < 2; i++ {
 		out, err := receiptService(f).Record(t.Context(), commerce.PaymentFactAuthority{AccountID: 1, Provider: "renewal-intent-channel", RequireAttempt: true}, fact)
 		if err != nil || out.Fulfilled || out.Status != "canceled" || out.Disposition != "wallet_credit" {
 			t.Fatalf("stale target repeated renewal or lost actual cash: %+v %v", out, err)
 		}
-	}
-	var after model.Subscription
-	if err := f.h.db.First(&after, before.ID).Error; err != nil || !after.EndAt.Equal(before.EndAt.AddDate(0, 1, 0)) || after.FlowUsed != 40 {
-		t.Fatalf("double renewal or usage reset: %+v %v", after, err)
+		checkGrant()
 	}
 	walletMatches(t, f, 1000, 0, 4)
 	var count int64

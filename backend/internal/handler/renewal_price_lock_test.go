@@ -85,8 +85,11 @@ func assertRenewalPriceLock(t *testing.T, f orderFixture) {
 	if err := f.h.db.First(&renewed, sub.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if renewed.RenewalPriceMinor != 12000 || renewed.FlowUsed != 60 || renewed.FlowTotal != sub.FlowTotal || !renewed.EndAt.Equal(sub.EndAt.AddDate(0, 1, 0)) {
-		t.Fatalf("renewal changed price, quota or term: %+v", renewed)
+	if want := addCalendarMonths(originalEnd, 1); !renewed.EndAt.Equal(want) {
+		t.Fatalf("renewal from %v: end=%v, want %v", originalEnd, renewed.EndAt, want)
+	}
+	if renewed.RenewalPriceMinor != 12000 || renewed.FlowUsed != 60 || renewed.FlowTotal != sub.FlowTotal {
+		t.Fatalf("renewal price=%d used=%d total=%d, want 12000, 60, %d", renewed.RenewalPriceMinor, renewed.FlowUsed, renewed.FlowTotal, sub.FlowTotal)
 	}
 	if (renewed.NextResetAt == nil) != (sub.NextResetAt == nil) || (sub.NextResetAt != nil && !renewed.NextResetAt.Equal(*sub.NextResetAt)) {
 		t.Fatal("renewal moved the scheduled reset")
