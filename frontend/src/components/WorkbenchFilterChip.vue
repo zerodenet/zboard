@@ -189,26 +189,107 @@ defineExpose({ close, show })
 <style scoped>
 .workbench-filter-chip,
 .workbench-filter-chip.active { border: 0; border-radius: 0; background: transparent; }
-.workbench-filter-chip-trigger { min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px dashed var(--border); border-radius: 7px; color: var(--text-secondary); background: var(--card); box-shadow: var(--control-shadow); font-size: 12px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
-.workbench-filter-chip-trigger:hover, .workbench-filter-chip-trigger[aria-expanded='true'] { border-color: var(--input-hover); color: var(--foreground); background: var(--surface-subtle); }
-.workbench-filter-chip-trigger:focus-visible, .workbench-filter-chip-clear:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.workbench-filter-chip-trigger :deep(.ui-icon) { width: 13px; height: 13px; color: var(--muted-foreground); }
-.workbench-filter-chip-trigger strong { max-width: 150px; overflow: hidden; color: var(--foreground); font-weight: 600; text-overflow: ellipsis; }
-.workbench-filter-chip-trigger strong::before { content: ': '; color: var(--muted-foreground); font-weight: 400; }
-.workbench-filter-chip.active .workbench-filter-chip-trigger { border-style: solid; border-color: var(--primary-border); border-radius: 7px 0 0 7px; color: var(--primary-strong); background: var(--primary-soft); box-shadow: none; }
-.workbench-filter-chip.active .workbench-filter-chip-trigger :deep(.ui-icon:last-child) { width: 11px; height: 11px; transform: rotate(90deg); }
-.workbench-filter-chip-clear { width: 26px; min-height: 30px; display: grid; place-items: center; padding: 0 5px 0 2px; border: 1px solid var(--primary-border); border-left: 0; border-radius: 0 7px 7px 0; color: var(--primary); background: var(--primary-soft); cursor: pointer; transition: background-color .15s ease, color .15s ease; }
-.workbench-filter-chip-clear:hover { color: var(--primary-strong); background: var(--primary-muted); }
-.workbench-filter-chip-clear :deep(.ui-icon) { width: 11px; height: 11px; }
+.workbench-filter-chip-trigger {
+  min-height: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  color: var(--text-body);
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
+}
+.workbench-filter-chip-trigger:hover,
+.workbench-filter-chip-trigger[aria-expanded='true'] {
+  border-color: var(--input-hover);
+  color: var(--foreground);
+  background: var(--surface-subtle);
+}
+.workbench-filter-chip-trigger:focus-visible,
+.workbench-filter-chip-clear:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.workbench-filter-chip-trigger :deep(.ui-icon) {
+  width: 13px;
+  height: 13px;
+  color: var(--muted-foreground);
+}
+.workbench-filter-chip-trigger strong {
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--primary-strong);
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.workbench-filter-chip-trigger strong::before {
+  content: ' ';
+}
+.workbench-filter-chip.active .workbench-filter-chip-trigger {
+  border-style: dashed;
+  border-color: var(--primary-border);
+  border-right: 0;
+  border-radius: 999px 0 0 999px;
+  padding-right: 6px;
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+}
+.workbench-filter-chip.active .workbench-filter-chip-trigger:only-child {
+  border-right: 1px dashed var(--primary-border);
+  border-radius: 999px;
+  padding-right: 12px;
+}
+.workbench-filter-chip.active .workbench-filter-chip-trigger :deep(.ui-icon) {
+  color: var(--primary);
+}
+.workbench-filter-chip.active .workbench-filter-chip-trigger :deep(.ui-icon:last-child) {
+  display: none;
+}
+.workbench-filter-chip-clear {
+  width: 26px;
+  min-height: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0 7px 0 2px;
+  border: 1px dashed var(--primary-border);
+  border-left: 0;
+  border-radius: 0 999px 999px 0;
+  color: var(--primary);
+  background: var(--primary-soft);
+  cursor: pointer;
+}
+.workbench-filter-chip-clear:hover {
+  color: var(--primary-strong);
+  background: var(--primary-muted);
+}
+.workbench-filter-chip-clear :deep(.ui-icon) {
+  width: 11px;
+  height: 11px;
+}
 .workbench-filter-popover {
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 16px);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px var(--card-shadow);
+  border-radius: var(--radius-floating);
+  box-shadow: var(--shadow-md);
 }
-.workbench-filter-popover-compact { width: min(216px, calc(100vw - 16px)); }
-.workbench-filter-popover-compact .workbench-filter-popover-body { padding: 5px; }
+.workbench-filter-popover-compact {
+  min-width: 156px;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 16px));
+}
+.workbench-filter-popover.workbench-filter-popover-compact .workbench-filter-popover-body {
+  padding: 6px;
+}
 .workbench-filter-popover > header {
   flex-shrink: 0;
 }

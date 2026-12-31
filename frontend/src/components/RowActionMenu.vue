@@ -1,17 +1,18 @@
 <template>
-  <DropdownMenuRoot>
+  <DropdownMenuRoot :modal="false">
     <DropdownMenuTrigger as-child>
-      <Tooltip :text="label"><UiButton
+      <UiButton
         ref="trigger"
         variant="ghost"
         size="sm"
         icon
         type="button"
         :aria-label="label"
+        :title="label"
         :data-row-action-trigger="triggerKey || undefined"
-      ><UiIcon name="more" /></UiButton></Tooltip>
+      ><UiIcon name="more" /></UiButton>
     </DropdownMenuTrigger>
-    <DropdownMenuPortal>
+    <DropdownMenuPortal :to="portalTarget">
       <DropdownMenuContent class="ui-dropdown-content" align="end" :side-offset="5" :collision-padding="16" @close-auto-focus="restoreFocus">
         <RowActionItems :actions="actions" />
       </DropdownMenuContent>
@@ -20,15 +21,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, Fragment, h, nextTick, ref, useSlots, type VNode } from 'vue'
+import { computed, defineComponent, Fragment, h, nextTick, onMounted, ref, shallowRef, useSlots, type VNode } from 'vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
-import Tooltip from './ui/Tooltip.vue'
 
 withDefaults(defineProps<{ label?: string; triggerKey?: string }>(), { label: '更多操作', triggerKey: '' })
 const slots = useSlots()
 const trigger = ref<InstanceType<typeof UiButton> | null>(null)
+const portalTarget = shallowRef<HTMLElement | string>('body')
+
+onMounted(() => {
+  const el = trigger.value?.$el as HTMLElement | undefined
+  portalTarget.value = el?.closest<HTMLElement>('.detail-drawer') ?? 'body'
+})
+
 async function restoreFocus(event: Event) {
   event.preventDefault()
   // An action may have opened a dialog in this render. Let its focus scope

@@ -63,6 +63,8 @@ export function transportLabel(transport?: string): string {
       return 'UDP'
     case 'tcp':
       return 'TCP'
+    case 'tls':
+      return 'TLS'
     default:
       return transport || '—'
   }
@@ -89,6 +91,8 @@ export function faultSegmentLabel(segment?: NodeFaultSegment): string {
 
 export function evidenceSourceLabel(source?: string): string {
   switch (source) {
+    case 'control_link':
+      return '控制通道'
     case 'control_health':
       return '控制通道健康帧（逐入口）'
     case 'legacy_control_health':

@@ -12,8 +12,6 @@
     </PageAlert>
     <PageAlert v-if="createRecoveryBlocked || editRecoveryBlocked || renewalRecoveryBlocked" tone="warning" title="草稿需要重新核对">已保留普通输入和原版本；当前资源已变化、缺失或有正在执行的操作，不能直接提交。请关闭后重新打开核对。恢复不会自动申请、续签或部署。</PageAlert>
 
-    <details class="certificate-help"><summary>验证方式与私钥存放</summary><p>默认通过内置 Cloudflare DNS 或证书供应商插件完成 DNS-01 验证；已有 Web 服务时也可选择 HTTP-01 Webroot。证书私钥始终在目标节点生成和保存，不会交给插件。</p></details>
-
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing">
       <template #filters><WorkbenchFilterBar :active="Boolean(search || statusFilter)" @clear="clearFilters"><WorkbenchFilterInput v-model="search" label="搜索" placeholder="证书名称或域名" @apply="applyFilters" /><WorkbenchFilterSelect v-model="statusFilter" label="证书状态" :options="statusOptions" @apply="applyFilters" /></WorkbenchFilterBar></template>
       <TableSkeleton v-if="(loading || refreshing) && !certificates.length" label="正在加载证书" :columns="7" />
@@ -29,7 +27,7 @@
           <td class="numeric-column" data-column-priority="3">{{ certificate.usage_count }}</td>
           <td data-column-priority="3"><div v-if="certificate.latest_operation" class="operation-cell"><StatusBadge :tone="operationTone(certificate.latest_operation.status)">{{ operationLabel(certificate.latest_operation) }}</StatusBadge><TimeBadge :value="certificate.latest_operation.created_at" mode="relative" /></div><span v-else class="muted-value">-</span></td>
           <td class="table-action-column"><RowActions :label="`${certificate.name} 的操作`" :trigger-key="`certificate-${certificate.id}`">
-            <UiButton variant="secondary" size="sm" type="button" :disabled="operationRunning(certificate) || certificate.status === 'deleting'" @click="openEdit(certificate)"><UiIcon name="settings" />编辑</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="operationRunning(certificate) || certificate.status === 'deleting'" @click="openEdit(certificate)"><UiIcon name="edit" />编辑</UiButton>
             <UiButton variant="secondary" size="sm" type="button" :disabled="operationRunning(certificate) || certificate.status === 'deleting'" @click="openRenewal(certificate)"><UiIcon name="settings" />续期策略</UiButton>
             <UiButton size="sm" type="button" :loading="operatingID === certificate.id" :disabled="operationRunning(certificate) || certificate.status === 'deleting'" @click="runCertificateOperation(certificate)"><UiIcon name="refresh" />{{ certificate.not_after ? '立即续期' : '开始申请' }}</UiButton>
             <UiButton variant="danger" size="sm" type="button" :loading="deletingID === certificate.id" :disabled="operationRunning(certificate)" @click="removeCertificate(certificate)"><UiIcon name="trash" />删除</UiButton>

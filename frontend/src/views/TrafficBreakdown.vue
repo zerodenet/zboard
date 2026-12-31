@@ -1,5 +1,5 @@
 <template>
-  <UiSection title="流量维度统计" description="按用户、节点、订阅或协议端点查看整个筛选区间的用量，支持继续筛选和查看明细。">
+  <UiSection title="流量维度统计">
     <template #meta><RemoteReadStatus compact label="流量维度统计" :phase="resource.phase.value" :error="error" :last-success-at="resource.lastSuccessAt.value" @retry="load" /></template>
     <template #actions>
       <UiSelect v-model="dimension" class="breakdown-dimension" aria-label="统计维度" :options="dimensions" />
@@ -83,7 +83,8 @@ onMounted(() => {
 onScopeDispose(() => { if (poll) clearInterval(poll) })
 </script>
 <style scoped>
-.breakdown-body { padding: 16px; }
+.breakdown-body { display: grid; gap: 12px; padding: 12px 0 0; }
+.breakdown-body :deep(.table-wrap) { border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--surface); overflow-x: auto; }
 :deep(.breakdown-dimension) { width: 156px; flex: 0 0 156px; }
 :deep(.ui-section-actions) { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; flex-shrink: 0; }
 .breakdown-meta, .breakdown-secondary { font-size: 12px; color: var(--muted-foreground); }

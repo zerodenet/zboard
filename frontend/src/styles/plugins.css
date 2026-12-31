@@ -96,8 +96,8 @@
   gap: 12px;
   padding: 18px;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
 }
 .plugin-card-top {
   display: flex;
@@ -181,7 +181,7 @@
   flex-wrap: wrap;
   gap: 7px;
   padding-top: 14px;
-  border-top: 1px solid var(--line);
+  border-top: 1px dashed var(--line-subtle);
 }
 .plugins-empty {
   padding: 48px 24px;
@@ -200,8 +200,8 @@
   display: grid;
   gap: 16px;
   padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
   background: var(--surface);
 }
 .plugin-detail header {
@@ -236,7 +236,7 @@
   justify-content: space-between;
   gap: 16px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px dashed var(--line-subtle);
   overflow-wrap: anywhere;
 }
 .plugin-history small {
@@ -269,11 +269,11 @@
 .plugin-breadcrumb a, .plugin-text-link { color: var(--primary); text-decoration: none; }
 .plugin-text-link { align-self: center; padding: 8px; font-size: 13px; }
 .plugin-card-actions { margin-top: auto; align-items: center; }
-.plugin-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); }
+.plugin-tabs { display: flex; gap: 24px; border-bottom: 1px dashed var(--line-dashed); }
 .plugin-tabs a { padding: 12px 0; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 .plugin-tabs a.selected { color: var(--primary); border-color: var(--primary); font-weight: 600; }
 .plugin-facts { margin: 0; display: grid; gap: 0; }
-.plugin-facts > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 24px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.plugin-facts > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 24px; padding: 16px 0; border-bottom: 1px dashed var(--line-subtle); }
 .plugin-facts dt { color: var(--muted); font-size: 13px; }
 .plugin-facts dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 .plugin-facts small { display: block; margin-top: 6px; color: var(--muted); }

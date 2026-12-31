@@ -50,19 +50,20 @@ defineEmits<{ select: [] }>()
 <style scoped>
 .overview-card {
   min-width: 0;
-  min-height: 92px;
+  min-height: 96px;
   position: relative;
   display: grid;
   align-content: start;
   gap: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
+  padding: 15px 16px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
   color: var(--text-body);
   background: var(--surface);
   box-shadow: none;
   font: inherit;
   text-align: left;
+  transition: border-color .14s ease-out, background-color .14s ease-out;
 }
 .overview-card-top {
   min-width: 0;

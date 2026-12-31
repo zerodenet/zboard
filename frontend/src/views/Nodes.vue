@@ -1,13 +1,15 @@
 <template>
   <section class="standard-page">
     <PageHeader title="服务器管理">
+      <template #description>
+        <span v-if="total > 0" class="nodes-header-summary">共 {{ formatNumber(total) }} 台 · 上报在线 {{ formatNumber(pageOnlineCount) }} · 控链在线 {{ formatNumber(pageControlOnlineCount) }}<template v-if="pageAttentionCount"> · 异常 {{ formatNumber(pageAttentionCount) }}</template> · 合计流量 {{ formatBytes(pageTotalTrafficBytes) }}</span>
+      </template>
       <template #actions>
         <UiButton variant="ghost" type="button" @click="observationQueueOpen = true">观察队列</UiButton>
         <PageRefreshButton label="刷新节点资产" :loading="loading" @click="refresh" />
         <UiButton  type="button" @click="openCreate"><UiIcon name="plus" />添加服务器</UiButton>
       </template>
     </PageHeader>
-    <NodeSetupGuide />
     <PageAlert v-if="assetDraftRecovery.message.value" tone="info" title="登录后草稿恢复">{{ assetDraftRecovery.message.value }}<template #actions><UiButton variant="ghost" type="button" @click="assetDraftRecovery.restore()">重新检查草稿恢复</UiButton></template></PageAlert>
     <NodeObservationQueue :open="observationQueueOpen" @close="observationQueueOpen = false" />
 
@@ -16,8 +18,8 @@
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing" :density="density" show-density @update:density="setDensity">
       <template #filters>
         <WorkbenchFilterBar :active="Boolean(filters.q || filters.lifecycle || filters.connector || filters.kernelVersion)" :active-count="[filters.q, filters.lifecycle, filters.connector, filters.kernelVersion].filter(Boolean).length" :loading="loading" @clear="resetFilters">
-          <WorkbenchFilterInput v-model="filters.q" label="搜索" placeholder="名称、区域或地址" @apply="applyFilters" />
-          <WorkbenchFilterInput v-model="filters.kernelVersion" label="内核版本" placeholder="完整构建号，如 v0.0.3-dev.20261219" @apply="applyFilters" />
+          <WorkbenchFilterInput v-model="filters.q" inline shortcut label="搜索" placeholder="搜索名称、区域或 IP" @apply="applyFilters" />
+          <WorkbenchFilterInput v-model="filters.kernelVersion" label="内核版本" placeholder="如 v0.0.4-dev..." @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.lifecycle" label="服务器状态" :options="lifecycleFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.connector" label="连接状态" :options="connectorFilterOptions" @apply="applyFilters" />
         </WorkbenchFilterBar>
@@ -29,7 +31,7 @@
         </div>
       </template>
       <TableSkeleton v-if="initialLoading && !nodes.length" label="正在加载节点资产" :columns="9" />
-      <DataTable v-else-if="nodes.length" caption="节点资产列表；可按节点、区域和最近心跳排序，选择“查看”打开节点详情" :row-count="total" :density="density" :min-width="820" selectable table-class="workbench-table">
+      <DataTable v-else-if="nodes.length" caption="节点资产列表；可按节点、区域和最近心跳排序，点击行或节点名称打开详情" :row-count="total" :density="density" :min-width="640" selectable table-class="workbench-table">
           <thead><tr>
             <th class="selection-column"><UiCheckbox :model-value="allPageNodesSelected" :indeterminate="pageNodeSelectionIndeterminate" :disabled="selectionAllMatching || filters.lifecycle === 'archived'" aria-label="选择当前页全部节点" @update:model-value="toggleCurrentNodePage" /></th>
             <SortableHeader field="name" label="节点" :sort-field="sortField" :direction="sortDirection" pinned="start" @sort="setSort" />
@@ -39,10 +41,10 @@
             <th class="numeric-column" data-column-priority="3" title="启用的协议服务总数">服务数</th>
             <th class="numeric-column" data-column-priority="2" title="Zero 上报的上下行流量合计">消耗流量</th>
             <SortableHeader field="last_seen_at" label="最近心跳" :sort-field="sortField" :direction="sortDirection" :priority="3" @sort="setSort" />
-            <th class="table-action-column"><span class="sr-only">操作</span></th>
+            <th class="table-action-column">操作</th>
           </tr></thead>
           <tbody>
-            <tr v-for="node in nodes" :key="node.id" :class="{ selected: selectedNode?.id === node.id, 'batch-selected': isNodeSelected(node.id) }">
+            <tr v-for="node in nodes" :key="node.id" class="clickable-row" :class="{ selected: selectedNode?.id === node.id || selectedNodeID === node.id, 'batch-selected': isNodeSelected(node.id) }" @click="onNodeRowClick(node, $event)">
               <td class="selection-column"><UiCheckbox :model-value="isNodeSelected(node.id)" :disabled="selectionAllMatching || node.lifecycle_status === 'archived'" :aria-label="`选择节点 ${node.name}`" @update:model-value="toggleNodeSelection(node.id, $event)" /></td>
               <td class="table-primary-column">
                 <div class="cell-title">
@@ -76,27 +78,35 @@
               <td class="table-action-column">
                 <RowActions :label="`${node.name} 更多操作`" :trigger-key="`node-actions-${node.id}`">
                   <template #primary>
-                    <UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" :aria-label="`查看节点 ${node.name}`" @click="selectNode(node)">查看<UiIcon name="chevron" /></UiButton>
+                    <Tooltip v-if="node.lifecycle_status !== 'archived' && node.ssh_configured" text="打开终端">
+                      <UiButton
+                        variant="ghost"
+                        size="sm"
+                        icon
+                        type="button"
+                        :loading="openingTerminalID === node.id"
+                        :aria-label="`打开 ${node.name} 的 SSH 终端`"
+                        @click="openTerminalFromList(node)"
+                      ><UiIcon name="terminal" /></UiButton>
+                    </Tooltip>
+                    <Tooltip v-if="node.lifecycle_status !== 'archived'" text="快速诊断">
+                      <UiButton
+                        variant="ghost"
+                        size="sm"
+                        icon
+                        type="button"
+                        :disabled="!node.ssh_verified_at && !node.connector_online && !node.control_link_online"
+                        :aria-label="`快速诊断 ${node.name}`"
+                        @click="openQuickDiagnostics(node)"
+                      ><UiIcon name="activity" /></UiButton>
+                    </Tooltip>
                   </template>
-                  <UiButton
-                    v-if="node.lifecycle_status !== 'archived'"
-                    variant="ghost"
-                    size="sm"
-                    type="button"
-                    :disabled="!node.ssh_verified_at && !node.connector_online && !node.control_link_online"
-                    :title="`快速诊断 / 路由追踪：${node.name}`"
-                    :aria-label="`快速诊断 ${node.name}`"
-                    @click="openQuickDiagnostics(node)"
-                  ><UiIcon name="activity" />快速诊断</UiButton>
-                  <UiButton
-                    v-if="node.lifecycle_status !== 'archived'"
-                    variant="ghost"
-                    size="sm"
-                    type="button"
-                    :title="`查看实时连接与局域网设备：${node.name}`"
-                    :aria-label="`查看 ${node.name} 的连接与设备`"
-                    @click="selectNode(node, 'flows')"
-                  ><UiIcon name="network" />连接与设备</UiButton>
+                  <UiButton variant="ghost" size="sm" type="button" :loading="detailLoadingID === node.id" @click="selectNode(node)"><UiIcon name="info" />查看详情</UiButton>
+                  <UiButton v-if="node.lifecycle_status !== 'archived'" variant="ghost" size="sm" type="button" @click="selectNode(node, 'flows')"><UiIcon name="network" />连接与设备</UiButton>
+                  <UiButton v-if="node.lifecycle_status !== 'archived'" variant="ghost" size="sm" type="button" @click="selectNode(node, 'kernel')"><UiIcon name="settings" />内核管理</UiButton>
+                  <UiButton v-if="node.lifecycle_status !== 'archived'" variant="ghost" size="sm" type="button" :loading="openingEditID === node.id" @click="openEditFromList(node)"><UiIcon name="edit" />编辑服务器</UiButton>
+                  <UiButton v-if="node.lifecycle_status !== 'archived'" variant="ghost" size="sm" type="button" @click="openBootstrap(node, false)"><UiIcon name="download" />一键安装命令</UiButton>
+                  <UiButton v-if="node.lifecycle_status !== 'archived'" variant="danger" size="sm" type="button" @click="removeNode(node)"><UiIcon name="trash" />删除节点</UiButton>
                 </RowActions>
               </td>
             </tr>
@@ -106,23 +116,23 @@
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
-    <DetailDrawer :open="Boolean(selectedNodeID)" :title="selectedNode?.name || '节点详情'" :description="selectedNode ? `${selectedNode.region || '未设置区域'} · ${selectedNode.address || '未设置地址'}` : ''" @close="closeDetail">
+    <DetailDrawer :open="Boolean(selectedNodeID)" :title="selectedNode?.name || '节点详情'" :description="selectedNode ? `${selectedNode.region || '未设置区域'} · ${selectedNode.address || '未设置地址'}` : ''" :has-prev="selectedNodeIndex > 0" :has-next="selectedNodeIndex >= 0 && selectedNodeIndex < nodes.length - 1" :position-label="selectedNodePositionLabel" @prev="stepSelectedNode(-1)" @next="stepSelectedNode(1)" @close="closeDetail">
       <RemoteReadStatus label="节点详情" :phase="detailResource.phase.value" :error="detailResource.error.value" :last-success-at="detailResource.lastSuccessAt.value" @retry="detailResource.load()" />
       <main v-if="selectedNode" class="stack node-detail">
         <TransientFeedback :success="detailMessage" :error="detailError" success-title="节点操作已完成" error-title="节点操作失败" />
         <div class="node-detail-toolbar">
           <div class="node-summary-main"><StatusBadge :tone="lifecycleTone(selectedNode)">{{ !selectedNode.is_enabled && !['archived', 'deleting', 'maintenance'].includes(selectedNode.lifecycle_status) ? '已禁用' : lifecycleLabel(selectedNode.lifecycle_status) }}</StatusBadge><span v-if="selectedNode.remark" class="node-remark">{{ selectedNode.remark }}</span></div>
           <div v-if="selectedNode.lifecycle_status !== 'archived'" class="node-actions">
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />终端</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online" @click="diagnosticsOpen = true"><UiIcon name="activity" />诊断</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)"><UiIcon name="edit" />编辑</UiButton>
             <RowActionMenu label="服务器更多操作" :trigger-key="`node-detail-${selectedNode.id}`">
-            <UiButton variant="ghost" size="sm" type="button" aria-label="编辑服务器信息" @click="openEdit(selectedNode)">编辑</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" @click="openBootstrap(selectedNode, false)"><UiIcon name="download" />一键安装命令</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
-            <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_host || !selectedNode.ssh_user" @click="openTerminal(selectedNode)"><UiIcon name="terminal" />打开终端</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online" @click="diagnosticsOpen = true"><UiIcon name="search" />运行诊断</UiButton>
-            <UiButton v-if="selectedNode.ssh_host_key_fingerprint" variant="danger" size="sm" type="button" @click="resetSSHHostKey(selectedNode)">重新信任主机</UiButton>
-            <UiButton v-if="selectedNode.traffic_usage && selectedNode.lifecycle_status !== 'deleting'" variant="ghost" size="sm" type="button" :disabled="resettingTraffic" @click="resetTraffic(selectedNode)"><UiIcon name="refresh" />重置流量</UiButton>
-            <UiButton variant="danger" size="sm" type="button" @click="removeNode(selectedNode)"><UiIcon name="trash" />删除节点</UiButton>
+              <UiButton variant="ghost" size="sm" type="button" @click="openBootstrap(selectedNode, false)"><UiIcon name="download" />一键安装命令</UiButton>
+              <UiButton variant="ghost" size="sm" type="button" @click="openSSH(selectedNode)"><UiIcon name="key" />SSH 连接</UiButton>
+              <UiButton variant="ghost" size="sm" type="button" :loading="testingNode === selectedNode.id" @click="testSSH(selectedNode.id)"><UiIcon name="activity" />验证 SSH</UiButton>
+              <UiButton v-if="selectedNode.ssh_host_key_fingerprint" variant="danger" size="sm" type="button" @click="resetSSHHostKey(selectedNode)"><UiIcon name="shield" />重新信任主机</UiButton>
+              <UiButton v-if="selectedNode.traffic_usage && selectedNode.lifecycle_status !== 'deleting'" variant="ghost" size="sm" type="button" :disabled="resettingTraffic" @click="resetTraffic(selectedNode)"><UiIcon name="refresh" />重置流量</UiButton>
+              <UiButton variant="danger" size="sm" type="button" @click="removeNode(selectedNode)"><UiIcon name="trash" />删除节点</UiButton>
             </RowActionMenu>
           </div>
         </div>
@@ -135,57 +145,91 @@
         <template v-else>
         <UiTabs v-model="detailSection" :items="nodeDetailTabs" label="节点详情分区" />
 
-        <section v-if="detailSection === 'overview'" class="node-health-strip" aria-label="节点状态概览">
-          <PageAlert v-if="selectedNode.ssh_verified_at && !selectedNode.control_link_online && effectiveKernelState && effectiveKernelState.status !== 'healthy' && effectiveKernelState.status !== 'reconciling'" class="node-next-step" tone="info" title="下一步：安装或启动 Zero 内核">
+        <section v-if="detailSection === 'overview'" class="node-overview-stack" aria-label="节点状态概览">
+          <PageAlert v-if="selectedNode.ssh_verified_at && !selectedNode.control_link_online && effectiveKernelState && effectiveKernelState.status !== 'healthy' && effectiveKernelState.status !== 'reconciling'" tone="info" title="下一步：安装或启动 Zero 内核">
             SSH 已验证，前往「内核」分区即可安装并校准 Zero 运行时。
             <template #actions><UiButton variant="secondary" size="sm" type="button" @click="detailSection = 'kernel'">前往安装内核</UiButton></template>
           </PageAlert>
-          <PageAlert v-else-if="effectiveKernelState?.status === 'healthy' && !selectedNode.enabled_protocol_count" class="node-next-step" tone="success" title="Zero 内核已就绪">
+          <PageAlert v-else-if="effectiveKernelState?.status === 'healthy' && !selectedNode.enabled_protocol_count" tone="success" title="Zero 内核已就绪">
             当前节点还没有启用的协议服务，可直接为此节点创建第一条协议。
             <template #actions><UiButton as-child variant="secondary" size="sm"><RouterLink :to="adminContextLink('/admin/protocols', { node: String(selectedNode.id), create: '1' })"><UiIcon name="plus" />创建协议服务</RouterLink></UiButton></template>
           </PageAlert>
-          <StatusOverviewItem icon="activity" label="节点连接" :description="selectedNode.connector_last_seen_at ? '最近事件' : '尚未连接'" :tone="selectedNode.connector_online ? 'success' : selectedNode.connector_last_seen_at ? 'warning' : 'neutral'" :status="selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接'">
-            <template #description><template v-if="selectedNode.connector_last_seen_at">最近事件 <TimeBadge :value="selectedNode.connector_last_seen_at" kind="heartbeat" /></template><template v-else>尚未收到节点上报</template></template>
-          </StatusOverviewItem>
-          <NodeCounterObservation :observation="selectedNode.observation" />
-          <dl class="node-traffic-fact">
-            <dt>消耗流量</dt>
-            <dd>{{ selectedNode.traffic_usage ? formatBytes(selectedNode.traffic_usage.used_bytes) : '暂无采样' }}</dd>
-            <dd v-if="selectedNode.traffic_usage?.reset_at" class="node-traffic-reset-time">重置于 <TimeBadge :value="selectedNode.traffic_usage.reset_at" /></dd>
-          </dl>
-          <StatusOverviewItem icon="activity" label="Zero 内核" :description="kernelDescription" :tone="kernelTone" :status="kernelStatusLabel" />
-          <article v-if="selectedNode.runtime_health" class="node-runtime-health-card" data-testid="node-runtime-health-card">
-            <header class="node-runtime-health-header">
-              <div>
-                <strong>运行监听与转发状态</strong>
-                <p class="node-runtime-health-summary">{{ selectedNode.runtime_health.summary }}</p>
+
+          <div class="node-overview-kpis">
+            <div class="node-kpi-item">
+              <div class="node-kpi-head"><span class="node-kpi-label">连接状态</span></div>
+              <strong class="node-kpi-value">
+                <i class="node-kpi-dot" :class="selectedNode.connector_online ? 'is-online' : selectedNode.connector_last_seen_at ? 'is-warn' : 'is-muted'" aria-hidden="true" />
+                {{ selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接' }}
+              </strong>
+              <span class="node-kpi-sub">
+                <template v-if="selectedNode.connector_last_seen_at">上报 <TimeBadge :value="selectedNode.connector_last_seen_at" kind="heartbeat" /></template>
+                <template v-else>尚未收到上报</template>
+              </span>
+            </div>
+
+            <div class="node-kpi-item">
+              <div class="node-kpi-head">
+                <span class="node-kpi-label">Zero 内核</span>
+                <UiButton variant="ghost" size="sm" type="button" @click="detailSection = 'kernel'">管理</UiButton>
               </div>
-              <div class="node-runtime-health-actions">
+              <strong class="node-kpi-value mono">{{ compactZeroVersion(effectiveKernelState?.installed_version || selectedNode.control_link_version || selectedNode.version || '') || '未检测' }}</strong>
+              <span class="node-kpi-sub">{{ kernelStatusLabel }}</span>
+            </div>
+
+            <div class="node-kpi-item">
+              <div class="node-kpi-head"><span class="node-kpi-label">消耗流量</span></div>
+              <strong class="node-kpi-value">{{ selectedNode.traffic_usage ? formatBytes(selectedNode.traffic_usage.used_bytes) : '—' }}</strong>
+              <span class="node-kpi-sub">
+                <template v-if="selectedNode.traffic_usage?.reset_at">重置于 <TimeBadge :value="selectedNode.traffic_usage.reset_at" /></template>
+                <template v-else>暂无周期记录</template>
+              </span>
+            </div>
+
+            <div class="node-kpi-item">
+              <div class="node-kpi-head">
+                <span class="node-kpi-label">启用协议</span>
+                <UiButton variant="ghost" size="sm" type="button" @click="detailSection = 'protocols'">查看</UiButton>
+              </div>
+              <strong class="node-kpi-value">{{ formatNumber(selectedNode.enabled_protocol_count) }} 条</strong>
+              <span class="node-kpi-sub">
+                <template v-if="selectedNode.runtime_health">{{ selectedNode.runtime_health.error_count + selectedNode.runtime_health.degraded_count > 0 ? `${selectedNode.runtime_health.error_count + selectedNode.runtime_health.degraded_count} 条异常` : `${selectedNode.runtime_health.healthy_count} 条监听正常` }}</template>
+                <template v-else>无实时监听数据</template>
+              </span>
+            </div>
+          </div>
+
+          <article v-if="selectedNode.runtime_health" class="node-overview-card" data-testid="node-runtime-health-card">
+            <header class="node-overview-card-header">
+              <div class="node-overview-card-title">
+                <strong>监听与转发</strong>
                 <StatusBadge :tone="runtimeHealthStatusTone(selectedNode.runtime_health.status)">
                   {{ runtimeHealthStatusLabel(selectedNode.runtime_health.status) }}
                 </StatusBadge>
-                <UiButton
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online"
-                  @click="diagnosticsOpen = true"
-                ><UiIcon name="activity" />运行诊断</UiButton>
+                <span class="node-overview-card-meta">
+                  {{ evidenceSourceLabel(selectedNode.runtime_health.evidence_source) }}
+                  <template v-if="selectedNode.runtime_health.checked_at"> · <TimeBadge :value="selectedNode.runtime_health.checked_at" /></template>
+                </span>
               </div>
+              <UiButton
+                variant="ghost"
+                size="sm"
+                type="button"
+                :disabled="!selectedNode.ssh_verified_at && !selectedNode.connector_online && !selectedNode.control_link_online"
+                @click="diagnosticsOpen = true"
+              ><UiIcon name="activity" />运行诊断</UiButton>
             </header>
-            <dl class="node-runtime-health-facts">
-              <div><dt>最近检测时间</dt><dd><TimeBadge v-if="selectedNode.runtime_health.checked_at" :value="selectedNode.runtime_health.checked_at" /><span v-else>未知</span></dd></div>
-              <div><dt>证据来源</dt><dd>{{ evidenceSourceLabel(selectedNode.runtime_health.evidence_source) }}</dd></div>
-              <div><dt>正常 / 异常 / 待确认</dt><dd>{{ selectedNode.runtime_health.healthy_count }} / {{ selectedNode.runtime_health.error_count + selectedNode.runtime_health.degraded_count }} / {{ selectedNode.runtime_health.unknown_count + selectedNode.runtime_health.pending_count }}</dd></div>
-              <div v-if="selectedNode.runtime_health.last_anomaly_summary"><dt>上次未清除异常</dt><dd>{{ selectedNode.runtime_health.last_anomaly_summary }}<template v-if="selectedNode.runtime_health.last_anomaly_at">（<TimeBadge :value="selectedNode.runtime_health.last_anomaly_at" />）</template></dd></div>
-              <div v-if="selectedNode.runtime_health.external_probe?.attempted"><dt>外部 TCP 探测</dt><dd>{{ selectedNode.runtime_health.external_probe.summary || runtimeHealthStatusLabel(selectedNode.runtime_health.external_probe.status) }}<template v-if="selectedNode.runtime_health.external_probe.checked_at">（<TimeBadge :value="selectedNode.runtime_health.external_probe.checked_at" />）</template></dd></div>
-              <div v-if="selectedNode.runtime_health.next_step"><dt>下一步</dt><dd>{{ selectedNode.runtime_health.next_step }}</dd></div>
-            </dl>
+            <p v-if="selectedNode.runtime_health.last_anomaly_summary || selectedNode.runtime_health.next_step" class="node-overview-note">
+              <template v-if="selectedNode.runtime_health.last_anomaly_summary">上次异常：{{ selectedNode.runtime_health.last_anomaly_summary }}　</template>
+              <template v-if="selectedNode.runtime_health.next_step">{{ selectedNode.runtime_health.next_step }}</template>
+            </p>
             <ul v-if="selectedNode.runtime_health.routes?.length" class="node-runtime-route-list">
               <li v-for="(route, idx) in selectedNode.runtime_health.routes" :key="`${route.inbound_tag || route.name}-${idx}`" class="node-runtime-route-item">
                 <div class="node-runtime-route-head">
-                  <strong>{{ route.name || route.protocol }}</strong>
-                  <span class="muted">{{ serviceKindLabel(route.service_kind) }} · {{ transportLabel(route.transport) }}<template v-if="route.landing_name"> · 落地 {{ route.landing_name }}</template></span>
+                  <div class="node-runtime-route-main">
+                    <strong>{{ route.name || route.protocol }}</strong>
+                    <span class="muted">{{ serviceKindLabel(route.service_kind) }} · {{ transportLabel(route.transport) }}<template v-if="route.landing_name"> → {{ route.landing_name }}</template></span>
+                  </div>
                   <StatusBadge :tone="runtimeHealthStatusTone(route.status)">{{ runtimeHealthStatusLabel(route.status) }}</StatusBadge>
                 </div>
                 <div v-if="route.status !== 'healthy'" class="node-runtime-route-detail">
@@ -196,43 +240,92 @@
               </li>
             </ul>
           </article>
-          <SystemLoadPanel :key="selectedNode.id" :node-id="selectedNode.id">
-          <article class="node-load-summary">
-            <header><div><strong>主机资源</strong></div><UiButton v-if="selectedNode.ssh_host && selectedNode.ssh_user" variant="secondary" size="sm" type="button" title="页面不会自动采样" :loading="nodeLoadLoading" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton><span v-else-if="selectedNode.control_link_online" class="muted">等待 Zero 自动上报（免 SSH）</span></header>
-            <RemoteReadStatus label="主机资源" :phase="loadResource.phase.value" :error="nodeLoadError" :last-success-at="loadResource.lastSuccessAt.value" @retry="loadNodeLoad(selectedNodeID)" />
-            <div v-if="nodeLoad" class="node-load-grid">
-              <div><span>系统负载（1 / 5 / 15 分钟）</span><strong>{{ nodeLoad.load_average_1.toFixed(2) }} / {{ nodeLoad.load_average_5.toFixed(2) }} / {{ nodeLoad.load_average_15.toFixed(2) }}</strong><small>{{ formatNumber(nodeLoad.cpu_core_count) }} 核 · 1 分钟负载率 {{ formatLoadRatio(nodeLoad) }}</small></div>
-              <div><span>内存</span><strong>{{ formatBytes(nodeLoad.memory_total_bytes - nodeLoad.memory_available_bytes) }} / {{ formatBytes(nodeLoad.memory_total_bytes) }}</strong><small>可用 {{ formatBytes(nodeLoad.memory_available_bytes) }}</small></div>
-              <div><span>根文件系统</span><strong>{{ formatBytes(nodeLoad.root_total_bytes - nodeLoad.root_available_bytes) }} / {{ formatBytes(nodeLoad.root_total_bytes) }}</strong><small>可用 {{ formatBytes(nodeLoad.root_available_bytes) }}</small></div>
-              <div><span>主机运行时间</span><strong>{{ formatUptime(nodeLoad.uptime_seconds) }}</strong><small>采样 <TimeBadge :value="nodeLoad.sampled_at" mode="relative" /> · SSH {{ nodeLoad.latency_ms }} ms</small></div>
-            </div>
+
+          <article class="node-overview-card node-overview-status-strip">
+            <StatusOverviewItem
+              icon="wifi"
+              label="节点连接"
+              :status="selectedNode.connector_online ? '在线' : selectedNode.connector_last_seen_at ? '离线' : '未连接'"
+              :tone="selectedNode.connector_online ? 'success' : selectedNode.connector_last_seen_at ? 'warning' : 'neutral'"
+            >
+              <template #description>
+                <template v-if="selectedNode.connector_last_seen_at">最近上报 <TimeBadge :value="selectedNode.connector_last_seen_at" kind="heartbeat" /></template>
+                <template v-else>尚未收到节点上报</template>
+              </template>
+            </StatusOverviewItem>
+            <StatusOverviewItem
+              icon="kernel"
+              label="Zero 内核"
+              :status="kernelStatusLabel"
+              :tone="effectiveKernelState?.status === 'healthy' ? 'success' : effectiveKernelState?.status === 'failed' ? 'danger' : 'neutral'"
+              :description="compactZeroVersion(effectiveKernelState?.installed_version || selectedNode.control_link_version || selectedNode.version || '') || '未检测版本'"
+            />
           </article>
+
+          <SystemLoadPanel :key="selectedNode.id" :node-id="selectedNode.id">
+            <article class="node-overview-card node-load-summary">
+              <header class="node-overview-card-header">
+                <div class="node-overview-card-title">
+                  <strong>主机资源</strong>
+                  <span v-if="!nodeLoad && selectedNode.control_link_online && !(selectedNode.ssh_host && selectedNode.ssh_user)" class="node-overview-card-meta">等待 Zero 自动上报</span>
+                  <span v-else-if="!nodeLoad" class="node-overview-card-meta">页面不会自动采样，点击右侧刷新</span>
+                </div>
+                <UiButton v-if="selectedNode.ssh_host && selectedNode.ssh_user" variant="secondary" size="sm" type="button" :loading="nodeLoadLoading" @click="loadNodeLoad(selectedNode.id)"><UiIcon name="refresh" />刷新资源</UiButton>
+              </header>
+              <RemoteReadStatus label="主机资源" :phase="loadResource.phase.value" :error="nodeLoadError" :last-success-at="loadResource.lastSuccessAt.value" @retry="loadNodeLoad(selectedNodeID)" />
+              <div v-if="nodeLoad" class="node-load-grid">
+                <div><span>系统负载（1 / 5 / 15m）</span><strong>{{ nodeLoad.load_average_1.toFixed(2) }} / {{ nodeLoad.load_average_5.toFixed(2) }} / {{ nodeLoad.load_average_15.toFixed(2) }}</strong><small>{{ formatNumber(nodeLoad.cpu_core_count) }} 核 · {{ formatLoadRatio(nodeLoad) }}</small></div>
+                <div><span>内存</span><strong>{{ formatBytes(nodeLoad.memory_total_bytes - nodeLoad.memory_available_bytes) }} / {{ formatBytes(nodeLoad.memory_total_bytes) }}</strong><small>可用 {{ formatBytes(nodeLoad.memory_available_bytes) }}</small></div>
+                <div><span>根文件系统</span><strong>{{ formatBytes(nodeLoad.root_total_bytes - nodeLoad.root_available_bytes) }} / {{ formatBytes(nodeLoad.root_total_bytes) }}</strong><small>可用 {{ formatBytes(nodeLoad.root_available_bytes) }}</small></div>
+                <div><span>运行时间</span><strong>{{ formatUptime(nodeLoad.uptime_seconds) }}</strong><small>采样 <TimeBadge :value="nodeLoad.sampled_at" mode="relative" /> · SSH {{ nodeLoad.latency_ms }} ms</small></div>
+              </div>
+            </article>
           </SystemLoadPanel>
-          <details class="node-technical-details node-connection-details" :open="Boolean(selectedNode.control_link)"><summary>连接与验证</summary>
-          <StatusOverviewItem
-            v-if="selectedNode.control_link_online"
-            icon="wifi"
-            label="反向控制通道"
-            :description="controlLinkSummary(selectedNode)"
-            tone="success"
-            :status="selectedNode.control_link?.phase || '在线'"
-          />
-          <dl v-if="selectedNode.control_link" class="node-properties control-link-telemetry" data-testid="control-link-telemetry">
-            <div><dt>链路阶段（phase）</dt><dd class="mono">{{ selectedNode.control_link.phase || '—' }}</dd></div>
-            <div><dt>协议方案（active_scheme）</dt><dd class="mono">{{ selectedNode.control_link.active_scheme || '—' }}</dd></div>
-            <div><dt>已连地址（connected_url）</dt><dd class="mono">{{ selectedNode.control_link.connected_url || '—' }}</dd></div>
-            <div><dt>建连时间（connected_since）</dt><dd><TimeBadge v-if="selectedNode.control_link.connected_since_unix_ms" :value="new Date(selectedNode.control_link.connected_since_unix_ms).toISOString()" /><span v-else>—</span></dd></div>
-            <div><dt>建连尝试 / 成功</dt><dd>{{ formatNumber(selectedNode.control_link.connect_attempts) }} / {{ formatNumber(selectedNode.control_link.successful_connects) }}</dd></div>
-            <div><dt>断连 / 连续失败</dt><dd>{{ formatNumber(selectedNode.control_link.disconnects) }} / {{ formatNumber(selectedNode.control_link.consecutive_failures) }}</dd></div>
-            <div><dt>事件订阅（active_subscription）</dt><dd class="mono">{{ formatControlLinkSubscription(selectedNode.control_link.active_subscription) }}</dd></div>
-            <div><dt>下次重连退避（next_backoff_ms）</dt><dd>{{ selectedNode.control_link.next_backoff_ms != null ? `${selectedNode.control_link.next_backoff_ms} ms` : '—' }}</dd></div>
-            <div v-if="selectedNode.control_link.last_error" style="grid-column:1/-1"><dt>最近错误（last_error）</dt><dd class="node-exception">{{ controlLinkErrorLabel(selectedNode.control_link.last_error) }}</dd></div>
-          </dl>
-          <StatusOverviewItem icon="key" label="SSH 通道" :description="sshDescription(selectedNode)" :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_link_online ? 'neutral' : 'warning'" :status="selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_link_online ? '备用' : '待验证'" />
-          <StatusOverviewItem icon="shield" label="可信计量" :description="selectedNode.traffic_secret_prefix ? `凭证 ${selectedNode.traffic_secret_prefix}…` : undefined" :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'warning'" :status="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置'" />
-          <StatusOverviewItem icon="nodes" label="资产状态" :tone="selectedNode.is_enabled ? 'success' : 'neutral'" :status="selectedNode.is_enabled ? '启用' : '停用'" />
-            <UiButton variant="ghost" size="sm" @click="detailSection = 'credentials'">管理连接凭证</UiButton>
-          </details>
+
+          <article class="node-overview-card node-overview-channels">
+            <header class="node-overview-card-header">
+              <strong>连接通道与凭证</strong>
+              <UiButton variant="ghost" size="sm" type="button" @click="detailSection = 'credentials'">管理凭证</UiButton>
+            </header>
+            <dl class="node-channel-list">
+              <div class="node-channel-row">
+                <dt>反向控制</dt>
+                <dd>
+                  <StatusBadge :tone="selectedNode.control_link_online ? 'success' : 'neutral'">{{ selectedNode.control_link_online ? (selectedNode.control_link?.phase || '在线') : '未连接' }}</StatusBadge>
+                  <span v-if="selectedNode.control_link_online" class="node-channel-meta">{{ controlLinkSummary(selectedNode) }}</span>
+                </dd>
+              </div>
+              <div class="node-channel-row">
+                <dt>SSH 通道</dt>
+                <dd>
+                  <StatusBadge :tone="selectedNode.ssh_verified_at ? 'success' : selectedNode.control_link_online ? 'neutral' : 'warning'">{{ selectedNode.ssh_verified_at ? '已验证' : selectedNode.control_link_online ? '备用' : '待验证' }}</StatusBadge>
+                  <span class="node-channel-meta">{{ sshDescription(selectedNode) }}</span>
+                </dd>
+              </div>
+              <div class="node-channel-row">
+                <dt>可信计量</dt>
+                <dd>
+                  <StatusBadge :tone="selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? 'success' : 'neutral'">{{ selectedNode.traffic_secret_prefix && !selectedNode.traffic_secret_revoked_at ? '已配置' : '未配置' }}</StatusBadge>
+                  <span v-if="selectedNode.traffic_secret_prefix" class="node-channel-meta mono">{{ selectedNode.traffic_secret_prefix }}…</span>
+                </dd>
+              </div>
+            </dl>
+            <details class="node-technical-details node-overview-extra">
+              <summary>统计观察与遥测详情</summary>
+              <NodeCounterObservation :observation="selectedNode.observation" />
+              <dl v-if="selectedNode.control_link" class="node-properties control-link-telemetry" data-testid="control-link-telemetry">
+                <div><dt>链路阶段</dt><dd class="mono">{{ selectedNode.control_link.phase || '—' }}</dd></div>
+                <div><dt>协议方案</dt><dd class="mono">{{ selectedNode.control_link.active_scheme || '—' }}</dd></div>
+                <div><dt>已连地址</dt><dd class="mono">{{ selectedNode.control_link.connected_url || '—' }}</dd></div>
+                <div><dt>建连时间</dt><dd><TimeBadge v-if="selectedNode.control_link.connected_since_unix_ms" :value="new Date(selectedNode.control_link.connected_since_unix_ms).toISOString()" /><span v-else>—</span></dd></div>
+                <div><dt>建连尝试 / 成功</dt><dd>{{ formatNumber(selectedNode.control_link.connect_attempts) }} / {{ formatNumber(selectedNode.control_link.successful_connects) }}</dd></div>
+                <div><dt>断连 / 连续失败</dt><dd>{{ formatNumber(selectedNode.control_link.disconnects) }} / {{ formatNumber(selectedNode.control_link.consecutive_failures) }}</dd></div>
+                <div><dt>事件订阅</dt><dd class="mono">{{ formatControlLinkSubscription(selectedNode.control_link.active_subscription) }}</dd></div>
+                <div><dt>重连退避</dt><dd>{{ selectedNode.control_link.next_backoff_ms != null ? `${selectedNode.control_link.next_backoff_ms} ms` : '—' }}</dd></div>
+                <div v-if="selectedNode.control_link.last_error" style="grid-column:1/-1"><dt>最近错误</dt><dd class="node-exception">{{ controlLinkErrorLabel(selectedNode.control_link.last_error) }}</dd></div>
+              </dl>
+            </details>
+          </article>
         </section>
 
         <div v-else-if="detailSection === 'kernel'" class="node-maintenance">
@@ -553,7 +646,7 @@ import NodeBootstrapModal from '../components/NodeBootstrapModal.vue'
 import NodeRetirementDialog from '../components/NodeRetirementDialog.vue'
 import type { AdminTask } from '../api/client'
 import NodeLookup from '../components/NodeLookup.vue'
-import NodeSetupGuide from '../components/NodeSetupGuide.vue'
+import Tooltip from '../components/ui/Tooltip.vue'
 import NodeProxyPools from '../components/NodeProxyPools.vue'
 import ProxyPoolSelection from '../components/ProxyPoolSelection.vue'
 import TableText from '../components/TableText.vue'
@@ -608,6 +701,7 @@ import WorkbenchFilterInput from '../components/WorkbenchFilterInput.vue'
 import WorkbenchFilterSelect from '../components/WorkbenchFilterSelect.vue'
 import UiTabs from '../components/UiTabs.vue'
 import UiSection from '../components/UiSection.vue'
+import { shouldOpenRowDetail } from '../utils/rowClick'
 import { useDirtyForm, useFormErrors, useUnsavedChangesGuard } from '../composables/useFormState'
 import RemoteReadStatus from '../components/RemoteReadStatus.vue'
 import { useRemoteResource } from '../composables/useRemoteResource'
@@ -654,6 +748,20 @@ const detailResource = useRemoteResource<AdminNodeDetail | null>({
 })
 const { data: selectedNode } = detailResource
 const detailLoadingID = computed(() => detailResource.loading.value ? selectedNodeID.value : 0)
+const selectedNodeIndex = computed(() => nodes.value.findIndex(item => item.id === selectedNodeID.value))
+const selectedNodePositionLabel = computed(() => selectedNodeIndex.value >= 0 ? `${selectedNodeIndex.value + 1} / ${nodes.value.length}` : '')
+const pageOnlineCount = computed(() => nodes.value.filter(item => item.connector_online).length)
+const pageControlOnlineCount = computed(() => nodes.value.filter(item => item.control_link_online).length)
+const pageAttentionCount = computed(() => nodes.value.filter(item => !item.connector_online || !item.control_link_online || item.runtime_health?.status === 'error' || item.runtime_health?.status === 'degraded').length)
+const pageTotalTrafficBytes = computed(() => nodes.value.reduce((sum, item) => sum + (item.traffic_usage?.used_bytes || 0), 0))
+function onNodeRowClick(node: AdminNodeListItem, event: MouseEvent) {
+  if (!shouldOpenRowDetail(event)) return
+  void selectNode(node)
+}
+function stepSelectedNode(delta: number) {
+  const next = nodes.value[selectedNodeIndex.value + delta]
+  if (next) void selectNode(next, detailSection.value)
+}
 function openNodeDetail(id: number) {
   if (selectedNodeID.value !== id) { detailResource.reset(); selectedNodeID.value = id }
   if (id) return detailResource.load()
@@ -1241,7 +1349,7 @@ async function downloadCleanupScript() {
  } catch(cause:any) { detailError.value=cause?.response?.data?.message||'清理脚本下载失败。' }
 }
 const retirementOpen = ref(false), retirementTarget = ref<{ id: number; name: string } | null>(null)
-async function removeNode(node: AdminNodeDetail) { retirementTarget.value = node; retirementOpen.value = true; await syncURL(true) }
+async function removeNode(node: Pick<AdminNodeListItem, 'id' | 'name'>) { retirementTarget.value = node; retirementOpen.value = true; await syncURL(true) }
 async function closeRetirement() { retirementOpen.value = false; await syncURL(true) }
 watch(() => route.query.deletion ?? route.query.retirement, value => {
   const id = Number(value)
@@ -1297,6 +1405,38 @@ async function create() {
       openSSH(selectedNode.value)
     }
   } catch (e: any) { await createErrors.applyApiError(e, '节点登记失败，请检查表单内容。', createFormElement, nodeCreateFieldMap) } finally { saving.value = false }
+}
+const openingEditID = ref(0)
+const openingTerminalID = ref(0)
+async function openEditFromList(node: AdminNodeListItem) {
+  if (openingEditID.value) return
+  openingEditID.value = node.id
+  error.value = ''
+  try {
+    const detail = await fetchNode(node.id)
+    openEdit(detail)
+  } catch (cause: any) {
+    error.value = cause?.response?.data?.message || '无法加载服务器信息，请重试。'
+  } finally {
+    openingEditID.value = 0
+  }
+}
+async function openTerminalFromList(node: AdminNodeListItem) {
+  if (openingTerminalID.value) return
+  openingTerminalID.value = node.id
+  error.value = ''
+  try {
+    const detail = await fetchNode(node.id)
+    if (!detail.ssh_host || !detail.ssh_user) {
+      openSSH(detail)
+      return
+    }
+    openTerminal(detail)
+  } catch (cause: any) {
+    error.value = cause?.response?.data?.message || '无法加载 SSH 连接配置，请重试。'
+  } finally {
+    openingTerminalID.value = 0
+  }
 }
 function openEdit(node: any) { assetEditorGeneration++; originalAssetBaseline.value = nodeAssetBaseline(node); assetDraftConflict.value = false; Object.assign(editForm, { id: node.id, name: node.name, region: node.region || '', address: node.address || '', remark: node.remark || '', lifecycle_status: node.lifecycle_status || 'active', is_enabled: Boolean(node.is_enabled) }); editErrors.clear(); editState.markClean(); editOpen.value = true }
 async function saveNode() {
@@ -1508,7 +1648,17 @@ onBeforeUnmount(stopKernelPolling)
 </script>
 
 <style scoped>
+:deep(.workbench-table) { table-layout: auto; }
+:deep(.workbench-table th:nth-child(2)), :deep(.workbench-table td:nth-child(2)) { width: 22%; min-width: 200px; }
+:deep(.workbench-table th:nth-child(3)), :deep(.workbench-table td:nth-child(3)) { width: 9%; min-width: 78px; white-space: nowrap; }
+:deep(.workbench-table th:nth-child(4)), :deep(.workbench-table td:nth-child(4)) { width: 18%; min-width: 196px; white-space: nowrap; }
+:deep(.workbench-table th:nth-child(5)), :deep(.workbench-table td:nth-child(5)) { width: 18%; min-width: 170px; }
+:deep(.workbench-table th:nth-child(6)), :deep(.workbench-table td:nth-child(6)) { width: 8%; min-width: 74px; }
+:deep(.workbench-table th:nth-child(7)), :deep(.workbench-table td:nth-child(7)) { width: 10%; min-width: 96px; }
+:deep(.workbench-table th:nth-child(8)), :deep(.workbench-table td:nth-child(8)) { width: 9%; min-width: 88px; white-space: nowrap; }
+:deep(.workbench-table tbody tr.clickable-row) { cursor: pointer; }
 :deep(.workbench-table tbody tr.selected) { background: var(--surface-selected); }
+.nodes-header-summary { font-variant-numeric: tabular-nums; }
 .numeric-column { text-align: right; font-variant-numeric: tabular-nums; }
 .node-name-line { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .node-signal-strip { display: inline-flex; align-items: center; gap: 6px; }
@@ -1542,18 +1692,82 @@ onBeforeUnmount(stopKernelPolling)
 .node-kernel-dot.is-neutral { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
 .kernel-list-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kernel-list-version { display: inline-block; max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
-.node-detail { min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 20px; container-type: inline-size; }
+.node-detail { min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; container-type: inline-size; }
 .node-detail-toolbar,.node-summary-main,.node-actions,.credential-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.node-detail-toolbar { justify-content: space-between; }
-.node-summary-main { flex-wrap: wrap; gap: 12px; }
+.node-detail-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.node-summary-main { flex-wrap: wrap; gap: 10px; }
 .node-remark { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.node-actions { flex: none; }
-.node-health-strip { display: grid; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); overflow: hidden; }
-.node-health-strip > * + * { border-top: 1px solid var(--border); }
-.node-traffic-fact { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; margin: 0; padding: 11px 4px; }
-.node-traffic-fact dt { font-weight: 600; }
-.node-traffic-fact dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.node-traffic-fact .node-traffic-reset-time { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 12px; }
+.node-actions { flex: none; flex-wrap: wrap; gap: 6px; }
+.node-overview-stack { display: grid; gap: 14px; min-width: 0; }
+.node-overview-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
+  background: var(--card);
+  overflow: hidden;
+}
+.node-kpi-item {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 13px 14px;
+}
+.node-kpi-item + .node-kpi-item { border-left: 1px dashed var(--line-subtle); }
+.node-kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 30px; }
+.node-kpi-label { color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+.node-kpi-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-kpi-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--subtle); }
+.node-kpi-dot.is-online { background: var(--success-bright); }
+.node-kpi-dot.is-warn { background: var(--warning-bright); }
+.node-kpi-sub { color: var(--muted-foreground); font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-overview-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
+  background: var(--card);
+  min-width: 0;
+}
+.node-overview-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.node-overview-card-header strong { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.node-overview-card-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.node-overview-card-meta { color: var(--muted-foreground); font-size: 12px; }
+.node-overview-note { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.node-channel-list { display: grid; margin: 0; }
+.node-channel-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+}
+.node-channel-row + .node-channel-row { border-top: 1px dashed var(--line-subtle); }
+.node-channel-row dt { color: var(--muted-foreground); font-size: 12px; }
+.node-channel-row dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.node-channel-meta { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.node-overview-extra { padding-top: 8px; border-top: 1px dashed var(--line-subtle); }
 .node-maintenance { display: grid; gap: 20px; min-width: 0; }
 .kernel-body { display: grid; gap: 16px; min-width: 0; }
 .node-properties { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px 24px; margin: 0; }
@@ -1572,36 +1786,29 @@ onBeforeUnmount(stopKernelPolling)
 .node-technical-details p { margin: 12px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .kernel-history { display: grid; }
 .kernel-history > div { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: 10px; padding: 12px 0; }
-.kernel-history > div + div { border-top: 1px solid var(--border); }
+.kernel-history > div + div { border-top: 1px dashed var(--line-subtle); }
 .kernel-history strong { font-size: 13px; font-weight: 500; }
 .kernel-history p { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.credential-workspace { display: grid; gap: 0; padding: 0 20px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
-.credential-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 18px 0; min-width: 0; }
-.credential-row + .credential-row { border-top: 1px solid var(--border); }
+.credential-workspace { display: grid; gap: 0; padding: 0 16px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
+.credential-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 0; min-width: 0; }
+.credential-row + .credential-row { border-top: 1px dashed var(--line-subtle); }
 .credential-identity { display: grid; gap: 5px; flex: 1 1 160px; min-width: 0; }
 .credential-identity h2 { margin: 0; font-size: 14px; font-weight: 500; }
 .credential-identity code,.credential-identity > span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.node-connection-details { padding: 16px 20px; }
-.node-runtime-health-card { grid-column: 1 / -1; display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
-.node-runtime-health-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.node-runtime-health-header strong { font-size: 14px; font-weight: 600; color: var(--text-strong); }
-.node-runtime-health-summary { margin: 4px 0 0; font-size: 13px; color: var(--text-body); }
-.node-runtime-health-actions { display: flex; align-items: center; gap: 8px; }
-.node-runtime-health-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
-.node-runtime-health-facts > div { display: grid; gap: 3px; }
-.node-runtime-health-facts dt { font-size: 11px; color: var(--muted); }
-.node-runtime-health-facts dd { margin: 0; font-size: 12px; color: var(--text-strong); overflow-wrap: anywhere; }
-.node-runtime-route-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.node-runtime-route-item { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
-.node-runtime-route-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
-.node-runtime-route-head strong { color: var(--text-strong); }
-.node-runtime-route-detail { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--text-secondary); }
-.node-load-summary { display: grid; gap: 14px; padding: 18px 20px; }
-.node-load-summary > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.node-load-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
-.node-load-grid > div { display: grid; gap: 5px; min-width: 0; }
+.node-runtime-route-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.node-runtime-route-item { display: grid; gap: 5px; padding: 9px 0; }
+.node-runtime-route-item + .node-runtime-route-item { border-top: 1px dashed var(--line-subtle); }
+.node-runtime-route-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.node-runtime-route-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.node-runtime-route-head strong { color: var(--foreground); font-size: 13px; font-weight: 500; }
+.node-runtime-route-detail { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); }
+.node-overview-status-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; padding-block: 6px; }
+.node-overview-status-strip > :deep(.status-overview-item + .status-overview-item) { padding-left: 16px; border-left: 1px dashed var(--line-subtle); }
+.node-load-summary { display: grid; gap: 12px; }
+.node-load-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 16px; padding-top: 4px; border-top: 1px dashed var(--line-subtle); }
+.node-load-grid > div { display: grid; gap: 4px; min-width: 0; }
 .node-load-grid span,.node-load-grid small { color: var(--muted); font-size: 12px; }
-.node-load-grid strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.node-load-grid strong { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .node-protocols { overflow: hidden; }
 .node-protocols-header-actions { display: flex; align-items: center; gap: 10px; }
 .node-next-step { grid-column: 1 / -1; }
@@ -1610,10 +1817,18 @@ onBeforeUnmount(stopKernelPolling)
 .count-label { color: var(--muted); font-size: 12px; }
 .secret-card { display: grid; gap: 14px; }
 .kernel-cached-list, .cached-artifact-items { display: grid; gap: 10px; }
-.cached-artifact-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); font-size: 13px; }
+.cached-artifact-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px dashed var(--line-dashed); border-radius: 8px; background: var(--card); font-size: 13px; }
 .cached-sha { font-size: 12px; color: var(--muted); margin-top: 2px; }
+@container (max-width: 560px) {
+  .node-overview-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .node-kpi-item:nth-child(3) { border-left: 0; border-top: 1px dashed var(--line-subtle); }
+  .node-kpi-item:nth-child(4) { border-top: 1px dashed var(--line-subtle); }
+  .node-overview-status-strip { grid-template-columns: 1fr; }
+  .node-overview-status-strip > :deep(.status-overview-item + .status-overview-item) { padding-left: 4px; border-left: 0; border-top: 1px dashed var(--line-subtle); }
+}
 @container (max-width: 480px) {
   .node-load-grid,.node-technical-details .node-properties { grid-template-columns: 1fr; }
+  .node-channel-row { grid-template-columns: 1fr; gap: 4px; }
   .kernel-release-picker { grid-template-columns: 1fr; }
   .kernel-release-picker small { grid-column: 1; }
   .kernel-history > div { grid-template-columns: auto minmax(0,1fr); }

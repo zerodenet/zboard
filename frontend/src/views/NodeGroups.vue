@@ -12,16 +12,24 @@
       <template #filters><WorkbenchFilterBar :active="Boolean(search || enabledFilter || groupID)" :active-count="Number(Boolean(search)) + Number(Boolean(enabledFilter)) + Number(Boolean(groupID))" @clear="clearFilters"><WorkbenchFilterInput v-model="search" label="搜索" field-label="权限组名称或代码" placeholder="名称、代码或说明" @apply="applyFilters" /><UiButton v-if="groupID" variant="ghost" size="sm" type="button" @click="clearGroupFilter">权限组 #{{ groupID }}<UiIcon name="close" /></UiButton><WorkbenchFilterSelect v-model="enabledFilter" label="启用状态" :options="enabledOptions" @apply="applyFilters" /></WorkbenchFilterBar></template>
       <TableSkeleton v-if="loading && !groups.length" label="正在加载权限组" :columns="7" />
       <DataTable v-else-if="groups.length" caption="权限组列表；成员数量直接展示，完整成员仅在编辑时按需加载" :row-count="total" :min-width="900" table-class="group-table" :columns="groupColumns" :rows="groups">
-        <template #cell-name="{ row: group }"><div class="cell-title"><strong>{{ group.name }}</strong><TableText v-if="group.description" :value="group.description" /></div></template>
+        <template #cell-name="{ row: group }"><div class="cell-title"><EntityDetailButton @click="openEdit(group)">{{ group.name }}</EntityDetailButton><TableText v-if="group.description" :value="group.description" /></div></template>
         <template #cell-code="{ row: group }"><TableText class="mono" :value="group.code" /></template>
-        <template #cell-is_enabled="{ row: group }"><StatusBadge :tone="group.is_enabled ? 'success' : 'neutral'">{{ group.is_enabled ? '已启用' : '已停用' }}</StatusBadge></template>
+        <template #cell-is_enabled="{ row: group }">
+          <UiSwitch
+            :model-value="Boolean(group.is_enabled)"
+            :disabled="statusBusy.has(group.id) || Boolean(editingID)"
+            :aria-label="`启用权限组 ${group.name}`"
+            :aria-busy="statusBusy.has(group.id) || undefined"
+            @update:model-value="toggleGroupStatus(group, Boolean($event))"
+          />
+        </template>
         <template #cell-protocol_endpoint_count="{ row: group }"><RouterLink :to="withAdminReturnTo('/admin/protocols', route.fullPath, { group: String(group.id) })">{{ (group.protocol_endpoint_count || 0) + (group.network_entry_count || 0) }} 个服务</RouterLink></template>
         <template #cell-plan_count="{ row: group }">{{ group.plan_count || 0 }}</template>
         <template #cell-updated_at="{ row: group }"><TimeBadge :value="group.updated_at" /></template>
         <template #cell-actions="{ row: group }">
           <div class="group-row-actions">
             <UiButton variant="secondary" size="sm" type="button" :loading="editingID === group.id" :disabled="Boolean(editingID)" @click="openEdit(group)"><UiIcon name="edit" />编辑</UiButton>
-            <UiButton variant="danger" size="sm" type="button" :disabled="Boolean(editingID)" @click="deletingGroup = { id: group.id, name: group.name }">删除</UiButton>
+            <UiButton variant="danger" size="sm" type="button" :disabled="Boolean(editingID)" @click="deletingGroup = { id: group.id, name: group.name }"><UiIcon name="trash" />删除</UiButton>
           </div>
         </template>
       </DataTable>
@@ -44,7 +52,10 @@
             <FormField v-slot="{ controlAttrs }" label="用途说明" name="node-group-description" :error="editorErrors.fields.description"><UiTextarea v-model.trim="form.description" v-bind="controlAttrs" rows="3" maxlength="255" /></FormField>
           </div>
           <FormField v-if="form.id" v-slot="{ controlAttrs }" label="启用权限组" name="node-group-enabled" :error="editorErrors.fields.is_enabled">
-            <UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" />
+            <div class="group-enabled-field">
+              <UiCheckbox v-model="form.is_enabled" v-bind="controlAttrs" />
+              <StatusBadge :tone="form.is_enabled ? 'success' : 'neutral'">{{ form.is_enabled ? '已启用' : '已停用' }}</StatusBadge>
+            </div>
           </FormField>
         </section>
         <section v-if="form.id" class="group-members">
@@ -80,15 +91,17 @@ import type { DataTableColumn } from '../components/DataTable.vue'
 import TableSkeleton from '../components/TableSkeleton.vue'
 import DataWorkbench from '../components/DataWorkbench.vue'
 import EmptyState from '../components/EmptyState.vue'
+import EntityDetailButton from '../components/EntityDetailButton.vue'
 import UnifiedServiceMultiLookup from '../components/UnifiedServiceMultiLookup.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageAlert from '../components/PageAlert.vue'
-import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import StatusBadge from '../components/StatusBadge.vue'
+import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import TablePager from '../components/TablePager.vue'
 import TransientFeedback from '../components/TransientFeedback.vue'
 import UiIcon from '../components/UiIcon.vue'
+import UiSwitch from '../components/UiSwitch.vue'
 import WorkbenchFilterBar from '../components/WorkbenchFilterBar.vue'
 import WorkbenchFilterInput from '../components/WorkbenchFilterInput.vue'
 import WorkbenchFilterSelect from '../components/WorkbenchFilterSelect.vue'
@@ -121,6 +134,7 @@ const limit = ref(allowedPageSizes.includes(initialLimit) ? initialLimit : 50)
 const offset = ref((Math.max(1, Number(route.query.page) || 1) - 1) * limit.value)
 const saving = ref(false), editorOpen = ref(false)
 const editingID = ref(0)
+const statusBusy = reactive(new Set<number>())
 const deletingGroup = ref<{ id: number; name: string } | null>(null)
 const message = ref('')
 const formElement = ref<HTMLElement | null>(null)
@@ -190,6 +204,31 @@ async function clearGroupFilter() { groupID.value = 0; await applyFilters() }
 async function clearFilters() { groupID.value = 0; search.value = ''; enabledFilter.value = ''; await applyFilters() }
 async function changePage(value: { offset: number; limit: number }) { offset.value = value.offset; limit.value = value.limit; await syncURL(); await refresh() }
 function openCreate() { groupEditorGeneration++; Object.assign(form, emptyForm()); originalEndpointIDs.value = []; originalEntryIDs.value = []; revisionConflict.value = false; originalGroupBaseline.value = ''; optionalFieldsOpen.value = false; editorState.markClean(); editorErrors.clear(); editorOpen.value = true }
+async function toggleGroupStatus(group: NodeGroupSummary, enabled: boolean) {
+  if (statusBusy.has(group.id) || editingID.value) return
+  statusBusy.add(group.id)
+  error.value = ''
+  message.value = ''
+  try {
+    const detail = await fetchNodeGroupDetail(group.id)
+    const result = await updateNodeGroup(group.id, {
+      name: detail.name,
+      code: detail.code,
+      description: detail.description || '',
+      is_enabled: enabled,
+      expected_revision: detail.revision,
+      protocol_endpoint_ids: [...(detail.protocol_endpoint_ids || [])],
+      network_entry_ids: [...(detail.network_entry_ids || [])],
+    })
+    if (result.reconcile_task) trackAdminTask(result.reconcile_task)
+    message.value = `权限组「${group.name}」已${enabled ? '启用' : '停用'}。`
+    await refresh()
+  } catch (cause: any) {
+    error.value = cause?.response?.data?.message || '权限组状态更新失败，请重试。'
+  } finally {
+    statusBusy.delete(group.id)
+  }
+}
 async function openEdit(group: NodeGroupSummary) {
   if (editingID.value) return
   groupEditorGeneration++
@@ -304,13 +343,14 @@ onMounted(refresh)
 
 <style scoped>
 .group-row-actions { display: inline-flex; align-items: center; gap: 6px; }
+.group-enabled-field { display: inline-flex; align-items: center; gap: 10px; }
 :deep(.group-table code) { color: var(--code-text); background: var(--code-soft); padding: 3px 6px; border-radius: 5px; }
 .group-editor { display: grid; grid-template-columns: minmax(280px,.7fr) minmax(0,1.3fr); gap: 20px; }
 .group-fields, .group-optional-fields, .group-members { display: grid; align-content: start; gap: 14px; min-width: 0; }
 .group-optional-toggle { justify-self: start; }
-.group-members { padding-inline-start: 20px; border-inline-start: 1px solid var(--line); }
+.group-members { padding-inline-start: 20px; border-inline-start: 1px dashed var(--line-dashed); }
 @media (max-width: 850px) {
   .group-editor { grid-template-columns: 1fr; }
-  .group-members { padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
+  .group-members { padding: 16px 0 0; border-inline-start: 0; border-top: 1px dashed var(--line-dashed); }
 }
 </style>

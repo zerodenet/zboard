@@ -82,10 +82,10 @@ const ariaLabel = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
-  margin: -2px -6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -93,8 +93,7 @@ const ariaLabel = computed(() => {
   white-space: nowrap;
 }
 .time-badge-trigger:hover {
-  background: var(--surface-hover);
-  border-color: var(--border);
+  background: var(--muted-surface);
 }
 .time-badge-trigger:focus-visible {
   outline: 2px solid var(--ring);

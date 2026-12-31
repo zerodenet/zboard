@@ -788,7 +788,7 @@ async function submitOrder() {
 </script>
 
 <style scoped>
-.commerce-existing-subscriptions { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+.commerce-existing-subscriptions { min-width: 0; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
 .commerce-existing-subscriptions > summary { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 12px 16px; cursor: pointer; list-style: none; font-size: 13px; }
 .commerce-existing-subscriptions > summary::-webkit-details-marker { display: none; }
 .existing-subscriptions-label { flex: none; font-weight: 600; }

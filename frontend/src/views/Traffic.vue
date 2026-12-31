@@ -3,8 +3,8 @@
     <PageHeader title="流量与对账">
       <template #actions><PageRefreshButton label="刷新流量与对账" :loading="loading" @click="load" /></template>
     </PageHeader>
-    <UiTabs :model-value="section" label="流量视图" :items="[{ value: 'summary', label: '统计概览' }, { value: 'details', label: '明细与对账' }]" @update:model-value="changeSection" />
-    <WorkbenchFilterBar :active="hasFilters" :active-count="[filters.userId, filters.nodeId, filters.subscriptionId, filters.protocolEndpointId].filter(Boolean).length" :advanced-count="[filters.subscriptionId, filters.protocolEndpointId, bucket !== 'hour' ? 'bucket' : ''].filter(Boolean).length" :loading="loading" @clear="clearFilters">
+    <UiTabs :model-value="section" label="流量视图" :items="[{ value: 'summary', label: '统计概览' }, { value: 'details', label: '用量明细' }, { value: 'reconciliation', label: '流量对账' }]" @update:model-value="changeSection" />
+    <WorkbenchFilterBar v-if="section !== 'reconciliation'" :active="hasFilters" :active-count="[filters.userId, filters.nodeId, filters.subscriptionId, filters.protocolEndpointId].filter(Boolean).length" :advanced-count="[filters.subscriptionId, filters.protocolEndpointId, bucket !== 'hour' ? 'bucket' : ''].filter(Boolean).length" :loading="loading" @clear="clearFilters">
       <WorkbenchEntityFilter v-model="filters.userId" kind="user" label="用户" @apply="applyFilters" />
       <WorkbenchEntityFilter v-model="filters.nodeId" kind="node" label="服务器" @apply="applyFilters" />
       <WorkbenchFilterDate v-model:from="from" v-model:to="to" label="记录日期" @apply="applyFilters" />
@@ -14,25 +14,17 @@
         <WorkbenchFilterSelect v-model="bucket" label="汇总粒度" :options="bucketOptions" @apply="applyFilters" />
       </template>
     </WorkbenchFilterBar>
-    <TrafficBreakdown v-if="section === 'summary'" v-bind="breakdownScope" :dimension="dimension" :refresh-token="refreshToken" @update:dimension="changeDimension" @drilldown="drilldown" />
-    <template v-if="section === 'details'">
-    <TransientFeedback :error="referenceError" error-title="关联对象名称加载失败" />
-    <UiButton v-if="referenceError" variant="secondary" @click="referenceResource.load()">重试关联名称</UiButton>
+    <WorkbenchFilterBar v-else :active="hasReconciliationFilters" :active-count="[filters.userId, filters.subscriptionId, reconciliationMode !== 'issues' ? 'mode' : ''].filter(Boolean).length" :loading="reconciliationLoading" @clear="clearReconciliationFilters">
+      <WorkbenchEntityFilter v-model="filters.userId" kind="user" label="用户" @apply="applyFilters" />
+      <WorkbenchEntityFilter v-model="filters.subscriptionId" kind="subscription" label="订阅" @apply="applyFilters" />
+      <WorkbenchFilterSelect v-model="reconciliationMode" label="对账范围" :options="reconciliationOptions" empty-value="issues" @apply="applyReconciliationMode" />
+    </WorkbenchFilterBar>
 
-    <PageAlert v-if="statisticsError" tone="danger" title="流量区间统计加载失败">{{ statisticsError }} <UiButton variant="secondary" @click="recordStatistics.load()">重试区间统计</UiButton></PageAlert>
-    <p v-else-if="statisticsLoading" role="status">正在计算流量区间统计…</p>
-    <p v-if="statisticsReady && statisticsData" class="muted">区间统计时间：<TimeBadge :value="statisticsData.as_of" />（翻页不刷新统计）<UiButton variant="ghost" size="sm" :disabled="statisticsLoading" @click="recordStatistics.load()">刷新区间统计</UiButton></p>
-
-    <UiMetricStrip class="traffic-summary">
-      <MetricCard label="聚合明细" :value="statisticsReady && !statisticsData?.history?.expired ? formatNumber(recordTotal || 0) : '—'" icon="activity" tone="info" :meta="`当前时间范围内的${bucketLabel}聚合结果`" />
-      <MetricCard label="原始流量" :value="statisticsReady && !statisticsData?.history?.expired ? formatBytes(recordAggregates.raw_bytes || 0) : '—'" icon="database" tone="info" meta="不受当前游标页影响" />
-      <MetricCard label="计费流量" :value="statisticsReady && !statisticsData?.history?.expired ? formatBytes(recordAggregates.used_bytes || 0) : '—'" icon="billing" tone="info" icon-tone="warning" meta="已应用实际计费倍率" />
-      <MetricCard label="关联订阅" :value="statisticsReady && !statisticsData?.history?.expired ? formatNumber(recordAggregates.subscription_count || 0) : '—'" icon="plans" tone="info" icon-tone="success" :meta="statisticsReady ? `${formatNumber(recordAggregates.user_count || 0)} 个用户 · ${formatNumber(recordAggregates.node_count || 0)} 个节点` : '区间统计尚未就绪'" />
-    </UiMetricStrip>
-    </template>
+    <template v-if="section === 'summary'">
+    <TrafficBreakdown v-bind="breakdownScope" :dimension="dimension" :refresh-token="refreshToken" @update:dimension="changeDimension" @drilldown="drilldown" />
 
     <PageAlert v-if="trendError" tone="danger" title="流量趋势加载失败">{{ trendError }} <UiButton variant="secondary" @click="trendResource.load()">重试趋势</UiButton></PageAlert>
-    <TrafficHistoryCoverageHint :history="trafficTrend.history || recordTable.history.value" />
+    <TrafficHistoryCoverageHint :history="trafficTrend.history" />
     <TrafficObservabilityChart v-if="!trendError || trendSnapshotAvailable"
       :points="trafficTrend.points"
       :loading="trendLoading || !trendLoaded"
@@ -46,11 +38,27 @@
     />
 
     <PageAlert v-if="nodeSeriesError" tone="danger" title="节点流量排行加载失败">{{ nodeSeriesError }} <UiButton variant="secondary" @click="nodeSeriesResource.load()">重试节点流量</UiButton></PageAlert>
-    <NodeTrafficChart v-else :data="nodeSeries" :loading="nodeSeriesLoading || !nodeSeriesLoaded" show-ranking />
+    <NodeTrafficChart v-else :data="nodeSeries" :loading="nodeSeriesLoading || !nodeSeriesLoaded" :show-ranking="false" />
+    </template>
 
     <template v-if="section === 'details'">
+    <TransientFeedback :error="referenceError" error-title="关联对象名称加载失败" />
+    <UiButton v-if="referenceError" variant="secondary" @click="referenceResource.load()">重试关联名称</UiButton>
+
+    <PageAlert v-if="statisticsError" tone="danger" title="流量区间统计加载失败">{{ statisticsError }} <UiButton variant="secondary" @click="recordStatistics.load()">重试区间统计</UiButton></PageAlert>
+    <p v-else-if="statisticsLoading" role="status">正在计算流量区间统计…</p>
+    <p v-if="statisticsReady && statisticsData" class="muted">区间统计时间：<TimeBadge :value="statisticsData.as_of" />（翻页不刷新统计）<UiButton variant="ghost" size="sm" :disabled="statisticsLoading" @click="recordStatistics.load()">刷新区间统计</UiButton></p>
+
+    <TrafficHistoryCoverageHint :history="recordTable.history.value" />
+    <UiMetricStrip class="traffic-summary">
+      <MetricCard label="聚合明细" :value="statisticsReady && !statisticsData?.history?.expired ? formatNumber(recordTotal || 0) : '—'" icon="activity" tone="info" :meta="`当前时间范围内的${bucketLabel}聚合结果`" />
+      <MetricCard label="原始流量" :value="statisticsReady && !statisticsData?.history?.expired ? formatBytes(recordAggregates.raw_bytes || 0) : '—'" icon="database" tone="info" meta="不受当前游标页影响" />
+      <MetricCard label="计费流量" :value="statisticsReady && !statisticsData?.history?.expired ? formatBytes(recordAggregates.used_bytes || 0) : '—'" icon="billing" tone="info" icon-tone="warning" meta="已应用实际计费倍率" />
+      <MetricCard label="关联订阅" :value="statisticsReady && !statisticsData?.history?.expired ? formatNumber(recordAggregates.subscription_count || 0) : '—'" icon="plans" tone="info" icon-tone="success" :meta="statisticsReady ? `${formatNumber(recordAggregates.user_count || 0)} 个用户 · ${formatNumber(recordAggregates.node_count || 0)} 个节点` : '区间统计尚未就绪'" />
+    </UiMetricStrip>
+
     <DataWorkbench :total="recordTotal" :loading="recordLoading" :refreshing="recordRefreshing">
-      <template #actions><div class="workbench-actions"><UiButton variant="ghost" size="sm" type="button" @click="showYesterday">查看昨日</UiButton><span class="workbench-note">默认跨全部用户按节点统计；用户筛选仅在需要下钻时使用</span></div></template>
+      <template #actions><div class="workbench-actions"><UiButton variant="ghost" size="sm" type="button" @click="showYesterday">查看昨日</UiButton></div></template>
 
       <PageAlert v-if="recordError" tone="danger" title="流量记录加载失败">{{ recordError }} <UiButton variant="secondary" @click="loadRecords()">重试记录</UiButton></PageAlert>
       <p v-if="recordLoading && !records.length" role="status">正在加载流量记录…</p>
@@ -91,21 +99,24 @@
       <EmptyState v-else-if="recordsLoaded && !recordLoading && !recordError" icon="activity" title="没有流量使用明细" description="当前筛选范围内没有可汇总的计费记录。" />
       <template #footer><CursorPager :count="records.length" :total="recordTotal" :limit="recordLimit" :loading="recordLoading" :has-previous="Boolean(recordPreviousCursor)" :has-next="Boolean(recordNextCursor)" @previous="changeRecordCursor(recordPreviousCursor)" @next="changeRecordCursor(recordNextCursor)" @limit="changeRecordLimit" /></template>
     </DataWorkbench>
+    </template>
+
+    <template v-if="section === 'reconciliation'">
+    <TransientFeedback :error="referenceError" error-title="关联对象名称加载失败" />
+    <UiButton v-if="referenceError" variant="secondary" @click="referenceResource.load()">重试关联名称</UiButton>
 
     <UiMetricStrip class="reconciliation-summary">
       <MetricCard label="对账订阅" :value="reconciliationLoaded && !reconciliationError ? formatNumber(reconciliationAggregates.subscription_count || 0) : '—'" icon="plans" tone="info" :meta="`订阅 ${formatBytes(reconciliationAggregates.flow_used || 0)} · 记录 ${formatBytes(reconciliationAggregates.recorded_bytes || 0)}`" />
       <MetricCard label="一致" :value="reconciliationLoaded && !reconciliationError ? formatNumber(reconciliationAggregates.matched_count || 0) : '—'" icon="check" tone="success" icon-tone="success" meta="订阅累计与记录汇总完全一致" />
       <MetricCard label="缺少记录" :value="reconciliationLoaded && !reconciliationError ? formatNumber(reconciliationAggregates.missing_records_count || 0) : '—'" icon="alert" :status="reconciliationAggregates.missing_records_count > 0 ? '需核查' : undefined" tone="warning" icon-tone="warning" :meta="`差额 ${formatBytes(reconciliationAggregates.missing_bytes || 0)}`" />
-      <MetricCard label="记录超额" :value="reconciliationLoaded && !reconciliationError ? formatNumber(reconciliationAggregates.over_recorded_count || 0) : '—'" icon="alert" status="需核查" tone="danger" icon-tone="danger" :meta="`超额 ${formatBytes(reconciliationAggregates.over_recorded_bytes || 0)}`" />
+      <MetricCard label="记录超额" :value="reconciliationLoaded && !reconciliationError ? formatNumber(reconciliationAggregates.over_recorded_count || 0) : '—'" icon="alert" :status="reconciliationAggregates.over_recorded_count > 0 ? '需核查' : undefined" tone="danger" icon-tone="danger" :meta="`超额 ${formatBytes(reconciliationAggregates.over_recorded_bytes || 0)}`" />
     </UiMetricStrip>
 
     <DataWorkbench class="reconciliation-workbench" :total="reconciliationLoaded ? reconciliationTotal : undefined" :loading="reconciliationLoading" :refreshing="reconciliationRefreshing">
-      <template #filters><WorkbenchFilterBar :active="reconciliationMode !== 'issues'" @clear="reconciliationMode = 'issues'; applyReconciliationMode()"><WorkbenchFilterSelect v-model="reconciliationMode" label="对账范围" :options="reconciliationOptions" empty-value="issues" @apply="applyReconciliationMode" /></WorkbenchFilterBar></template>
-      <template #actions><span class="workbench-note">汇总不受“仅异常/全部结果”和当前页影响；节点、日期和汇总粒度只作用于上方记录表</span></template>
       <PageAlert v-if="reconciliationError" tone="danger" title="流量对账加载失败">{{ reconciliationError }} <UiButton variant="secondary" @click="loadReconciliation()">重试对账</UiButton></PageAlert>
       <p v-if="reconciliationLoading && !reconciliation.length" role="status">正在加载对账结果…</p>
       <TableSkeleton v-if="reconciliationLoading && !reconciliation.length" label="正在加载对账结果" :columns="8" />
-      <DataTable v-else-if="reconciliation.length" caption="订阅流量对账结果" :row-count="reconciliationTotal" :min-width="1200" table-class="reconciliation-table">
+      <DataTable v-else-if="reconciliation.length" caption="订阅流量对账结果" :row-count="reconciliationTotal" :min-width="960" table-class="reconciliation-table">
         <thead>
           <tr>
             <th class="table-primary-column">订阅</th>
@@ -186,8 +197,15 @@ import { preserveAdminReturnTo, withAdminReturnTo } from '../utils/navigation'
 const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
+type TrafficSection = 'summary' | 'details' | 'reconciliation'
+function normalizeSection(query: typeof route.query): TrafficSection {
+  if (query.section === 'reconciliation') return 'reconciliation'
+  if (query.section === 'details' || query.cursor) return 'details'
+  if (query.section !== 'summary' && (query.reconciliation || query.reconciliation_page || query.reconciliation_limit)) return 'reconciliation'
+  return 'summary'
+}
 const filters = reactive({ userId: String(route.query.user_id || ''), nodeId: String(route.query.node_id || ''), subscriptionId: String(route.query.subscription_id || ''), protocolEndpointId: String(route.query.protocol_endpoint_id || '') })
-const section = ref(route.query.section === 'details' || route.query.cursor ? 'details' : 'summary')
+const section = ref<TrafficSection>(normalizeSection(route.query))
 const refreshToken = ref(0)
 const dimension = ref<TrafficDimension>(normalizeDimension(route.query.dimension))
 const breakdownScope = computed(() => ({
@@ -235,6 +253,7 @@ const { data: trafficTrend, loading: trendLoading, error: trendError, loaded: tr
   snapshotAvailable: trendSnapshotAvailable, projectionPending: trendProjectionPending } = trendResource
 const { data: nodeSeries, loading: nodeSeriesLoading, error: nodeSeriesError, loaded: nodeSeriesLoaded } = nodeSeriesResource
 const hasFilters = computed(() => Boolean(filters.userId || filters.nodeId || filters.subscriptionId || filters.protocolEndpointId || bucket.value !== 'hour'))
+const hasReconciliationFilters = computed(() => Boolean(filters.userId || filters.subscriptionId || reconciliationMode.value !== 'issues'))
 const reconciliationOptions = [{ label: '仅异常', value: 'issues' }, { label: '全部结果', value: 'all' }]
 const recordTable = useTrafficUsageTable(() => ({ ...queryParams(), bucket: bucket.value, cursor: recordCursor.value || undefined, from: from.value, to: to.value, limit: recordLimit.value }), true)
 const reconciliationTable = useRemoteTable<TrafficReconciliationItem, TrafficReconciliationAggregates>({
@@ -295,21 +314,47 @@ const loadReconciliationQuery = keyedLoad(() => JSON.stringify([filters.userId, 
 const loadTrendQuery = keyedLoad(trendKey, trendResource)
 const loadNodeQuery = keyedLoad(() => JSON.stringify([trendKey(), chartBucket()]), nodeSeriesResource)
 
+function resetInactiveSections(target: TrafficSection) {
+  if (target !== 'summary') {
+    trendResource.reset()
+    nodeSeriesResource.reset()
+  }
+  if (target !== 'details') {
+    recordCursor.value = ''
+    recordTable.reset()
+    recordStatistics.reset()
+  }
+  if (target !== 'reconciliation') {
+    reconciliationTable.reset()
+  }
+  if (target === 'summary') {
+    referenceResource.reset()
+  }
+}
+
 async function loadChanged(force = false) {
-  await Promise.all([...(section.value === 'details' ? [loadRecordQuery(force), recordTable.loadStatistics(force), loadReconciliationQuery(force)] : []), loadTrendQuery(force), loadNodeQuery(force)])
+  if (section.value === 'summary') {
+    await Promise.all([loadTrendQuery(force), loadNodeQuery(force)])
+    return
+  }
+  if (section.value === 'details') {
+    await Promise.all([loadRecordQuery(force), recordTable.loadStatistics(force)])
+    return
+  }
+  await loadReconciliationQuery(force)
 }
 async function load() {
   refreshToken.value++
-  if (records.value.length || reconciliation.value.length) void referenceResource.load()
+  if ((section.value === 'details' && records.value.length) || (section.value === 'reconciliation' && reconciliation.value.length)) {
+    void referenceResource.load()
+  }
   await loadChanged(true)
 }
 async function changeDimension(value: TrafficDimension) { dimension.value = normalizeDimension(value); await syncURL() }
 async function changeSection(value: string) {
-  section.value = value === 'details' ? 'details' : 'summary'
-  if (section.value === 'summary') {
-    recordCursor.value = ''
-    recordTable.reset(); recordStatistics.reset(); reconciliationTable.reset(); referenceResource.reset()
-  }
+  const next: TrafficSection = value === 'details' || value === 'reconciliation' ? value : 'summary'
+  section.value = next
+  resetInactiveSections(next)
   await syncURL()
   await loadChanged(true)
 }
@@ -318,7 +363,10 @@ async function drilldown(dimension: TrafficDimension, id: number, details: boole
   const field = ({ user: 'userId', node: 'nodeId', subscription: 'subscriptionId', protocol_endpoint: 'protocolEndpointId' } as const)[dimension]
   filters[field] = String(id)
   const enteringDetails = details && section.value !== 'details'
-  if (details) section.value = 'details'
+  if (details) {
+    section.value = 'details'
+    resetInactiveSections('details')
+  }
   normalizeRange(); recordCursor.value = ''; reconciliationOffset.value = 0
   await syncURL()
   await loadChanged(enteringDetails)
@@ -327,7 +375,7 @@ async function syncURL(replace = false) {
   const reconciliationPage = Math.floor(reconciliationOffset.value / reconciliationLimit.value) + 1
   const location = { query: {
     ...preserveAdminReturnTo(route.query.return_to),
-    ...(section.value === 'details' ? { section: 'details' } : {}),
+    ...(section.value !== 'summary' ? { section: section.value } : {}),
     ...(dimension.value !== 'user' ? { dimension: dimension.value } : {}),
     ...(filters.userId ? { user_id: filters.userId } : {}), ...(filters.nodeId ? { node_id: filters.nodeId } : {}), ...(filters.subscriptionId ? { subscription_id: filters.subscriptionId } : {}), ...(filters.protocolEndpointId ? { protocol_endpoint_id: filters.protocolEndpointId } : {}),
     ...(bucket.value !== 'hour' ? { bucket: bucket.value } : {}),
@@ -338,6 +386,7 @@ async function syncURL(replace = false) {
 function normalizeRange() { const range = resolveHistoryRange({ from: from.value, to: to.value }, 7); from.value = range.from; to.value = range.to }
 async function applyFilters() { normalizeRange(); recordCursor.value = ''; reconciliationOffset.value = 0; await syncURL(); await loadChanged() }
 async function clearFilters() { Object.assign(filters, { userId: '', nodeId: '', subscriptionId: '', protocolEndpointId: '' }); bucket.value = 'hour'; recordCursor.value = ''; reconciliationOffset.value = 0; await syncURL(); await loadChanged() }
+async function clearReconciliationFilters() { filters.userId = ''; filters.subscriptionId = ''; reconciliationMode.value = 'issues'; reconciliationOffset.value = 0; await syncURL(); await loadChanged() }
 async function showYesterday() {
   const yesterday = new Date()
   yesterday.setUTCDate(yesterday.getUTCDate() - 1)
@@ -356,18 +405,18 @@ async function changeRecordLimit(value: number) { recordLimit.value = allowedPag
 async function changeReconciliationPage(value: { offset: number; limit: number }) { reconciliationOffset.value = value.offset; reconciliationLimit.value = value.limit; await syncURL(); await loadChanged() }
 watch(() => route.fullPath, async () => {
   const nextFilters = { userId: String(route.query.user_id || ''), nodeId: String(route.query.node_id || ''), subscriptionId: String(route.query.subscription_id || ''), protocolEndpointId: String(route.query.protocol_endpoint_id || '') }
-  const nextSection = route.query.section === 'details' || route.query.cursor ? 'details' : 'summary'
+  const nextSection = normalizeSection(route.query)
   const nextDimension = normalizeDimension(route.query.dimension)
   const nextBucket: TrafficUsageBucket = normalizeBucket(route.query.bucket)
   const rawRecordLimit = Number(route.query.limit), nextRecordLimit = allowedPageSizes.includes(rawRecordLimit) ? rawRecordLimit : 50, nextRecordCursor = String(route.query.cursor || ''), nextRange = resolveHistoryRange(route.query, 7)
   const rawReconciliationLimit = Number(route.query.reconciliation_limit), nextReconciliationLimit = allowedPageSizes.includes(rawReconciliationLimit) ? rawReconciliationLimit : 25, nextReconciliationOffset = (Math.max(1, Number(route.query.reconciliation_page) || 1) - 1) * nextReconciliationLimit
   const nextMode = route.query.reconciliation === 'all' ? 'all' : 'issues'
   if (nextDimension !== dimension.value || nextSection !== section.value || Object.keys(nextFilters).some(key => nextFilters[key as keyof typeof nextFilters] !== filters[key as keyof typeof filters]) || nextBucket !== bucket.value || nextRecordLimit !== recordLimit.value || nextRecordCursor !== recordCursor.value || nextRange.from !== from.value || nextRange.to !== to.value || nextReconciliationLimit !== reconciliationLimit.value || nextReconciliationOffset !== reconciliationOffset.value || nextMode !== reconciliationMode.value) {
-    const enteringDetails = nextSection === 'details' && section.value !== 'details'
+    const changedSection = nextSection !== section.value
     section.value = nextSection
     dimension.value = nextDimension
-    if (nextSection === 'summary') { recordTable.reset(); recordStatistics.reset(); reconciliationTable.reset(); referenceResource.reset() }
-    Object.assign(filters, nextFilters); bucket.value = nextBucket; recordLimit.value = nextRecordLimit; recordCursor.value = nextRecordCursor; from.value = nextRange.from; to.value = nextRange.to; reconciliationLimit.value = nextReconciliationLimit; reconciliationOffset.value = nextReconciliationOffset; reconciliationMode.value = nextMode; await loadChanged(enteringDetails)
+    if (changedSection) resetInactiveSections(nextSection)
+    Object.assign(filters, nextFilters); bucket.value = nextBucket; recordLimit.value = nextRecordLimit; recordCursor.value = nextRecordCursor; from.value = nextRange.from; to.value = nextRange.to; reconciliationLimit.value = nextReconciliationLimit; reconciliationOffset.value = nextReconciliationOffset; reconciliationMode.value = nextMode; await loadChanged(changedSection)
   }
 })
 watch(() => JSON.stringify([app.user.id, app.user.isAdmin, getDisplayTimeZone()]), () => {
@@ -388,7 +437,6 @@ onMounted(async () => { if (!route.query.from || !route.query.to || route.query.
 .node-traffic + .data-workbench { margin-top: 16px; }
 .reconciliation-summary { margin-top: 16px; }
 .reconciliation-workbench { margin-top: 12px; }
-.workbench-note { color: var(--muted); font-size:12px; }
 .workbench-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .danger-text { color: var(--danger) !important; font-weight:600; }
 </style>

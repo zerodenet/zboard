@@ -70,7 +70,7 @@ const emit=defineEmits<{saved:[pool:NodeProxyPool]}>()
 const referenceOpen=ref(false),savingReference=ref(false),referenceError=ref(''),referenceID=ref(0),availablePools=ref<NodeProxyPool[]>([])
 const runtimeNodeID=ref(0)
 const isOverdue=(pool:NodeProxyPool)=>Boolean(pool.next_sync_at && Date.parse(pool.next_sync_at)<Date.now())
-async function chooseReference(){const node=props.nodeId;referenceOpen.value=true;referenceError.value='';referenceID.value=0;try{const rows=await fetchNodeProxyPools();if(node===props.nodeId && referenceOpen.value)availablePools.value=rows.filter(pool=>!pools.value.some(current=>current.id===pool.id))}catch(e){if(node===props.nodeId)referenceError.value=failure(e)}}
+async function chooseReference(){const node=props.nodeId;referenceOpen.value=true;referenceError.value='';referenceID.value=0;try{const rows=await fetchNodeProxyPools();const list=Array.isArray(rows)?rows:[];if(node===props.nodeId && referenceOpen.value)availablePools.value=list.filter(pool=>!pools.value.some(current=>current.id===pool.id))}catch(e){if(node===props.nodeId)referenceError.value=failure(e)}}
 async function attachReference(){if(savingReference.value||!referenceID.value)return;savingReference.value=true;referenceError.value='';try{await setNodeProxyPoolReference(referenceID.value,props.nodeId,true);referenceOpen.value=false;await load()}catch(e){referenceError.value=failure(e)}finally{savingReference.value=false}}
 
 const pools=ref<NodeProxyPool[]>([]),loading=ref(false),saving=ref(false),open=ref(false),error=ref(''),formError=ref(''),name=ref(''),editorKey=ref(0)
@@ -84,7 +84,7 @@ let generation=0,editGeneration=0
 function resetSubscription(){subscription.value={url:'',format:'auto',user_agent:'Clash.Meta',auto_sync:false,sync_interval_seconds:86400};currentSubscription.value=null;maintenanceMode.value='manual'}
 function close() { editGeneration++;open.value=false;initialConfig.value=undefined;runtime.value=null;configReady.value=false;configLoading.value=false;runtimeLoading.value=false;resetSubscription() }
 
-async function load() { const seq=++generation;loading.value=true;error.value='';try { const rows=await fetchNodeProxyPools(props.nodeId);if(seq===generation)pools.value=rows }catch(e){if(seq===generation)error.value=failure(e)}finally{if(seq===generation)loading.value=false} }
+async function load() { const seq=++generation;loading.value=true;error.value='';try { const rows=await fetchNodeProxyPools(props.nodeId);if(seq===generation)pools.value=Array.isArray(rows)?rows:[] }catch(e){if(seq===generation)error.value=failure(e)}finally{if(seq===generation)loading.value=false} }
 async function edit(pool?:NodeProxyPool) {
  close();const seq=++editGeneration
  editing.value=pool||null;name.value=pool?.name||'';formError.value='';runtimeError.value='';editorKey.value++;open.value=true
@@ -94,6 +94,7 @@ async function edit(pool?:NodeProxyPool) {
  try {
   const detail=await fetchNodeProxyPoolConfig(pool.id)
   if(seq!==editGeneration)return
+  if(!detail?.pool)throw new Error('代理池配置响应不完整。')
   editing.value={...pool,...detail.pool};name.value=detail.pool.name;initialConfig.value=detail.config;currentSubscription.value=detail.subscription||null
   if(detail.subscription?.configured){maintenanceMode.value='subscription';subscription.value={url:detail.subscription.url||'',format:detail.subscription.format||'auto',user_agent:detail.subscription.user_agent||'Clash.Meta',auto_sync:detail.subscription.auto_sync,sync_interval_seconds:detail.subscription.sync_interval_seconds||86400}}
   configReady.value=true
@@ -158,19 +159,19 @@ onBeforeUnmount(()=>{generation++;editGeneration++})
 .pool-runtime{margin-top:20px}
 .pool-hash{overflow-wrap:anywhere;font-size:11px;color:var(--muted)}
 .pool-runtime textarea{font-family:var(--font-mono);width:100%}
-.pool-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:0 0 14px;border-bottom:1px solid var(--border)}
-.pool-heading h3{margin:0;font-size:15px;font-weight:600}
-.pool-heading p{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.pool-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:0 0 12px;border-bottom:1px dashed var(--line-dashed)}
+.pool-heading h3{margin:0;font-size:14px;font-weight:600}
+.pool-heading p{margin:3px 0 0;color:var(--muted-foreground);font-size:12px;line-height:1.5}
 .pool-heading-actions,.pool-card-actions,.pool-mode-actions,.pool-sync-status,.pool-sync-status>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pool-loading{margin:0;padding:24px 0;color:var(--muted);font-size:13px;text-align:center}
-.pool-card{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 16px;border:1px solid var(--border);border-radius:9px;background:var(--surface-subtle);transition:border-color .15s ease,background-color .15s ease}
-.pool-card:hover{border-color:var(--input-hover);background:var(--card)}
+.pool-card{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 16px;border:1px dashed var(--line-dashed);border-radius:var(--radius-card);background:var(--card);transition:border-color .15s ease,background-color .15s ease}
+.pool-card:hover{border-color:var(--input-hover);background:var(--surface-hover)}
 .pool-card>div:first-child{min-width:0;display:grid;gap:3px}
 .pool-card strong{font-size:14px;font-weight:600;color:var(--text-strong)}
 .pool-card p{margin:0;color:var(--muted);font-size:12px;line-height:1.55}
 .pool-sync-time{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pool-card .pool-sync-error{color:var(--danger)}
-.pool-subscription{padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--surface-subtle)}
+.pool-subscription{padding:16px;border:1px dashed var(--line-dashed);border-radius:var(--radius-card);background:var(--card)}
 .pool-sync-status{justify-content:space-between}
 .pool-sync-status p{margin:0;color:var(--muted);font-size:12px}
 @media(max-width:640px){.pool-heading,.pool-card{align-items:stretch;flex-direction:column}}

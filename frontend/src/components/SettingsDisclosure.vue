@@ -12,7 +12,7 @@ const disclosure = ref<HTMLDetailsElement | null>(null)
 watch(() => props.error, async value => { if (value) { await nextTick(); if (disclosure.value) disclosure.value.open = true } }, { immediate: true })
 </script>
 <style scoped>
-.settings-disclosure { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+.settings-disclosure { min-width: 0; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
 .settings-disclosure > summary { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 14px 18px; cursor: pointer; list-style: none; font-size: 14px; font-weight: 500; }
 .settings-disclosure > summary::-webkit-details-marker { display: none; }
 .settings-disclosure > summary > .ui-icon { margin-left: auto; width: 14px; height: 14px; color: var(--muted-foreground); }

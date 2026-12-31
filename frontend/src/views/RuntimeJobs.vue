@@ -210,14 +210,14 @@ onMounted(() => {
 onBeforeUnmount(() => { clearInterval(timer); runtimeViews.forEach(resource => resource.invalidate()); queueResource.invalidate(); registryResource.invalidate() })
 </script>
 <style scoped>
-.global-queue .queue-counts{flex-wrap:wrap;gap:1.5rem 3rem}.global-queue h2{font-size:1.05rem;margin:0}.runtime-jobs{display:grid;gap:1.5rem}.snapshot-note,.runtime-heading{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:space-between;align-items:center}.snapshot-note,.runtime-heading>span,.detail-note,.plugin-status p{color:var(--muted);font-size:.85rem}.queue-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}.queue-card{display:flex;flex-direction:column;gap:1.25rem;text-align:left;padding:1.25rem;border:1px solid var(--line);border-radius:var(--radius-lg,12px);background:var(--surface);color:var(--text);font:inherit}.queue-card.selected{border-color:var(--line-strong);background:var(--muted-surface)}.queue-title{display:flex;justify-content:space-between;gap:.5rem;font-weight:600}.queue-title>span,.queue-foot{font-size:.78rem;color:var(--muted)}.queue-counts{display:flex;gap:1.5rem}.queue-counts>span{display:grid;gap:.3rem;font-size:.8rem}.queue-counts strong{font-size:1.6rem;font-weight:600}.runtime-section{display:grid;gap:1rem;min-width:0}.runtime-section h2{margin:0;font-size:1.05rem}.runtime-section td small{display:block;color:var(--muted);margin-top:.35rem}.runtime-section .job-error,.queue-error{max-width:26rem;white-space:normal;overflow-wrap:anywhere}.runtime-section .job-error{color:var(--danger)}.detail-note{line-height:1.7;margin:0}.plugin-status{padding:1rem 0;border-top:1px solid var(--line);grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}.plugin-status .detail-note{grid-column:1/-1}.plugin-queue-summary{display:flex;flex-wrap:wrap;gap:1.25rem;color:var(--muted);font-size:.85rem}.plugin-queue-summary strong{color:var(--text)}.task-link{white-space:nowrap}@media(max-width:1000px){.queue-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.spool-card{grid-column:1/-1}}@media(max-width:600px){.queue-grid,.plugin-status{grid-template-columns:1fr}.spool-card{grid-column:auto}.queue-counts{justify-content:space-between}.snapshot-note{font-size:.78rem}.runtime-heading{align-items:flex-start}.queue-card{padding:1rem}}
+.global-queue .queue-counts{flex-wrap:wrap;gap:1.5rem 3rem}.global-queue h2{font-size:1.05rem;margin:0}.runtime-jobs{display:grid;gap:1.5rem}.snapshot-note,.runtime-heading{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:space-between;align-items:center}.snapshot-note,.runtime-heading>span,.detail-note,.plugin-status p{color:var(--muted);font-size:.85rem}.queue-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}.queue-card{display:flex;flex-direction:column;gap:1.25rem;text-align:left;padding:1.25rem;border:1px dashed var(--line-dashed);border-radius:var(--radius-card);background:var(--surface);color:var(--text);font:inherit}.queue-card.selected{border-color:var(--line-strong);background:var(--muted-surface)}.queue-title{display:flex;justify-content:space-between;gap:.5rem;font-weight:600}.queue-title>span,.queue-foot{font-size:.78rem;color:var(--muted)}.queue-counts{display:flex;gap:1.5rem}.queue-counts>span{display:grid;gap:.3rem;font-size:.8rem}.queue-counts strong{font-size:1.6rem;font-weight:600}.runtime-section{display:grid;gap:1rem;min-width:0}.runtime-section h2{margin:0;font-size:1.05rem}.runtime-section td small{display:block;color:var(--muted);margin-top:.35rem}.runtime-section .job-error,.queue-error{max-width:26rem;white-space:normal;overflow-wrap:anywhere}.runtime-section .job-error{color:var(--danger)}.detail-note{line-height:1.7;margin:0}.plugin-status{padding:1rem 0;border-top:1px solid var(--line);grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}.plugin-status .detail-note{grid-column:1/-1}.plugin-queue-summary{display:flex;flex-wrap:wrap;gap:1.25rem;color:var(--muted);font-size:.85rem}.plugin-queue-summary strong{color:var(--text)}.task-link{white-space:nowrap}@media(max-width:1000px){.queue-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.spool-card{grid-column:1/-1}}@media(max-width:600px){.queue-grid,.plugin-status{grid-template-columns:1fr}.spool-card{grid-column:auto}.queue-counts{justify-content:space-between}.snapshot-note{font-size:.78rem}.runtime-heading{align-items:flex-start}.queue-card{padding:1rem}}
 </style>
 <style scoped>
 .queue-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .queue-card { gap: .8rem; padding: 1rem; }
 .queue-counts strong { font-size: 1.35rem; }
 .queue-focused { gap: 1rem; }
-.focused-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; border-bottom: 1px solid var(--line); font-size: .85rem; color: var(--muted); }
+.focused-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; border-bottom: 1px dashed var(--line-dashed); font-size: .85rem; color: var(--muted); }
 .focused-summary strong { color: var(--text); }
 .runtime-jobs:not(.queue-focused) { gap: 1rem; }
 .runtime-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .82rem; }
@@ -231,14 +231,14 @@ onBeforeUnmount(() => { clearInterval(timer); runtimeViews.forEach(resource => r
 .registered-section { display: grid; gap: .55rem; min-width: 0; }
 .registered-section h2 { margin: 0; font-size: 1.05rem; }
 .registry-unavailable { margin: .5rem 0; color: var(--muted); font-size: .85rem; }
-.registered-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.registered-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(70px, auto) minmax(85px, auto) auto; gap: .75rem; align-items: center; padding: .65rem .8rem; border-bottom: 1px solid var(--line); }
+.registered-list { border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); overflow: hidden; }
+.registered-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(70px, auto) minmax(85px, auto) auto; gap: .75rem; align-items: center; padding: .65rem .8rem; border-bottom: 1px dashed var(--line-subtle); }
 .registered-row:last-child { border-bottom: 0; }
 .registered-name { display: grid; gap: .12rem; min-width: 0; }
 .registered-name strong { overflow-wrap: anywhere; font-size: .9rem; }
 .registered-name small,.registered-cadence,.registered-last,.registered-unknown { color: var(--muted); font-size: .78rem; }
 .registered-last { display: inline-flex; align-items: center; gap: .25rem; }
-.execution-strip { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.1rem; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: 8px; font-size: .82rem; }
+.execution-strip { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.1rem; padding: .55rem .75rem; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); font-size: .82rem; }
 .execution-strip span { color: var(--muted); }
 .queue-grid .queue-card { gap: .45rem; padding: .8rem; }
 .queue-grid .queue-counts { flex-wrap: wrap; gap: .4rem .9rem; }
@@ -246,7 +246,7 @@ onBeforeUnmount(() => { clearInterval(timer); runtimeViews.forEach(resource => r
 .queue-grid .queue-counts strong { font-size: 1.15rem; }
 .queue-grid .spool-card { grid-column: auto; }
 .queue-task { display: grid; justify-items: start; gap: .25rem; min-width: 0; }
-.runtime-diagnostics { min-width: 0; border-top: 1px solid var(--line); padding-top: .6rem; }
+.runtime-diagnostics { min-width: 0; border-top: 1px dashed var(--line-dashed); padding-top: .6rem; }
 .runtime-diagnostics summary { cursor: pointer; font-weight: 600; font-size: .85rem; }
 .runtime-diagnostics[open] { display: grid; gap: 1rem; }
 @media (max-width: 600px) {

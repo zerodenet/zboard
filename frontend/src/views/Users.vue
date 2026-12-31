@@ -8,8 +8,8 @@
 
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing">
       <template #filters>
-        <WorkbenchFilterBar :active="activeFilterCount > 0" :active-count="activeFilterCount" :advanced-count="advancedFilterCount" :loading="loading" @clear="clearFilters">
-          <WorkbenchFilterInput v-model="search" label="搜索" field-label="搜索用户" placeholder="邮箱、账户名称或备注" @apply="applyFilters" />
+        <WorkbenchFilterBar :active="activeFilterCount > 0" :active-count="activeFilterCount" :advanced-count="[adminFilter, verifiedFilter].filter(Boolean).length" :loading="loading" @clear="clearFilters">
+          <WorkbenchFilterInput v-model="search" inline shortcut label="搜索" field-label="搜索用户" placeholder="搜索邮箱、名称或备注" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="statusFilter" label="账户状态" :options="filterStatusOptions" @apply="applyFilters" />
           <template #advanced>
             <WorkbenchFilterSelect v-model="adminFilter" label="管理权限" :options="adminOptions" @apply="applyFilters" />
@@ -21,7 +21,7 @@
       <DataTable v-else-if="users.length" caption="用户管理列表" :row-count="total" :min-width="780" table-class="users-table">
         <thead><tr><SortableHeader field="email" label="用户" class="table-primary-column" :sort-field="sortField" :direction="sortDirection" @sort="setSort" /><th>账户状态</th><th class="numeric-column">余额<template v-if="balanceCurrency">（{{ balanceCurrency }}）</template></th><th class="numeric-column">近 7 天消耗</th><th>预计自动删除</th><th class="table-action-column"><span class="sr-only">操作</span></th></tr></thead>
         <tbody>
-          <tr v-for="user in users" :key="user.id">
+          <tr v-for="user in users" :key="user.id" class="clickable-row" :class="{ selected: detailID === user.id }" @click="onUserRowClick(user, $event)">
             <td class="table-primary-column"><div class="cell-title"><RouterLink :to="{ query: { ...route.query, user: String(user.id) } }" :data-user-detail-trigger="user.id" v-overflow-title="user.email" :aria-label="`查看用户 ${user.email}`" class="user-detail-link">{{ user.email }}</RouterLink><span class="table-secondary-text"><span class="mono">#{{ user.id }}</span><template v-if="user.admin_note"> · <span class="user-admin-note" v-overflow-title="user.admin_note">{{ user.admin_note }}</span></template><template v-if="user.is_admin"> · 管理员</template><template v-if="user.active_subscription_count"> · <RouterLink class="user-subscription-link" :aria-label="`查看 ${user.email} 的 ${user.active_subscription_count} 份有效订阅`" :to="adminContextLink('/admin/subscriptions', { user_id: String(user.id), status: 'active' })">有效订阅 {{ formatNumber(user.active_subscription_count) }}</RouterLink></template></span></div></td>
             <td>
               <UiSwitch :model-value="user.status === 'active'" :disabled="statusBusy.has(user.id)" :aria-label="`启用账户 ${user.email}`" :aria-busy="statusBusy.has(user.id)" :aria-describedby="`user-status-${user.id}${statusErrors[user.id] ? ` user-status-error-${user.id}` : ''}`" :title="statusBusy.has(user.id) ? '保存中' : statusName(user.status)" @update:model-value="toggleUserStatus(user, $event)" />
@@ -44,7 +44,7 @@
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
-    <DetailDrawer :open="Boolean(detailID)" :title="selectedUserDetail?.email || '用户详情'" :description="selectedUserDetail ? `账户 #${selectedUserDetail.id}` : '正在加载账户业务概览'" :return-focus-selector="detailID ? `[data-user-detail-trigger='${detailID}']` : ''" @close="closeDetail">
+    <DetailDrawer :open="Boolean(detailID)" :title="selectedUserDetail?.email || '用户详情'" :description="selectedUserDetail ? `账户 #${selectedUserDetail.id}` : '正在加载账户业务概览'" :return-focus-selector="detailID ? `[data-user-detail-trigger='${detailID}']` : ''" :has-prev="selectedUserIndex > 0" :has-next="selectedUserIndex >= 0 && selectedUserIndex < users.length - 1" :position-label="selectedUserPositionLabel" @prev="stepSelectedUser(-1)" @next="stepSelectedUser(1)" @close="closeDetail">
       <PageAlert v-if="detailError" tone="danger" title="用户详情加载失败">{{ detailError }}</PageAlert>
       <div v-if="detailLoading && !selectedUserDetail" class="detail-loading" role="status">正在加载用户详情…</div>
       <main v-else-if="selectedUserDetail" class="business-detail stack user-detail">
@@ -183,6 +183,7 @@ import UiTabs from '../components/UiTabs.vue'
 import WorkbenchFilterBar from '../components/WorkbenchFilterBar.vue'
 import WorkbenchFilterInput from '../components/WorkbenchFilterInput.vue'
 import WorkbenchFilterSelect from '../components/WorkbenchFilterSelect.vue'
+import { shouldOpenRowDetail } from '../utils/rowClick'
 import { useDirtyForm, useFormErrors, useUnsavedChangesGuard } from '../composables/useFormState'
 import { useRemoteTable } from '../composables/useRemoteTable'
 import { useRemoteResource } from '../composables/useRemoteResource'
@@ -429,6 +430,16 @@ async function toggleUserStatus(user: UserItem, enabled: boolean) {
 function statusName(status: string) { return ({ active: '正常', suspended: '已暂停', deactivated: '已停用' } as Record<string, string>)[status] || `未知状态（${status || '空'}）` }
 function statusTone(status: string): 'success' | 'warning' | 'danger' { return status === 'active' ? 'success' : status === 'suspended' ? 'warning' : 'danger' }
 
+const selectedUserIndex = computed(() => users.value.findIndex(item => item.id === detailID.value))
+const selectedUserPositionLabel = computed(() => selectedUserIndex.value >= 0 ? `${selectedUserIndex.value + 1} / ${users.value.length}` : '')
+function onUserRowClick(user: UserItem, event: MouseEvent) {
+  if (!shouldOpenRowDetail(event)) return
+  void router.push({ query: { ...route.query, user: String(user.id) } })
+}
+function stepSelectedUser(delta: number) {
+  const next = users.value[selectedUserIndex.value + delta]
+  if (next) void router.push({ query: { ...route.query, user: String(next.id) } })
+}
 function adminContextLink(path: string, query: Record<string, string>) { return withAdminReturnTo(path, route.fullPath, query) }
 async function syncURL(replace = false) { const page = Math.floor(offset.value / limit.value) + 1; const location = { query: { ...preserveAdminReturnTo(route.query.return_to), ...(search.value ? { q: search.value } : {}), ...(statusFilter.value ? { status: statusFilter.value } : {}), ...(adminFilter.value ? { is_admin: adminFilter.value } : {}), ...(verifiedFilter.value ? { email_verified: verifiedFilter.value } : {}), ...(sortField.value !== 'created_at' ? { sort: sortField.value } : {}), ...(sortDirection.value !== 'desc' ? { direction: sortDirection.value } : {}), ...(page > 1 ? { page: String(page) } : {}), ...(limit.value !== 50 ? { limit: String(limit.value) } : {}), ...(detailID.value ? { user: String(detailID.value) } : {}) } }; await (replace ? router.replace(location) : router.push(location)) }
 async function applyFilters() { offset.value = 0; await syncURL(); await refresh() }
@@ -527,6 +538,13 @@ onMounted(() => { void refresh(); void syncDetailFromRoute() })
 
 <style scoped>
 .page-alert { margin-bottom: 14px; }
+:deep(.users-table th:nth-child(1)), :deep(.users-table td:nth-child(1)) { width: 32%; min-width: 240px; }
+:deep(.users-table th:nth-child(2)), :deep(.users-table td:nth-child(2)) { width: 11%; min-width: 96px; }
+:deep(.users-table th:nth-child(3)), :deep(.users-table td:nth-child(3)) { width: 14%; min-width: 112px; }
+:deep(.users-table th:nth-child(4)), :deep(.users-table td:nth-child(4)) { width: 17%; min-width: 140px; }
+:deep(.users-table th:nth-child(5)), :deep(.users-table td:nth-child(5)) { width: 18%; min-width: 140px; }
+:deep(.users-table tbody tr.clickable-row) { cursor: pointer; }
+:deep(.users-table tbody tr.selected) { background: var(--surface-selected); }
 .user-admin-note { color: var(--text-body); }
 .user-note-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
 .user-status-error { margin: 4px 0 0; color: var(--destructive); font-size: 12px; max-width: 180px; }
@@ -538,12 +556,12 @@ onMounted(() => { void refresh(); void syncDetailFromRoute() })
 .user-wallet-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .user-wallet-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .user-wallet-link small { display: block; color: var(--muted-foreground); font-size: 12px; }
-.user-cleanup-detail { display: grid; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border); }
+.user-cleanup-detail { display: grid; gap: 8px; padding-top: 16px; border-top: 1px dashed var(--line-dashed); }
 .user-cleanup-detail h3 { margin: 0; font-size: 16px; font-weight: 600; }
 .user-cleanup-detail p { margin: 0; font-size: 12px; color: var(--muted-foreground); }
 .user-cleanup-detail a { width: fit-content; font-size: 13px; }
 .user-detail-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.user-detail-link { display: block; max-width: clamp(160px, 18vw, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 500; text-decoration: none; }
+.user-detail-link { display: block; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 500; text-decoration: none; }
 .user-detail-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .user-detail-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 2px; }
 .user-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -552,7 +570,7 @@ onMounted(() => { void refresh(); void syncDetailFromRoute() })
 .user-related-count { color: var(--foreground); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; text-decoration: none; }
 .user-related-count:hover { text-decoration: underline; text-underline-offset: 3px; }
 .user-related-count:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.user-security { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
+.user-security { display: grid; gap: 12px; padding-top: 16px; border-top: 1px dashed var(--line-dashed); }
 .user-security h3 { margin: 0; font-size: 16px; font-weight: 600; }
 .user-security-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .user-security-row strong { font-size: 13px; font-weight: 500; }

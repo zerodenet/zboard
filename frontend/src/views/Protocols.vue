@@ -2,12 +2,12 @@
   <section class="standard-page protocols-page">
     <PageHeader title="节点协议">
       <template #actions>
+        <UiButton as-child variant="ghost" v-if="!orderingOpen"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看发布任务</RouterLink></UiButton>
+        <UiButton variant="ghost" type="button" data-testid="protocol-delivery-order" :aria-pressed="orderingOpen" @click="orderingOpen ? closeOrdering() : openOrdering()"><UiIcon name="sort" />{{ orderingOpen ? '退出排序' : '调整顺序' }}</UiButton>
         <PageRefreshButton label="刷新协议服务" :loading="loading" @click="refresh()" />
-        <UiButton variant="ghost" type="button" data-testid="protocol-delivery-order" :aria-pressed="orderingOpen" @click="orderingOpen ? closeOrdering() : openOrdering()"><UiIcon name="sort" />{{ orderingOpen ? '退出排序' : '调整展示顺序' }}</UiButton>
         <UiButton type="button" data-testid="protocol-create" @click="openCreate()"><UiIcon name="plus" />创建协议服务</UiButton>
       </template>
     </PageHeader>
-    <NodeSetupGuide />
 
     <section v-if="orderingOpen" class="protocol-order-toolbar" aria-label="订阅展示顺序">
       <div><strong>直接拖动下方整行排序</strong><span>全部协议服务统一排序；已切换到完整列表视图。按住任意行拖动，或聚焦行后按上下方向键。保存后无需发布节点。</span></div>
@@ -40,7 +40,7 @@
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing" :density="density" show-density @update:density="setDensity">
       <template #filters>
         <WorkbenchFilterBar v-if="!orderingOpen" :active="Boolean(filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all')" @clear="resetFilters">
-          <WorkbenchFilterInput v-model="filters.q" label="搜索" placeholder="服务名称或对外地址" @apply="applyFilters" />
+          <WorkbenchFilterInput v-model="filters.q" shortcut label="搜索" placeholder="服务名称或地址" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="filters.protocol" label="协议类型" :options="protocolFilterOptions" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.node" kind="node" label="服务器" placeholder="搜索服务器" @apply="applyFilters" />
           <WorkbenchFilterLookup v-model="filters.group" kind="group" label="节点组" placeholder="搜索节点组" @apply="applyFilters" />
@@ -48,7 +48,7 @@
           <WorkbenchFilterSelect v-model="filters.deployment" label="配置发布" :options="deploymentFilterOptions" @apply="applyFilters" />
         </WorkbenchFilterBar>
       </template>
-      <template #actions><UiButton v-if="!orderingOpen" :variant="groupedByNode ? 'secondary' : 'ghost'" size="sm" type="button" @click="setGroupedView(!groupedByNode)"><UiIcon name="nodes" />{{ groupedByNode ? '节点分组' : '按节点分组' }}</UiButton><UiButton as-child variant="ghost" size="sm" v-if="!orderingOpen"><RouterLink :to="adminContextLink('/admin/runtime-jobs', { queue: 'node_publish' })">查看发布任务</RouterLink></UiButton></template>
+      <template #actions><UiButton v-if="!orderingOpen" class="workbench-density-toggle" :variant="groupedByNode ? 'secondary' : 'ghost'" size="sm" type="button" :aria-pressed="groupedByNode" @click="setGroupedView(!groupedByNode)"><UiIcon name="nodes" />{{ groupedByNode ? '已按节点分组' : '按节点分组' }}</UiButton></template>
       <template #selection>
         <div v-if="!orderingOpen && (selectedEndpointIDs.length || selectionAllMatching)" class="bulk-action-bar">
           <div><strong>已选择 {{ selectedEndpointCount }} 个协议服务</strong><span v-if="selectionAllMatching">范围：当前全部筛选结果</span><span v-else>范围：已勾选行</span><UiButton v-if="canSelectAllMatching" variant="ghost" size="sm" type="button" @click="selectAllMatching">选择全部 {{ total }} 条筛选结果</UiButton></div>
@@ -56,7 +56,7 @@
         </div>
       </template>
       <TableSkeleton v-if="(initialLoading || loading) && !endpoints.length" label="正在加载协议服务" :columns="8" />
-      <DataTable v-else-if="endpoints.length" caption="协议服务列表；可按服务、节点、协议和倍率排序，数量直接显示数字，时间保留精确时间提示" :row-count="total" :density="density" :min-width="1180" selectable table-class="protocol-table" @visible-column-count="visibleProtocolColumnCount = $event">
+      <DataTable v-else-if="endpoints.length" caption="协议服务列表；可按服务、节点、协议和倍率排序，数量直接显示数字，时间保留精确时间提示" :row-count="total" :density="density" :min-width="1212" selectable table-class="protocol-table" @visible-column-count="visibleProtocolColumnCount = $event">
           <colgroup><col v-for="(column, index) in protocolColumns" :key="index" :data-column-priority="column.priority" :style="column.width ? { width: `${column.width}px` } : undefined" /></colgroup>
           <thead><tr>
             <th class="selection-column"><span v-if="orderingOpen">顺序</span><UiCheckbox v-else :model-value="allPageEndpointsSelected" :indeterminate="pageEndpointSelectionIndeterminate" :disabled="selectionAllMatching" aria-label="选择当前页全部协议服务" @update:model-value="toggleCurrentEndpointPage" /></th>
@@ -64,7 +64,7 @@
             <SortableHeader field="node_id" label="部署方式 / 服务器" :sort-field="effectiveSortField" :direction="effectiveSortDirection" @sort="setSort" />
             <th>地址 / 内部端口</th><th>启用</th><th>用户 / 连接 / 流量</th><th data-column-priority="3">节点组</th>
             <SortableHeader field="multiplier" label="倍率" :sort-field="effectiveSortField" :direction="effectiveSortDirection" numeric :priority="3" @sort="setSort" />
-            <th data-column-priority="3">最近使用</th><th class="table-action-column"><span class="sr-only">操作</span></th>
+            <th data-column-priority="3">最近使用</th><th class="table-action-column">操作</th>
           </tr></thead>
           <tbody>
             <template v-for="(endpoint, index) in displayedEndpoints" :key="`${endpoint.service_kind || 'listener'}-${endpoint.id}`">
@@ -74,7 +74,7 @@
               <td class="table-primary-column"><div class="cell-title"><EntityDetailButton :title="endpoint.name" :data-protocol-detail-trigger="endpoint.id" @click="openDetail(endpoint)">{{ endpoint.name }}</EntityDetailButton><span>{{ protocolLabel(endpoint.protocol) }} · #{{ endpoint.id }}<template v-if="endpoint.service_kind === 'forward'"> → {{ endpoint.forward?.endpoint_name || `#${endpoint.parent_protocol_id}` }}</template></span></div></td>
               <td class="protocol-node-column"><div class="cell-title"><RouterLink :to="adminContextLink('/admin/nodes', { node: String(endpoint.node_id) })">{{ endpoint.node_name || `VPS #${endpoint.node_id}` }}</RouterLink><span>{{ endpoint.service_kind === 'forward' ? (endpoint.forward?.deployment_mode === 'external' ? '外部入口' : '跳板转发') : '直接承载' }} · {{ endpoint.node_online ? '在线' : endpoint.node_last_seen_at ? '离线' : '未连接' }}</span></div></td>
               <td><div class="cell-title"><EndpointAddress :address="endpoint.address" :port="endpoint.public_port || endpoint.port" /><span>{{ endpoint.forward?.deployment_mode === 'external' ? '外部入口' : `内部端口 ${endpoint.port}` }}</span></div></td>
-              <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small><RouterLink v-else-if="!endpoint.forward && endpoint.latest_deployment?.status === 'failed' && endpoint.latest_deployment?.has_error" class="protocol-inline-error" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })">发布失败 · 查看日志</RouterLink></div></div></td>
+              <td><div class="protocol-status-control"><UiSwitch :model-value="endpoint.is_active" :disabled="isTogglePending(endpoint) || (!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported)" :title="!endpoint.forward && !endpoint.is_active && !endpoint.kernel_supported ? endpoint.kernel_unsupported_reason : undefined" :aria-label="`${endpoint.is_active ? '停用' : '启用'}协议服务 ${endpoint.name}`" @update:model-value="value => toggleEndpoint(endpoint, value)" /><div class="cell-title"><span v-if="isTogglePending(endpoint)" role="status">{{ toggleBusyKeys.has(`${endpoint.service_kind || 'listener'}:${endpoint.id}`) ? '正在提交' : isTogglePending(endpoint) ? '任务处理中' : '' }}</span><small v-if="endpoint.publication?.status === 'connections_pending'">配置已应用；旧连接撤权待核验</small><RouterLink v-else-if="!endpoint.forward && endpoint.latest_deployment?.status === 'failed' && endpoint.latest_deployment?.has_error" class="protocol-inline-error" title="发布失败，点击查看日志" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })">发布失败</RouterLink></div></div></td>
               <td>
                 <div class="protocol-load" :title="endpoint.forward ? (endpoint.forward.tunnel_observed ? '隧道独立观测流量（入站口字节），订阅计费仍由落地协议规则控制' : '父协议汇总，包含所有共享入口') : undefined">
                   <strong><span><UiIcon name="users" />{{ formatNumber(endpoint.usage?.active_users) }}</span><span><UiIcon name="link" />{{ formatNumber(endpoint.usage?.active_flows) }}</span></strong>
@@ -92,7 +92,7 @@
               <td data-column-priority="3"><TableText :value="endpoint.forward ? endpoint.forward.node_group_names?.join('、') || '未分配' : endpoint.node_group_memberships?.map(group=>group.name).join('、') || '未分配'" /></td>
               <td class="numeric-column" data-column-priority="3"><span v-if="endpoint.service_kind === 'forward'" class="protocol-multiplier-readonly">{{ formatMultiplierNumber(endpoint.multiplier_milli) }}</span><ProtocolMultiplierCell v-else :endpoint-id="endpoint.id" :multiplier-milli="endpoint.multiplier_milli" :name="endpoint.name" :disabled="orderingOpen" @saved="savedProtocolMultiplier" /></td>
               <td data-column-priority="3"><TimeBadge :value="endpoint.usage?.last_used_at" /></td>
-              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton size="sm" variant="ghost" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton size="sm" variant="danger" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="search" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`为 ${endpoint.name} 添加转发入口`" @click="openAddRelay(endpoint)"><UiIcon name="plus" />添加转发</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
+              <td class="table-action-column"><RowActions v-if="endpoint.forward" :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="info" />查看</UiButton><UiButton size="sm" variant="ghost" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton size="sm" variant="danger" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions><RowActions v-else :label="`${endpoint.name} 的操作`" :trigger-key="`protocol-${endpoint.id}`"><UiButton variant="ghost" size="sm" type="button" :data-protocol-detail-trigger="endpoint.id" :loading="detailLoadingID === endpoint.id" :aria-label="`查看协议服务 ${endpoint.name}`" @click="openDetail(endpoint)"><UiIcon name="info" />查看</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`编辑协议服务 ${endpoint.name}`" @click="openEdit(endpoint)"><UiIcon name="edit" />编辑</UiButton><UiButton variant="ghost" size="sm" type="button" :aria-label="`为 ${endpoint.name} 添加转发入口`" @click="openAddRelay(endpoint)"><UiIcon name="plus" />添加转发</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :aria-label="`复制协议服务 ${endpoint.name}`" @click="openCopy(endpoint)"><UiIcon name="copy" />复制</UiButton><UiButton as-child variant="ghost" size="sm" v-if="endpoint.latest_deployment?.has_error"><RouterLink :aria-label="`查看协议服务 ${endpoint.name} 的失败日志`" :to="adminContextLink('/admin/operation-logs', { source: 'protocol_publish', protocol_endpoint_id: String(endpoint.id) })"><UiIcon name="terminal" />日志</RouterLink></UiButton><UiButton variant="secondary" size="sm" type="button" :disabled="!endpoint.kernel_supported" :title="endpoint.kernel_unsupported_reason" :loading="deployingID === endpoint.id" :aria-label="`发布协议服务 ${endpoint.name}`" @click="deploy(endpoint)"><UiIcon name="play" />发布</UiButton><UiButton variant="ghost" size="sm" type="button" :disabled="endpoint.usage?.traffic_projection_pending" :title="endpoint.usage?.traffic_projection_pending ? '流量统计正在更新' : undefined" @click="openUsageReset(endpoint, true)"><UiIcon name="refresh" />重置流量</UiButton><UiButton variant="danger" size="sm" type="button" @click="removeEndpoint(endpoint)"><UiIcon name="trash" />删除</UiButton></RowActions></td>
             </tr>
             </template>
           </tbody>
@@ -100,11 +100,6 @@
       <EmptyState v-else-if="!initialLoading && !loading" icon="activity" :title="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all' ? '没有匹配服务' : '还没有协议服务'" :description="filters.q || filters.protocol || filters.active || filters.node || filters.group || filters.deployment || serviceKind !== 'all' ? '调整或清除筛选条件后重试。' : '选择一台 VPS，填写连接参数后即可创建。'"><template #actions><UiButton v-if="!filters.q && !filters.protocol && !filters.active && !filters.node && !filters.group && !filters.deployment && serviceKind === 'all'" type="button" @click="openCreate()"><UiIcon name="plus" />创建协议服务</UiButton></template></EmptyState>
       <template #footer><TablePager variant="stripe" :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
-
-    <details class="protocol-guidance">
-      <summary><UiIcon name="info" />Mieru / Hysteria2 / AnyTLS 用户凭证规则<UiIcon name="chevron" /></summary>
-      <p>尚无有效订阅凭证时，服务配置可正常保存和发布，暂不启动监听；订阅开通后自动生成用户凭证并发布，最后一个有效凭证失效后停止监听。</p>
-    </details>
 
     <DetailDrawer :open="Boolean(selectedEndpointDetail)" :title="selectedEndpointDetail?.name || '协议服务详情'" :description="selectedEndpointSummary ? `${selectedEndpointSummary.node_name || `VPS #${selectedEndpointSummary.node_id}`} · ${selectedEndpointSummary.address}:${selectedEndpointSummary.public_port || selectedEndpointSummary.port}` : ''" :return-focus-selector="selectedEndpointDetail ? `[data-row-action-trigger='protocol-${selectedEndpointDetail.id}']` : ''" @close="closeDetail">
       <main v-if="selectedEndpointDetail" class="stack protocol-detail">
@@ -563,7 +558,6 @@ import ProtocolMultiplierCell from '../components/ProtocolMultiplierCell.vue'
 import EntityDetailButton from '../components/EntityDetailButton.vue'
 import ResourceDeletionDialog from '../components/ResourceDeletionDialog.vue'
 import ProxyPoolSelectorField from '../components/ProxyPoolSelectorField.vue'
-import NodeSetupGuide from '../components/NodeSetupGuide.vue'
 import TableText from '../components/TableText.vue'
 import UiTabs from '../components/UiTabs.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -618,10 +612,10 @@ import { isIntegerInRange } from '../utils/validation'
 import { splitListInput, validateServerTlsMtlsOptions } from '../utils/zeroRoutePolicy'
 import { evaluateAnytlsPrecheck, formatPaddingSchemeLines, parseOptionalNonNegativeInt, parsePaddingSchemeLines, validateAnytlsAdvancedFields } from '../utils/anytlsWizard'
 
-// The service column takes remaining space; selection stays exactly 42px for sticky alignment.
+// Balanced column budgets so the primary service column never collapses at wide viewports.
 const protocolColumns: { width?: number; priority?: number }[] = [
- {width:42}, {}, {width:180}, {width:220}, {width:100}, {width:192},
- {width:140,priority:3},{width:70,priority:3},{width:128,priority:3},{width:52},
+ {width:42}, {width:210}, {width:146}, {width:200}, {width:84}, {width:165},
+ {width:130,priority:3},{width:68,priority:3},{width:108,priority:3},{width:56},
 ]
 const visibleProtocolColumnCount = ref(10)
 const protocols = ['vmess', 'vless', 'trojan', 'shadowsocks', 'hysteria2', 'anytls', 'tuic', 'mieru']
@@ -2291,12 +2285,12 @@ onBeforeUnmount(() => {
 .advanced-body { padding-top: 14px; }
 .config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 @media(min-width:721px) and (max-width:1100px){
-  :deep(.protocol-table[data-show-secondary='false']){min-width:850px!important}
+  :deep(.protocol-table[data-show-secondary='false']){min-width:740px!important}
   :deep(.protocol-table[data-show-secondary='false'] col:nth-child(2)){width:180px!important}
-  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(3)){width:140px!important}
-  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(4)){width:220px!important}
-  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(5)){width:100px!important}
-  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(6)){width:192px!important}
+  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(3)){width:128px!important}
+  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(4)){width:196px!important}
+  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(5)){width:76px!important}
+  :deep(.protocol-table[data-show-secondary='false'] col:nth-child(6)){width:146px!important}
 }
 @media(max-width:720px){:deep(.protocol-table[data-show-secondary='false']){min-width:520px!important}}
 @media(max-width:900px){.protocol-grid{grid-template-columns:1fr}.protocol-meta{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}}
@@ -2305,15 +2299,5 @@ onBeforeUnmount(() => {
 
 .protocol-grid{grid-template-columns:1fr;gap:0;border-block:1px solid var(--line)}.protocol-card{border:0;border-radius:0}.protocol-card+.protocol-card{border-top:1px solid var(--line)}
 .protocol-detail{min-width:0}.detail-status-strip{display:flex;flex-wrap:wrap;gap:8px}.detail-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:hidden}.detail-facts>div{display:grid;gap:5px;padding:14px 16px;border-bottom:1px solid var(--line)}.detail-facts>div:nth-child(odd){border-right:1px solid var(--line)}.detail-facts span{color:var(--muted);font-size:12px}.detail-facts strong,.detail-facts a{font-size:12px;overflow-wrap:anywhere}.detail-facts a{color:var(--foreground);font-weight:500;text-decoration:none}.numeric-summary{color:var(--foreground);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}.deployment-history{overflow:hidden}.deployment-history>.page-alert{margin:12px}.deployment-history :deep(.data-table-shell){border:0;border-radius:0}.deployment-output{max-width:360px;margin:0;color:var(--muted);font-family:var(--font-mono);font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}@media(max-width:560px){.detail-facts{grid-template-columns:1fr}.detail-facts>div:nth-child(odd){border-right:0}}
-.protocol-guidance { margin: 10px 0 8px; color: var(--muted-foreground); font-size: 12px; }
-.protocol-guidance summary { width: fit-content; display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; list-style: none; }
-.protocol-guidance summary::-webkit-details-marker { display: none; }
-.protocol-guidance summary .ui-icon:last-child { width: 12px; transform: rotate(90deg); }
-.protocol-guidance[open] summary .ui-icon:last-child { transform: rotate(-90deg); }
-.protocol-guidance summary:hover { color: var(--foreground); }
-.protocol-guidance summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.protocol-guidance p { max-width: 900px; margin: 5px 0 9px; line-height: 1.55; }
-
-
-.protocol-status-control{display:flex;align-items:center;gap:9px}.protocol-status-control .cell-title{min-width:0}.protocol-inline-error{color:var(--danger)!important;font-size:11px;font-weight:500}.protocol-load{display:grid;gap:4px;min-width:0;font-variant-numeric:tabular-nums}.protocol-load strong,.protocol-load strong span,.protocol-load-traffic{display:flex;align-items:center;gap:5px;white-space:nowrap}.protocol-load strong{gap:14px;font-size:12px}.protocol-load .ui-icon{width:12px;height:12px;color:var(--muted)}.protocol-load-traffic{color:var(--muted);font-size:11px}.protocol-order-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0;padding:12px 14px;border:1px solid var(--primary-border);border-radius:10px;background:var(--primary-soft)}.protocol-order-toolbar>div:first-child{display:grid;gap:3px}.protocol-order-toolbar strong{font-size:12px}.protocol-order-toolbar span{color:var(--muted);font-size:12px}.protocol-order-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.protocol-order-toolbar :deep(.page-alert){flex-basis:100%}.protocol-order-row{cursor:grab}.protocol-order-row:active{cursor:grabbing}.protocol-order-row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}.protocol-order-row-number{display:inline-grid;min-width:24px;height:24px;place-items:center;border-radius:6px;color:var(--primary);background:var(--primary-soft);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.protocol-order-drop-target>td{background:var(--primary-soft)!important}.protocol-order-drop-target>td:first-child{box-shadow:inset 3px 0 var(--primary)}
+.protocol-status-control{display:grid;justify-items:start;gap:4px}.protocol-status-control .cell-title{min-width:0}.protocol-inline-error{color:var(--danger)!important;font-size:11px;font-weight:500;white-space:nowrap}.protocol-load{display:grid;gap:4px;min-width:0;font-variant-numeric:tabular-nums}.protocol-load strong,.protocol-load strong span,.protocol-load-traffic{display:flex;align-items:center;gap:5px;white-space:nowrap}.protocol-load strong{gap:14px;font-size:12px}.protocol-load .ui-icon{width:12px;height:12px;color:var(--muted)}.protocol-load-traffic{color:var(--muted);font-size:11px}.protocol-order-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0;padding:12px 14px;border:1px solid var(--primary-border);border-radius:10px;background:var(--primary-soft)}.protocol-order-toolbar>div:first-child{display:grid;gap:3px}.protocol-order-toolbar strong{font-size:12px}.protocol-order-toolbar span{color:var(--muted);font-size:12px}.protocol-order-toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.protocol-order-toolbar :deep(.page-alert){flex-basis:100%}.protocol-order-row{cursor:grab}.protocol-order-row:active{cursor:grabbing}.protocol-order-row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}.protocol-order-row-number{display:inline-grid;min-width:24px;height:24px;place-items:center;border-radius:6px;color:var(--primary);background:var(--primary-soft);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}.protocol-order-drop-target>td{background:var(--primary-soft)!important}.protocol-order-drop-target>td:first-child{box-shadow:inset 3px 0 var(--primary)}
 </style>

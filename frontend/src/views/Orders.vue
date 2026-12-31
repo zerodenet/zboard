@@ -8,26 +8,26 @@
 
     <DataWorkbench :total="total" :loading="loading" :refreshing="refreshing">
       <template #filters>
-        <WorkbenchFilterBar :active="hasFilters" :active-count="activeFilterCount" :advanced-count="advancedFilterCount" :loading="loading" @clear="clearFilters">
-          <WorkbenchFilterInput v-model="queryFilter" label="搜索" maxlength="128" placeholder="订单号、邮箱、套餐或渠道" @apply="applyFilters" />
+        <WorkbenchFilterBar :active="hasFilters" :active-count="activeFilterCount" :advanced-count="[orderTypeFilter, userFilter, createdFrom || createdTo ? 'date' : ''].filter(Boolean).length" :loading="loading" @clear="clearFilters">
+          <WorkbenchFilterInput v-model="queryFilter" inline shortcut label="搜索" maxlength="128" placeholder="搜索订单号、邮箱或套餐" @apply="applyFilters" />
           <WorkbenchFilterSelect v-model="statusFilter" label="订单状态" :options="statusOptions" @apply="applyFilters" />
           <template #advanced>
-          <WorkbenchFilterSelect v-model="orderTypeFilter" label="订单类型" :options="orderTypeOptions" @apply="applyFilters" />
-          <WorkbenchFilterInput v-model="userFilter" label="用户 ID" value-prefix="#" inputmode="numeric" @apply="applyFilters" />
-          <WorkbenchFilterDate v-model:from="createdFrom" v-model:to="createdTo" label="创建日期" @apply="applyFilters" />
+            <WorkbenchFilterSelect v-model="orderTypeFilter" label="订单类型" :options="orderTypeOptions" @apply="applyFilters" />
+            <WorkbenchFilterInput v-model="userFilter" label="用户 ID" value-prefix="#" inputmode="numeric" @apply="applyFilters" />
+            <WorkbenchFilterDate v-model:from="createdFrom" v-model:to="createdTo" label="创建日期" @apply="applyFilters" />
           </template>
         </WorkbenchFilterBar>
       </template>
       <template #actions><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/plans')">管理套餐<UiIcon name="chevron" /></RouterLink></UiButton></template>
       <TableSkeleton v-if="loading && !orders.length" label="正在加载订单" :columns="7" />
-      <DataTable v-else-if="orders.length" caption="订单管理列表" :row-count="total" :min-width="980"><thead><tr><th class="table-primary-column">订单</th><th data-column-priority="3">用户</th><th data-column-priority="2">商品规格</th><th data-column-priority="1">应付金额</th><th>状态</th><th data-column-priority="2">创建时间</th><th class="table-action-column"><span class="sr-only">操作</span></th></tr></thead><tbody><tr v-for="item in orders" :key="item.id"><td class="table-primary-column"><div class="cell-title"><EntityDetailButton :data-order-detail-trigger="item.id" @click="openDetail(item.id)">{{ item.order_type === 'topup' ? '余额充值' : item.plan_name || orderTypeName(item.order_type) }}</EntityDetailButton><span>{{ orderReference(item) }} · {{ orderTypeName(item.order_type) }}</span></div></td><td data-column-priority="3"><div class="cell-title cell-related"><RouterLink class="order-user-link" v-overflow-title="item.user_email" :to="adminContextLink('/admin/users', { user: String(item.user_id) })">{{ item.user_email || `用户 #${item.user_id}` }}</RouterLink><span class="mono">#{{ item.user_id }}</span></div></td><td data-column-priority="2"><div class="cell-title cell-related"><template v-if="item.order_type !== 'topup'"><TableText :value="item.plan_name || `套餐 #${item.plan_id}`" /><TableText :value="item.sku_name || `SKU #${item.plan_sku_id}`" /></template><span v-else>—</span></div></td><td class="value-cell" data-column-priority="1">{{ formatCurrency(item.payable_amount ?? item.amount_cents, item.currency || 'CNY') }}</td><td><StatusBadge :tone="statusTone(item.status)">{{ statusName(item.status) }}</StatusBadge></td><td data-column-priority="2"><TimeBadge :value="item.created_at" /></td><td class="table-action-column"><RowActions :label="`订单 ${orderReference(item)} 的操作`" :trigger-key="`order-${item.id}`"><UiButton variant="secondary" size="sm" type="button" :data-order-detail-trigger="item.id" @click="openDetail(item.id)">查看详情</UiButton><UiButton v-if="item.status === 'paid' && item.subscription_id && !item.subscription_ended_at" variant="ghost" size="sm" @click="accessOrderID = item.id">复制订阅地址</UiButton><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/subscriptions', { user_id: String(item.user_id) })">用户订阅</RouterLink></UiButton><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/users', { user: String(item.user_id) })">用户详情</RouterLink></UiButton><UiButton v-if="item.status === 'pending'" variant="ghost" size="sm" type="button" @click="requestAction('cancel', item)">取消订单</UiButton><UiButton v-if="item.status === 'pending' || item.status === 'failed'" variant="ghost" size="sm" type="button" @click="requestAction('pay', item)">{{ item.status === 'failed' ? '重新确认收款' : '确认收款' }}</UiButton></RowActions></td></tr></tbody></DataTable>
+      <DataTable v-else-if="orders.length" caption="订单管理列表" :row-count="total" :min-width="980" table-class="orders-table"><thead><tr><th class="table-primary-column">订单</th><th data-column-priority="3">用户</th><th data-column-priority="2">商品规格</th><th data-column-priority="1">应付金额</th><th>状态</th><th data-column-priority="2">创建时间</th><th class="table-action-column"><span class="sr-only">操作</span></th></tr></thead><tbody><tr v-for="item in orders" :key="item.id" class="clickable-row" :class="{ selected: detailID === item.id }" @click="onOrderRowClick(item, $event)"><td class="table-primary-column"><div class="cell-title"><EntityDetailButton :data-order-detail-trigger="item.id" @click="openDetail(item.id)">{{ item.order_type === 'topup' ? '余额充值' : item.plan_name || orderTypeName(item.order_type) }}</EntityDetailButton><span>{{ orderReference(item) }} · {{ orderTypeName(item.order_type) }}</span></div></td><td data-column-priority="3"><div class="cell-title cell-related"><RouterLink class="order-user-link" v-overflow-title="item.user_email" :to="adminContextLink('/admin/users', { user: String(item.user_id) })">{{ item.user_email || `用户 #${item.user_id}` }}</RouterLink><span class="mono">#{{ item.user_id }}</span></div></td><td data-column-priority="2"><div class="cell-title cell-related"><template v-if="item.order_type !== 'topup'"><TableText :value="item.plan_name || `套餐 #${item.plan_id}`" /><TableText :value="item.sku_name || `SKU #${item.plan_sku_id}`" /></template><span v-else>—</span></div></td><td class="value-cell" data-column-priority="1">{{ formatCurrency(item.payable_amount ?? item.amount_cents, item.currency || 'CNY') }}</td><td><StatusBadge :tone="statusTone(item.status)">{{ statusName(item.status) }}</StatusBadge></td><td data-column-priority="2"><TimeBadge :value="item.created_at" /></td><td class="table-action-column"><RowActions :label="`订单 ${orderReference(item)} 的操作`" :trigger-key="`order-${item.id}`"><UiButton variant="secondary" size="sm" type="button" :data-order-detail-trigger="item.id" @click="openDetail(item.id)">查看详情</UiButton><UiButton v-if="item.status === 'paid' && item.subscription_id && !item.subscription_ended_at" variant="ghost" size="sm" @click="accessOrderID = item.id">复制订阅地址</UiButton><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/subscriptions', { user_id: String(item.user_id) })">用户订阅</RouterLink></UiButton><UiButton as-child variant="ghost" size="sm"><RouterLink :to="adminContextLink('/admin/users', { user: String(item.user_id) })">用户详情</RouterLink></UiButton><UiButton v-if="item.status === 'pending'" variant="ghost" size="sm" type="button" @click="requestAction('cancel', item)">取消订单</UiButton><UiButton v-if="item.status === 'pending' || item.status === 'failed'" variant="ghost" size="sm" type="button" @click="requestAction('pay', item)">{{ item.status === 'failed' ? '重新确认收款' : '确认收款' }}</UiButton></RowActions></td></tr></tbody></DataTable>
       <EmptyState v-else-if="!error" icon="billing" title="没有匹配订单" description="调整状态或用户筛选条件。" />
       <template #footer><TablePager :total="total" :offset="offset" :limit="limit" :loading="loading" @change="changePage" /></template>
     </DataWorkbench>
 
     <AdminOrderAssignmentDialog v-if="assignmentOpen" :open="assignmentOpen" :user-id="Number(route.query.user_id) || undefined" @close="closeAssignment" @assigned="onAssigned" />
 
-    <DetailDrawer :open="Boolean(detailID)" title="订单详情" :description="selectedOrder?.plan_name || ''" :return-focus-selector="detailID ? `[data-row-action-trigger='order-${detailID}']` : ''" @close="closeDetail">
+    <DetailDrawer :open="Boolean(detailID)" title="订单详情" :description="selectedOrder?.plan_name || ''" :return-focus-selector="detailID ? `[data-row-action-trigger='order-${detailID}']` : ''" :has-prev="selectedOrderIndex > 0" :has-next="selectedOrderIndex >= 0 && selectedOrderIndex < orders.length - 1" :position-label="selectedOrderPositionLabel" @prev="stepSelectedOrder(-1)" @next="stepSelectedOrder(1)" @close="closeDetail">
       <PageAlert v-if="detailError" tone="danger" title="订单详情加载失败">{{ detailError }}</PageAlert>
       <div v-if="detailLoading" class="detail-loading" role="status">正在加载订单详情…</div>
       <main v-else-if="selectedOrder" class="business-detail stack">
@@ -124,6 +124,7 @@ import WorkbenchFilterBar from '../components/WorkbenchFilterBar.vue'
 import WorkbenchFilterDate from '../components/WorkbenchFilterDate.vue'
 import WorkbenchFilterInput from '../components/WorkbenchFilterInput.vue'
 import WorkbenchFilterSelect from '../components/WorkbenchFilterSelect.vue'
+import { shouldOpenRowDetail } from '../utils/rowClick'
 import { useRemoteTable } from '../composables/useRemoteTable'
 import { useRemoteResource } from '../composables/useRemoteResource'
 import { commerceErrorMessage } from '../utils/commerceErrors'
@@ -224,6 +225,16 @@ async function changePage(value: { offset: number; limit: number }) { offset.val
 function requestAction(kind: 'pay' | 'cancel', item: OrderItem) { actionKind.value = kind; actionTarget.value = item; actionError.value = ''; confirmOpen.value = true }
 function closeActionDialog() { if (saving.value) return; confirmOpen.value = false; actionError.value = ''; actionTarget.value = null }
 async function executeAction() { if (!actionTarget.value) return; saving.value = true; actionError.value = ''; message.value = ''; try { if (actionKind.value === 'pay') await markOrderPaid(actionTarget.value.id); else await cancelOrder(actionTarget.value.id, true); message.value = actionKind.value === 'pay' ? `订单 ${orderReference(actionTarget.value)} 已确认收款。` : `订单 ${orderReference(actionTarget.value)} 已取消。`; confirmOpen.value = false; if (actionKind.value === 'pay') accessOrderID.value = actionTarget.value.id; await load(); if (detailID.value === actionTarget.value.id) { selectedOrder.value = null; await syncDetailFromRoute() } actionTarget.value = null } catch (cause: any) { actionError.value = commerceErrorMessage(cause, actionKind.value === 'pay' ? '无法确认收款，请检查订单当前状态。' : '无法取消订单，请检查订单当前状态。') } finally { saving.value = false } }
+const selectedOrderIndex = computed(() => orders.value.findIndex(item => item.id === detailID.value))
+const selectedOrderPositionLabel = computed(() => selectedOrderIndex.value >= 0 ? `${selectedOrderIndex.value + 1} / ${orders.value.length}` : '')
+function onOrderRowClick(item: OrderItem, event: MouseEvent) {
+  if (!shouldOpenRowDetail(event)) return
+  void openDetail(item.id)
+}
+function stepSelectedOrder(delta: number) {
+  const next = orders.value[selectedOrderIndex.value + delta]
+  if (next) void openDetail(next.id)
+}
 async function openDetail(id: number) { const { event_page: _eventPage, event_limit: _eventLimit, ...query } = route.query; paymentEventOffset.value = 0; paymentEventLimit.value = 25; await router.push({ query: { ...query, order: String(id) } }) }
 async function closeDetail() { detailResource.reset(); resetPaymentEvents(); detailID.value = 0; const { order: _order, event_page: _eventPage, event_limit: _eventLimit, ...query } = route.query; await router.push({ query }) }
 async function changePaymentEventPage(value: { offset: number; limit: number }) { paymentEventOffset.value = value.offset; paymentEventLimit.value = value.limit; await syncURL(); await loadPaymentEvents() }
@@ -260,4 +271,12 @@ onMounted(() => { void load(); void syncDetailFromRoute() })
 <style scoped>
 .order-user-link { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .order-user-link:hover { color: var(--primary); }
+:deep(.orders-table th:nth-child(1)), :deep(.orders-table td:nth-child(1)) { width: 24%; min-width: 210px; }
+:deep(.orders-table th:nth-child(2)), :deep(.orders-table td:nth-child(2)) { width: 20%; min-width: 170px; }
+:deep(.orders-table th:nth-child(3)), :deep(.orders-table td:nth-child(3)) { width: 18%; min-width: 150px; }
+:deep(.orders-table th:nth-child(4)), :deep(.orders-table td:nth-child(4)) { width: 11%; min-width: 96px; }
+:deep(.orders-table th:nth-child(5)), :deep(.orders-table td:nth-child(5)) { width: 10%; min-width: 88px; }
+:deep(.orders-table th:nth-child(6)), :deep(.orders-table td:nth-child(6)) { width: 12%; min-width: 110px; }
+:deep(.orders-table tbody tr.clickable-row) { cursor: pointer; }
+:deep(.orders-table tbody tr.selected) { background: var(--surface-selected); }
 </style>

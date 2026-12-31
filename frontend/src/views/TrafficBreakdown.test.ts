@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Traffic from './Traffic.vue'
 import TrafficBreakdown from './TrafficBreakdown.vue'
 import UiSelect from '../components/UiSelect.vue'
+import UiTabs from '../components/UiTabs.vue'
 import { fetchTrafficBreakdown, fetchTrafficUsagePage, fetchTrafficUsageStatistics, fetchTrafficNodeSeries } from '../api/trafficUsage'
 import { fetchTrafficReconciliationPage } from '../api/client'
 import { emptyEntityReferenceResponse, fetchAdminEntityReferences, fetchTrafficTrends } from '../api/readModels'
@@ -59,9 +60,14 @@ describe('traffic dimension overview', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.section).toBe('details')
     expect(fetchTrafficUsagePage).toHaveBeenCalledWith(expect.objectContaining({ nodeId: '1', from: '2026-10-01', to: '2026-10-16' }), true, expect.anything())
-    expect(fetchTrafficReconciliationPage).toHaveBeenCalledOnce()
+    expect(fetchTrafficReconciliationPage).not.toHaveBeenCalled()
     router.back(); await flushPromises()
     expect(wrapper!.getComponent(TrafficBreakdown).props('dimension')).toBe('node')
+    expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
+    wrapper!.getComponent(UiTabs).vm.$emit('update:modelValue', 'reconciliation')
+    await flushPromises()
+    expect(router.currentRoute.value.query.section).toBe('reconciliation')
+    expect(fetchTrafficReconciliationPage).toHaveBeenCalledOnce()
     expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
   })
   it('displays load failures as errors and retries only the dimension query', async () => {

@@ -6,7 +6,7 @@
       <p v-if="description || $slots.description" class="page-description"><slot name="description">{{ description }}</slot></p>
     </div>
     <div v-if="$slots.actions" class="page-actions"><slot name="actions" /></div>
-    <AdminPageNavigation v-if="adminPageNavigation && showSectionNavigation" class="page-header-navigation" />
+    <AdminPageNavigation v-if="adminPageNavigation && showSectionNavigation" workspace-only class="page-header-navigation" />
   </header>
 </template>
 

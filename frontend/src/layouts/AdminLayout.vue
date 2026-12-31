@@ -1,20 +1,21 @@
 <template>
-  <div class="app-shell admin-shell" :class="{ 'nav-open': navigationOpen }">
+  <div class="app-shell admin-shell" :class="{ 'nav-open': navigationOpen, 'sidebar-collapsed': !mobile && sidebarCollapsed }">
     <button v-if="drawerModal" type="button" class="nav-scrim" aria-label="关闭导航遮罩" tabindex="-1" @click="navigationOpen = false" />
     <aside id="admin-navigation" ref="sidebar" class="app-sidebar admin-sidebar"
       :inert="mobile && !navigationOpen" :role="drawerModal ? 'dialog' : undefined"
       :aria-modal="drawerModal ? true : undefined" aria-label="管理导航">
       <div class="brand-block">
         <RouterLink class="admin-brand-home" to="/admin/dashboard" @click="navigationOpen = false">
-          <span class="brand-mark">Z</span><div><strong>{{ app.siteName }}</strong><span>管理后台</span></div>
+          <span class="brand-mark">Z</span><div v-if="mobile || !sidebarCollapsed"><strong>{{ app.siteName }}</strong><span>管理后台</span></div>
         </RouterLink>
+        <button v-if="!mobile" class="sidebar-collapse-button nav-icon-button" type="button" :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'" :aria-pressed="sidebarCollapsed" :title="sidebarCollapsed ? '展开侧边栏 (Ctrl+B)' : '收起侧边栏 (Ctrl+B)'" @click="toggleSidebarCollapsed"><UiIcon name="chevron" class="sidebar-collapse-icon" :class="{ collapsed: sidebarCollapsed }" /></button>
         <button class="sidebar-close nav-icon-button" type="button" aria-label="关闭导航" @click="navigationOpen = false"><UiIcon name="close" /></button>
       </div>
 
       <NavigationNotice v-if="menus.error.value && !menus.pageError.value" :message="menus.error.value" :loading="menus.loading.value" @retry="menus.load()" />
-      <AdminNavigation @select-page="navigationOpen = false" />
+      <AdminNavigation :collapsed="!mobile && sidebarCollapsed" @select-page="navigationOpen = false" @expand-sidebar="setSidebarCollapsed(false)" />
 
-      <AdminVersionStatus :info="systemInfo" :about="aboutPage" :active="!mobile || navigationOpen" @navigate="navigationOpen = false" />
+      <AdminVersionStatus v-if="mobile || !sidebarCollapsed" :info="systemInfo" :about="aboutPage" :active="!mobile || navigationOpen" @navigate="navigationOpen = false" />
     </aside>
 
     <div class="app-workspace" :inert="drawerModal">
@@ -57,7 +58,7 @@
 
 <script setup lang="ts">
 import { vOverflowTitle } from '../directives/overflowTitle'
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import AppearanceSwitch from '../components/AppearanceSwitch.vue'
@@ -83,6 +84,18 @@ const route = useRoute()
 const router = useRouter()
 const sidebar = ref<HTMLElement | null>(null)
 const { open: navigationOpen, mobile, modal: drawerModal } = useAdminDrawer(sidebar)
+const sidebarCollapsedKey = 'zboard.admin.sidebar.collapsed'
+const sidebarCollapsed = ref(typeof window !== 'undefined' && window.localStorage?.getItem(sidebarCollapsedKey) === '1')
+function setSidebarCollapsed(value: boolean) {
+  sidebarCollapsed.value = value
+  try { window.localStorage?.setItem(sidebarCollapsedKey, value ? '1' : '0') } catch { /* ignore storage restrictions */ }
+}
+function toggleSidebarCollapsed() { setSidebarCollapsed(!sidebarCollapsed.value) }
+function handleSidebarHotkey(event: KeyboardEvent) {
+  if (mobile.value || event.key.toLowerCase() !== 'b' || !(event.metaKey || event.ctrlKey)) return
+  event.preventDefault()
+  toggleSidebarCollapsed()
+}
 const currentNavigation = computed(() => resolveAdminNavigation(route.path, adminNavigation.value))
 const workspaceTitle = computed(() => {
   const entry = currentNavigation.value
@@ -104,37 +117,45 @@ const systemInfo = ref<AdminSystemInfo | null>(null)
 onMounted(() => {
   void app.loadMe().catch(() => undefined)
   void fetchAdminSystemInfo().then(info => { systemInfo.value = info }).catch(() => { /* Version metadata is optional in local previews. */ })
+  document.addEventListener('keydown', handleSidebarHotkey)
 })
+onBeforeUnmount(() => document.removeEventListener('keydown', handleSidebarHotkey))
 watch(() => route.fullPath, () => { navigationOpen.value = false })
 function logout() { app.clear(); router.push('/') }
 </script>
 
 <style scoped>
 .topbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
-.admin-shell { grid-template-columns: 248px minmax(0, 1fr); background: var(--background); }
-.admin-sidebar { height: 100dvh; color: var(--foreground); background: var(--surface-subtle); border-right-color: var(--border); }
-.admin-sidebar .brand-block { min-height: 64px; padding: 11px 16px; border-color: var(--border); }
-.admin-brand-home { min-width: 0; display: flex; align-items: center; gap: 10px; text-decoration: none; }
-.admin-brand-home .brand-mark { width: 30px; height: 30px; border-radius: 7px; color: var(--foreground); background: var(--card); border: 1px solid var(--border); font-size: 15px; }
-.admin-brand-home strong { color: var(--foreground); font-size: 13px; font-weight: 600; }
-.admin-brand-home span:not(.brand-mark) { color: var(--muted-foreground); font-size: 12px; }
-.nav-icon-button { flex: 0 0 auto; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; color: var(--muted-foreground); background: transparent; cursor: pointer; font-size: 16px; }
+.admin-shell { grid-template-columns: 220px minmax(0, 1fr); background: var(--workspace-background); }
+.admin-shell.sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
+.admin-shell.sidebar-collapsed .brand-block { justify-content: center; padding-inline: 6px; gap: 4px; }
+.sidebar-collapse-button { margin-left: auto; }
+.admin-shell.sidebar-collapsed .sidebar-collapse-button { margin-left: 0; width: 22px; height: 22px; }
+.sidebar-collapse-icon { width: 13px; height: 13px; transform: rotate(180deg); }
+.sidebar-collapse-icon.collapsed { transform: rotate(0deg); }
+.admin-sidebar { height: 100dvh; color: var(--foreground); background: var(--sidebar); border-right: 1px solid var(--sidebar-border); }
+.admin-sidebar .brand-block { min-height: 48px; padding: 8px 12px; border-color: var(--sidebar-border); }
+.admin-brand-home { min-width: 0; display: flex; align-items: center; gap: 9px; text-decoration: none; }
+.admin-brand-home .brand-mark { width: 26px; height: 26px; border-radius: 5px; color: var(--background); background: var(--foreground); border: 0; font-size: 13px; font-weight: 600; box-shadow: none; }
+.admin-brand-home strong { color: var(--foreground); font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+.admin-brand-home span:not(.brand-mark) { color: var(--muted-foreground); font-size: 11px; }
+.nav-icon-button { flex: 0 0 auto; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px; color: var(--muted-foreground); background: transparent; cursor: pointer; font-size: 16px; transition: background-color .14s ease, color .14s ease; }
 .nav-icon-button:hover { background: var(--muted-surface); color: var(--foreground); }
 .nav-icon-button:focus-visible, .admin-brand-home:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .admin-task-layer { display: contents; }
-.admin-shell .topbar { min-height: 64px; padding: 0 40px; background: var(--card); border-bottom-color: var(--border); }
-.admin-shell .topbar-leading { min-width: 0; gap: 18px; }
-.topbar-breadcrumb { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.topbar-breadcrumb strong { overflow: hidden; color: var(--foreground); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.topbar-workspace-crumb { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.admin-shell .topbar { min-height: 48px; padding: 0 24px; background: var(--card); border-bottom: 1px solid var(--border); }
+.admin-shell .topbar-leading { min-width: 0; gap: 14px; }
+.topbar-breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.topbar-breadcrumb strong { overflow: hidden; color: var(--foreground); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-workspace-crumb { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar-workspace { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 .topbar-context { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 .topbar-context::after { content: none; }
-.topbar-breadcrumb-separator { color: var(--input); font-size: 13px; }
-.topbar-account-trigger { min-width: 36px; max-width: 210px; height: 38px; display: inline-flex; align-items: center; justify-content: flex-end; gap: 9px; margin-left: auto; padding: 3px 6px 3px 3px; border: 0; border-radius: 8px; color: var(--text-secondary); background: transparent; cursor: pointer; }
-.topbar-account-trigger:hover, .topbar-account-trigger[data-state='open'] { color: var(--foreground); background: var(--surface-subtle); }
+.topbar-breadcrumb-separator { color: var(--input); font-size: 12px; }
+.topbar-account-trigger { min-width: 34px; max-width: 210px; height: 34px; display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; padding: 2px 8px 2px 3px; border: 1px solid transparent; border-radius: 8px; color: var(--text-secondary); background: transparent; cursor: pointer; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.topbar-account-trigger:hover, .topbar-account-trigger[data-state='open'] { color: var(--foreground); background: var(--surface-subtle); border-color: var(--border); }
 .topbar-account-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.topbar-account-avatar { width: 30px; height: 30px; display: grid; place-items: center; flex: none; border: 1px solid var(--border); border-radius: 50%; color: var(--foreground); background: var(--surface-subtle); font-size: 12px; font-weight: 600; }
+.topbar-account-avatar { width: 24px; height: 24px; display: grid; place-items: center; flex: none; border: 1px solid var(--border); border-radius: 50%; color: var(--foreground); background: var(--surface-subtle); font-size: 11px; font-weight: 600; }
 .topbar-account-name { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-account-chevron { width: 13px; transform: rotate(90deg); transition: transform .16s ease-out; }
 .topbar-account-trigger[data-state='open'] .topbar-account-chevron { transform: rotate(-90deg); }
@@ -143,24 +164,24 @@ function logout() { app.clear(); router.push('/') }
 .topbar-account-menu-separator { height: 1px; margin: 4px 0; background: var(--border); }
 .topbar-account-menu .ui-dropdown-item { display: flex; align-items: center; gap: 10px; }
 .topbar-account-menu .ui-dropdown-item .ui-icon { width: 15px; height: 15px; color: var(--muted-foreground); }
-.admin-shell .app-content { width: 100%; max-width: none; padding: 24px 40px 64px; }
-.context-return-bar { min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 6px 36px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); color: var(--muted-foreground); font-size: 11px; }
-.context-return-bar a { display: inline-flex; align-items: center; gap: 5px; color: var(--foreground); font-size: 11px; font-weight: 500; text-decoration: none; }
+.admin-shell .app-content { width: 100%; max-width: none; padding: 16px 24px 48px; }
+.context-return-bar { min-height: 36px; display: flex; align-items: center; gap: 10px; padding: 6px 28px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); color: var(--muted-foreground); font-size: 12px; }
+.context-return-bar a { display: inline-flex; align-items: center; gap: 5px; color: var(--foreground); font-size: 12px; font-weight: 500; text-decoration: none; }
 .context-return-bar a:hover { text-decoration: underline; }
 .context-return-bar .ui-icon { transform: rotate(180deg); }
-@media (max-width: 1400px) and (min-width: 1101px) { .admin-shell .topbar { padding-inline: 32px; } .admin-shell .app-content { padding-inline: 32px; } }
-@media (max-width: 1100px) and (min-width: 821px) { .admin-shell { grid-template-columns: 224px minmax(0, 1fr); } .admin-shell .topbar { padding-inline: 24px; } .admin-shell .app-content { padding-inline: 24px; } }
+@media (max-width: 1400px) and (min-width: 1101px) { .admin-shell .topbar { padding-inline: 24px; } .admin-shell .app-content { padding-inline: 24px; } }
+@media (max-width: 1100px) and (min-width: 821px) { .admin-shell { grid-template-columns: 216px minmax(0, 1fr); } .admin-shell .topbar { padding-inline: 20px; } .admin-shell .app-content { padding-inline: 20px; } }
 @media (max-width: 1100px) { .topbar-account-name { display: none; } .topbar-account-trigger { padding-inline: 3px; } }
 @media (max-width: 820px) {
   .topbar-workspace-crumb { display: none; }
   :deep(.page-header-navigation) { display: none; }
-  .mobile-section-navigation { position: sticky; top: 64px; z-index: calc(var(--z-topbar) - 1); max-width: 100vw; padding: 0 18px; background: var(--card); scrollbar-width: thin; }
-  .admin-sidebar { width: min(320px, 92vw); }
+  .mobile-section-navigation { position: sticky; top: 52px; z-index: calc(var(--z-topbar) - 1); max-width: 100vw; padding: 0 16px; background: var(--card); scrollbar-width: none; }
+  .admin-sidebar { width: min(300px, 90vw); }
   /* The global maintenance badge must not cover the drawer's account actions. */
   :global(.admin-shell.nav-open ~ .admin-maintenance-banner) { visibility: hidden; }
   .admin-shell .topbar { padding-inline: 16px; }
-  .admin-shell .app-content { padding: 20px 18px 48px; }
-  .context-return-bar { padding-inline: 18px; }
+  .admin-shell .app-content { padding: 18px 16px 48px; }
+  .context-return-bar { padding-inline: 16px; }
   .context-return-bar > span { display: none; }
 }
 @media (max-width: 560px) { .admin-shell .app-content { padding-inline: 14px; } .mobile-section-navigation { padding-inline: 14px; } }

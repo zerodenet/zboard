@@ -16,7 +16,7 @@
         <div class="workbench-filter-form-actions">
           <slot name="actions" :apply="() => apply(close)" :reset="clearDraft">
             <UiButton variant="ghost" size="sm" type="button" @click="clearDraft">清除</UiButton>
-            <UiButton size="sm" type="button" :disabled="!canApply" @click="apply(close)">应用</UiButton>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="!canApply" @click="apply(close)">应用</UiButton>
           </slot>
         </div>
       </div>

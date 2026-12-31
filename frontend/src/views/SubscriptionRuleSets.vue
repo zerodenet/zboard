@@ -65,7 +65,7 @@
                 <UiButton v-if="item.source_url" variant="secondary" size="sm" type="button" :loading="syncingID === item.id" @click="syncRemote(item)">
                   <UiIcon name="refresh" />同步远端
                 </UiButton>
-                <UiButton v-if="item.public_url" variant="secondary" size="sm" type="button" @click="copyPublicURL(item)">复制地址</UiButton>
+                <UiButton v-if="item.public_url" variant="secondary" size="sm" type="button" @click="copyPublicURL(item)"><UiIcon name="copy" />复制地址</UiButton>
                 <UiButton
                   variant="danger"
                   size="sm"
@@ -74,7 +74,7 @@
                   :disabled="item.usage_count > 0"
                   :title="item.usage_count > 0 ? `仍被 ${item.usage_count} 个模板引用` : undefined"
                   @click="remove(item)"
-                >删除</UiButton>
+                ><UiIcon name="trash" />删除</UiButton>
               </RowActions>
             </td>
           </tr>

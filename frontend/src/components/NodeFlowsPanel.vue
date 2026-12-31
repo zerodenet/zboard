@@ -41,12 +41,10 @@
         ]"
       />
       <WorkbenchFilterBar label="连接与设备筛选" :active="hasActiveFilters" @clear="clearFilters">
-        <template v-if="viewTab !== 'devices'">
-          <WorkbenchFilterInput v-model="userFilter" label="搜索" placeholder="用户、账号 ID、来源 IP 或目标" />
-          <WorkbenchFilterSelect v-model="inboundFilter" label="线路" :options="inboundFilterOptions" />
-          <WorkbenchFilterInput v-model="subscriptionFilter" label="订阅" field-label="按订阅编号筛选" placeholder="输入订阅编号" inputmode="numeric" />
-        </template>
-        <WorkbenchFilterInput v-if="devices.length || macFilter" v-model="macFilter" label="MAC" placeholder="aa:bb:cc:dd:ee:ff" />
+        <WorkbenchFilterInput v-if="viewTab !== 'devices'" v-model="userFilter" label="搜索" placeholder="用户、账号 ID、来源 IP 或目标" />
+        <WorkbenchFilterSelect v-if="viewTab !== 'devices'" v-model="inboundFilter" label="线路" :options="inboundFilterOptions" />
+        <WorkbenchFilterInput v-if="viewTab !== 'devices'" v-model="subscriptionFilter" :inline="false" label="订阅" field-label="按订阅编号筛选" placeholder="输入订阅编号" inputmode="numeric" />
+        <WorkbenchFilterInput v-if="devices.length || macFilter" v-model="macFilter" :inline="false" label="MAC" placeholder="aa:bb:cc:dd:ee:ff" />
       </WorkbenchFilterBar>
     </div>
 

@@ -14,10 +14,11 @@ import { RouterLink } from 'vue-router'
 </script>
 <style scoped>
 .node-setup-guide { padding: 0; font-size: 12px; }
-summary { cursor: pointer; color: var(--muted-foreground); }
+summary { cursor: pointer; color: var(--muted-foreground); width: fit-content; }
+summary:hover { color: var(--foreground); }
 summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 16px 0 0; padding-left: 20px; }
-li { padding-left: 2px; } a { font-weight: 600; } span { display: block; color: var(--muted-foreground); margin-top: 5px; }
+ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 10px 0 0; padding: 14px 18px 14px 32px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+li { padding-left: 2px; } a { color: var(--foreground); font-weight: 600; text-decoration: none; } a:hover { color: var(--primary); text-decoration: underline; } span { display: block; color: var(--muted-foreground); margin-top: 4px; line-height: 1.5; }
 @media (max-width: 800px) { ol { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { ol { grid-template-columns: 1fr; } }
 </style>

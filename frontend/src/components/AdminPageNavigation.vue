@@ -15,12 +15,13 @@ import { resolveAdminNavigation } from '../utils/adminNavigation'
 import { adminNavigation, markApprovedNavigationTransition } from '../stores/navigation'
 import UiIcon from './UiIcon.vue'
 
-withDefaults(defineProps<{ orientation?: 'horizontal' | 'vertical' }>(), { orientation: 'horizontal' })
+const props = withDefaults(defineProps<{ orientation?: 'horizontal' | 'vertical'; workspaceOnly?: boolean }>(), { orientation: 'horizontal', workspaceOnly: false })
 const route = inject(routeLocationKey, undefined)
 const current = computed(() => route?.path ? resolveAdminNavigation(route.path, adminNavigation.value) : undefined)
 const pages = computed(() => {
   const entry = current.value
   if (!entry || entry.page.footer) return []
+  if (props.workspaceOnly && !entry.section.workspace?.entry_path) return []
   return entry.section.pages.filter(page => !page.footer && page.parentId === entry.page.parentId)
 })
 const workspaceReturn = computed(() => current.value?.section.workspace?.kind === 'hub' && current.value.page.to !== current.value.section.workspace.entry_path ? current.value.section.workspace.entry_path : '')

@@ -586,7 +586,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.dashboard-overview-panel { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+.dashboard-overview-panel { min-width: 0; padding: 20px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); box-shadow: none; }
 .dashboard-overview-panel > .dashboard-group-heading { margin-bottom: 20px; }
 @media (max-width: 600px) { .dashboard-overview-panel { padding: 16px; } }
 .span-6 { grid-column: span 6; }
@@ -628,8 +628,8 @@ onBeforeUnmount(() => {
 .trend-plot { position: relative; min-width: 0; }
 .trend-line-chart, .trend-points { position: absolute; inset: 0; width: 100%; height: 100%; }
 .trend-grid-line { stroke: var(--line-subtle); stroke-width: 1; stroke-dasharray: 3 4; }
-.trend-line { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.trend-area { fill: var(--primary); opacity: .05; }
+.trend-line { fill: none; stroke: var(--primary); stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
+.trend-area { fill: var(--primary); opacity: .09; }
 .trend-crosshair { stroke: var(--muted-foreground); stroke-width: 1; stroke-dasharray: 3 3; opacity: .5; }
 .trend-points { display: grid; }
 .trend-point { position: relative; min-width: 0; cursor: crosshair; }
@@ -646,7 +646,7 @@ onBeforeUnmount(() => {
 .attention-list, .health-list, .readiness-list { display: grid; }
 .attention-list > a { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 10px; margin-inline: -10px; border-radius: 8px; text-decoration: none; transition: background-color .15s ease; }
 .attention-list > a:hover, .health-row:hover, .readiness-list > a:hover { background: var(--surface-subtle); }
-.attention-list > a + a, .health-row + .health-row, .readiness-list > a + a { border-top: 1px solid var(--line-soft); border-top-left-radius: 0; border-top-right-radius: 0; }
+.attention-list > a + a, .health-row + .health-row, .readiness-list > a + a { border-top: 1px dashed var(--line-subtle); border-top-left-radius: 0; border-top-right-radius: 0; }
 .queue-icon { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 8px; color: var(--warning); background: var(--warning-soft); }
 .attention-list > a.danger .queue-icon { color: var(--danger); background: var(--danger-soft); }
 .queue-copy { min-width: 0; }

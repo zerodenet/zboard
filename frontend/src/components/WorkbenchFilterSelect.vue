@@ -21,8 +21,8 @@
           @click="select(option.value, close)"
         >
           <slot name="option" :option="option" :selected="Object.is(option.value, model)">
-            <span class="workbench-filter-option-indicator" aria-hidden="true" />
-            <span>{{ option.label }}</span>
+            <span class="workbench-filter-option-ring" aria-hidden="true" />
+            <span class="workbench-filter-option-label">{{ option.label }}</span>
           </slot>
         </button>
         <slot v-if="!selectableOptions.length" name="empty">暂无可用选项</slot>
@@ -85,10 +85,69 @@ function focusEdge(event: KeyboardEvent, edge: 'first' | 'last') {
 </script>
 
 <style scoped>
-.workbench-filter-option { width: 100%; min-height: 30px; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: 5px; color: var(--foreground); background: transparent; font-size: 12px; line-height: 1.4; text-align: left; cursor: pointer; }
-.workbench-filter-option:hover, .workbench-filter-option:focus-visible, .workbench-filter-option[aria-selected='true'] { color: var(--foreground); background: var(--surface-subtle); }
-.workbench-filter-option:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.workbench-filter-option:disabled { opacity: .5; cursor: not-allowed; }
-.workbench-filter-option-indicator { width: 12px; height: 12px; flex: none; border: 1px solid var(--input); border-radius: 50%; background: var(--card); }
-.workbench-filter-option[aria-selected='true'] .workbench-filter-option-indicator { border: 4px solid var(--primary); }
+.workbench-filter-option {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--foreground);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+.workbench-filter-option:hover,
+.workbench-filter-option:focus-visible {
+  color: var(--foreground);
+  background: var(--surface-subtle);
+}
+.workbench-filter-option[aria-selected='true'] {
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  font-weight: 500;
+}
+.workbench-filter-option:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.workbench-filter-option:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.workbench-filter-option-ring {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 1.5px solid var(--primary-border);
+  border-radius: 50%;
+  background: var(--card);
+  transition: border-color .12s ease;
+}
+.workbench-filter-option:hover .workbench-filter-option-ring {
+  border-color: var(--primary);
+}
+.workbench-filter-option[aria-selected='true'] .workbench-filter-option-ring {
+  border-color: var(--primary);
+}
+.workbench-filter-option[aria-selected='true'] .workbench-filter-option-ring::after {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--primary);
+  content: '';
+}
+.workbench-filter-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 </style>

@@ -37,9 +37,9 @@
           <td data-column-priority="2"><TimeBadge v-if="record.last_synced_at" :value="record.last_synced_at" mode="relative" /><span v-else class="muted-value">尚未同步</span></td>
           <td class="table-action-column">
             <RowActions :label="`${record.record_type} ${record.domain_name} 的操作`" :trigger-key="`dns-${record.id}`">
-              <UiButton size="sm" variant="ghost" :disabled="record.status === 'syncing' || record.status === 'deleting'" @click="openEdit(record)"><UiIcon name="settings" />编辑</UiButton>
-              <UiButton size="sm" variant="ghost" :loading="operatingRecord === record.id" :disabled="record.status === 'syncing' || record.status === 'deleting'" @click="syncRecord(record)">同步</UiButton>
-              <UiButton as-child variant="ghost" size="sm"><RouterLink :to="{ path: '/admin/certificates', query: { dns_domain: record.domain_name, dns_node: record.node_id, dns_provider: record.provider_account_id } }">申请证书</RouterLink></UiButton>
+              <UiButton size="sm" variant="ghost" :disabled="record.status === 'syncing' || record.status === 'deleting'" @click="openEdit(record)"><UiIcon name="edit" />编辑</UiButton>
+              <UiButton size="sm" variant="ghost" :loading="operatingRecord === record.id" :disabled="record.status === 'syncing' || record.status === 'deleting'" @click="syncRecord(record)"><UiIcon name="refresh" />同步</UiButton>
+              <UiButton as-child variant="ghost" size="sm"><RouterLink :to="{ path: '/admin/certificates', query: { dns_domain: record.domain_name, dns_node: record.node_id, dns_provider: record.provider_account_id } }"><UiIcon name="shield" />申请证书</RouterLink></UiButton>
               <UiButton size="sm" variant="danger" :disabled="record.status === 'syncing'" @click="openDelete(record)"><UiIcon name="trash" />删除</UiButton>
             </RowActions>
           </td>

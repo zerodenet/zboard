@@ -31,7 +31,7 @@
             <td data-column-priority="2"><TimeBadge :value="item.updated_at" /></td>
             <td class="table-action-column"><RowActions :label="`${item.name} 的操作`" :trigger-key="`template-${item.id}`">
               <UiButton variant="secondary" size="sm" type="button" :loading="editingID === item.id" :data-template-editor-trigger="item.id" @click="openEdit(item)"><UiIcon name="edit" />编辑</UiButton>
-              <UiButton variant="danger" size="sm" type="button" :loading="deletingID === item.id" @click="remove(item)">删除</UiButton>
+              <UiButton variant="danger" size="sm" type="button" :loading="deletingID === item.id" @click="remove(item)"><UiIcon name="trash" />删除</UiButton>
             </RowActions></td>
           </tr></tbody>
       </DataTable>
@@ -652,9 +652,9 @@ function hasPolicyGroupCycle(customization: SubscriptionTemplateCustomization) {
 .template-workspace-heading :deep(.page-actions) { flex: none; flex-wrap: wrap; }
 .template-workspace-mobile-tabs { display: none; }
 .template-editor-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(360px, 1fr); align-items: start; gap: 24px; min-width: 0; }
-.template-editor-fields { margin: 0; padding: 20px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); display: grid; gap: 24px; }
+.template-editor-fields { margin: 0; padding: 20px; min-width: 0; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); display: grid; gap: 24px; }
 .template-preview-pane { position: sticky; top: 150px; max-height: calc(100dvh - 170px); overflow: auto; min-width: 0; display: grid; gap: 12px; }
-.template-preview-source { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); }
+.template-preview-source { display: grid; gap: 12px; padding: 16px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
 @media(max-width:1100px) {
   .template-workspace-mobile-tabs { display: block; margin-bottom: 16px; }
   .template-editor-grid { display: block; }
@@ -668,7 +668,7 @@ function hasPolicyGroupCycle(customization: SubscriptionTemplateCustomization) {
 .editor-conflict{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
 .editor-conflict .page-alert{margin:0}
 .editor-section{display:grid;gap:12px}
-.editor-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:9px;border-bottom:1px solid var(--line)}
+.editor-section-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:9px;border-bottom:1px dashed var(--line-dashed)}
 .editor-section-heading>div{display:grid;gap:3px}
 .editor-section-heading strong{color:var(--text-strong);font-size:12px}
 .editor-section-heading span{color:var(--muted);font-size:12px;line-height:1.5}

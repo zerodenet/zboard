@@ -100,7 +100,7 @@ describe('AdminLayout navigation', () => {
   })
 
   it('keeps a visible sibling page mounted during tab navigation, then applies a revoked menu result', async () => {
-    const { wrapper, router } = await setup('/admin/nodes')
+    const { wrapper, router } = await setup('/admin/nodes', true)
     let resolveCheck!: (value: ReturnType<typeof menuFixture>) => void
     vi.mocked(fetchNavigation).mockImplementationOnce(() => new Promise(resolve => { resolveCheck = resolve }))
     await wrapper.get('.admin-page-navigation-link[href="/admin/protocols"]').trigger('click')
@@ -115,6 +115,13 @@ describe('AdminLayout navigation', () => {
     await flushPromises()
     expect(wrapper.find('.standard-page').exists()).toBe(false)
     expect(wrapper.get('main').text()).toContain('页面不可用')
+  })
+
+  it('omits duplicate horizontal page tabs on desktop when sibling pages are already expanded in the sidebar', async () => {
+    const { wrapper } = await setup('/admin/nodes', false)
+    expect(wrapper.find('.page-link[href="/admin/nodes"]').exists()).toBe(true)
+    expect(wrapper.find('.page-link[href="/admin/protocols"]').exists()).toBe(true)
+    expect(wrapper.find('.page-header-navigation').exists()).toBe(false)
   })
 
   it('shows a retry notice instead of page content when the initial check fails', async () => {
@@ -176,8 +183,7 @@ describe('AdminLayout navigation', () => {
     expect(wrapper.get('.topbar-breadcrumb strong').text()).toBe('我的服务器')
     expect(wrapper.get('main h1').text()).toBe('我的服务器')
     expect(wrapper.get('.page-link[href="/admin/extensions/example/home"]').text()).toBe('扩展控制台')
-    expect(wrapper.find('.admin-page-navigation-link[href="/admin/protocols"]').exists()).toBe(false)
-    expect(wrapper.get('.admin-page-navigation-link[href="/admin/extensions/example/home"]').text()).toBe('扩展控制台')
+    expect(wrapper.find('.page-header-navigation').exists()).toBe(false)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))
     await flushPromises()
     const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索管理页面"]')!
@@ -272,7 +278,7 @@ describe('AdminLayout navigation', () => {
     expect(wrapper.findAll('.page-link[aria-current="page"]')).toHaveLength(1)
     expect(wrapper.get('.page-link.selected').text()).toBe('规则集')
     expect(wrapper.findAll('.page-link')).toHaveLength(5)
-    expect(wrapper.get('.admin-page-navigation-link[aria-current="page"]').text()).toBe('规则集')
+    expect(wrapper.find('.page-header-navigation').exists()).toBe(false)
     expect(wrapper.get('.topbar-context').text()).toBe('交易')
     expect(wrapper.get('.admin-build-info').text()).toContain('版本 0.3.0')
     expect(wrapper.get('.admin-build-info').text()).not.toContain('构建时间')

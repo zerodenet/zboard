@@ -116,7 +116,7 @@ const current = computed(() => {
     cpu_count: 0, load_1: null, process_cpu_cores: null, process_rss: null, heap_bytes: 0, goroutines: 0, issues: [],
   }
 })
-const points = computed(() => nodeData.value?.points.map(devicePoint) ?? resource.data.value?.points ?? [])
+const points = computed(() => nodeData.value?.points?.map(devicePoint) ?? resource.data.value?.points ?? [])
 const end = computed(() => new Date(nodeData.value?.now || current.value?.at || Date.now()).getTime())
 const start = computed(() => end.value - Number(resource.data.value?.range_minutes || range.value) * 60000)
 const resolution = computed(() => resource.data.value?.resolution_seconds || 60)
@@ -194,12 +194,13 @@ defineExpose({ refresh })
 
 <style scoped>
 .system-load-region { container: system-load / inline-size; min-width: 0; }
-.system-load-region--node { padding: 16px 20px; }
+.system-load-region--node { padding: 0; }
+.system-load-region--node :deep(.ui-section-outlined) { padding: 14px 16px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); }
 .system-load {
   display: grid;
   grid-template-columns: minmax(0, 1.9fr) minmax(270px, 1fr);
   align-items: stretch;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 .load-trend, .load-current { min-width: 0; }
@@ -243,7 +244,7 @@ svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .gauge-heading strong, .network-current strong { color: var(--text-strong); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
 .network-current strong { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 5px; }
 .network-current strong>span { white-space: nowrap; }
-.meter { height: 7px; margin-top: 5px; overflow: hidden; border-radius: 5px; background: var(--line-strong); }
+.meter { height: 6px; margin-top: 5px; overflow: hidden; border-radius: 999px; background: var(--muted-surface); }
 .meter i { display: block; height: 100%; background: var(--load-cpu); border-radius: inherit; }
 .resource-gauge.danger .meter i { background: var(--danger); }
 .resource-gauge.danger strong, .capacity-warning { color: var(--danger); }

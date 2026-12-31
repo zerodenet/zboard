@@ -71,8 +71,7 @@
           :aria-label="`内核版本 ${primaryFullVersion}，查看完整构建号`"
           v-bind="triggerProps"
         >
-          <span class="mono kernel-version-compact">{{ compactVersionLabel }}</span>
-          <span v-if="compactBuildTag" class="mono kernel-build-chip">{{ compactBuildTag }}</span>
+          <span class="mono kernel-version-compact">{{ compactVersionLabel }}</span><span v-if="compactBuildTag" class="mono kernel-build-chip">-{{ compactBuildTag }}</span>
         </button>
       </template>
       <template #default="{ close }">
@@ -507,30 +506,29 @@ const anomaly = computed<AnomalyInfo | null>(() => {
 
 <style scoped>
 .node-version-cell {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  justify-items: start;
+  gap: 4px;
   min-width: 0;
 }
 .kernel-version-trigger {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  align-items: baseline;
+  gap: 0;
   max-width: 100%;
-  padding: 2px 6px;
-  margin: -2px 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-body);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 .kernel-version-trigger:hover {
-  color: var(--text-strong);
-  background: var(--surface-hover);
-  border-color: var(--border);
+  color: var(--foreground);
+  background: var(--muted-surface);
 }
 .kernel-version-trigger:focus-visible,
 .kernel-anomaly-pill:focus-visible {
@@ -544,12 +542,11 @@ const anomaly = computed<AnomalyInfo | null>(() => {
   white-space: nowrap;
 }
 .kernel-build-chip {
-  font-size: 11px;
-  padding: 0 5px;
-  border-radius: 4px;
-  color: var(--muted);
-  background: var(--surface-soft);
-  border: 1px solid var(--border);
+  font-size: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
   white-space: nowrap;
 }
 .kernel-anomaly-pill {
@@ -557,12 +554,12 @@ const anomaly = computed<AnomalyInfo | null>(() => {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid transparent;
+  border: 0;
   font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
+  font-weight: 500;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
 }
@@ -581,7 +578,7 @@ const anomaly = computed<AnomalyInfo | null>(() => {
   gap: 2px;
   padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--surface-soft);
 }
 .anomaly-route-meta {
@@ -594,18 +591,15 @@ const anomaly = computed<AnomalyInfo | null>(() => {
 }
 .kernel-anomaly-pill.is-warning {
   color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  background: var(--warning-soft);
 }
 .kernel-anomaly-pill.is-danger {
   color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  background: var(--danger-soft);
 }
 .kernel-anomaly-pill.is-neutral {
-  color: var(--muted);
-  background: var(--surface-soft);
-  border-color: var(--border);
+  color: var(--muted-foreground);
+  background: var(--muted-surface);
 }
 .version-popover {
   display: grid;

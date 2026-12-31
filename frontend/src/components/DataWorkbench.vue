@@ -1,11 +1,12 @@
 <template>
   <section class="data-workbench" :aria-busy="loading" :data-density="density">
+    <div v-if="$slots.views" class="workbench-views"><slot name="views" /></div>
     <header v-if="$slots.filters || $slots.actions || $slots.pagination || total !== undefined || showDensity" class="workbench-toolbar">
       <div v-if="$slots.filters" class="workbench-filters"><slot name="filters" /></div>
       <div class="workbench-actions">
         <span class="sr-only" role="status">{{ refreshing ? '正在更新列表' : '' }}</span>
-        <span v-if="total !== undefined" class="workbench-total"><strong>{{ total }}</strong><span>条</span></span>
-        <UiButton v-if="showDensity" variant="ghost" size="sm" type="button" :aria-pressed="density === 'comfortable'" :aria-label="density === 'compact' ? '切换为舒适行高' : '切换为紧凑行高'" @click="$emit('update:density', density === 'compact' ? 'comfortable' : 'compact')"><UiIcon name="menu" />{{ density === 'compact' ? '紧凑' : '舒适' }}</UiButton>
+        <span v-if="total !== undefined" class="workbench-total"><strong>{{ total }}</strong><span>条记录</span></span>
+        <UiButton v-if="showDensity" class="workbench-density-toggle" variant="ghost" size="sm" type="button" :aria-pressed="density === 'comfortable'" :aria-label="density === 'compact' ? '切换为舒适行高' : '切换为紧凑行高'" @click="$emit('update:density', density === 'compact' ? 'comfortable' : 'compact')"><UiIcon name="menu" />{{ density === 'compact' ? '紧凑' : '舒适' }}</UiButton>
         <slot name="pagination" />
         <slot name="actions" />
       </div>

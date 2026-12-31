@@ -47,8 +47,7 @@ async function openListPasswordReset(view: VueWrapper) {
 
 it('keeps status, balances and cleanup visible with low-frequency actions in one menu', async () => {
   const { wrapper, router } = await render()
-  expect(wrapper.find('input[aria-label="搜索用户"]').exists()).toBe(false)
-  expect(wrapper.get('.workbench-filter-chip-trigger').text()).toContain('customer')
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="搜索用户"]').element.value).toBe('customer')
   expect(wrapper.find('[data-user-edit-trigger="list-22"]').exists()).toBe(false)
   expect(wrapper.get('thead').text()).toContain('余额（CNY）')
   expect(wrapper.get('.user-wallet-link').text()).toBe('123.45')
@@ -75,20 +74,19 @@ it('keeps status, balances and cleanup visible with low-frequency actions in one
   expect(api.detail).toHaveBeenCalledTimes(1)
 })
 
-it('opens search from a capsule, applies the draft once and preserves the query in the URL', async () => {
+it('applies inline search on submit, supports row click to open details, and preserves the query in the URL', async () => {
   const { wrapper, router } = await render()
-  const trigger = wrapper.get('.workbench-filter-chip-trigger')
-  await trigger.trigger('click'); await flushPromises()
-  const input = document.body.querySelector<HTMLInputElement>('input[aria-label="搜索用户"]')!
-  expect(input.value).toBe('customer')
-  input.value = '  new-customer  '
-  input.dispatchEvent(new Event('input', { bubbles: true })); await flushPromises()
+  const input = wrapper.get<HTMLInputElement>('input[aria-label="搜索用户"]')
+  expect(input.element.value).toBe('customer')
+  await input.setValue('  new-customer  ')
   expect(api.list).toHaveBeenCalledTimes(1)
-  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })); await flushPromises()
+  await wrapper.get('form.workbench-inline-search').trigger('submit')
+  await flushPromises()
   expect(router.currentRoute.value.query.q).toBe('new-customer')
   expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'new-customer' }), expect.anything())
-  expect(document.body.querySelector('.workbench-filter-popover')).toBeNull()
-  expect(document.activeElement).toBe(trigger.element)
+  await wrapper.get('tbody tr').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toMatchObject({ q: 'new-customer', user: '22' })
 })
 
 it('edits and clears the admin-only note through the account editor and refreshes the row', async () => {

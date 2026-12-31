@@ -46,7 +46,7 @@ async function copyAddress() {
 </script>
 
 <style scoped>
-.endpoint-address { display:flex; align-items:center; width:100%; max-width:240px; min-width:0; padding:4px 0; border:0; border-radius:3px; background:transparent; color:inherit; font-size:11px; text-align:left; user-select:text; }
+.endpoint-address { display:inline-flex; align-items:center; width:auto; max-width:220px; min-width:0; padding:2px 0; border:0; border-radius:4px; background:transparent; color:var(--muted-foreground); font-size:12px; font-variant-numeric:tabular-nums; text-align:left; user-select:text; }
 .endpoint-address-trigger { cursor:pointer; }
 .endpoint-address-trigger:hover { color:var(--foreground); text-decoration:underline; }
 .endpoint-address-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
@@ -54,6 +54,8 @@ async function copyAddress() {
 .endpoint-address-port { flex:none; white-space:nowrap; }
 .endpoint-address-detail { box-sizing:border-box; display:grid; gap:12px; width:340px; max-width:min(calc(100vw - 32px), var(--reka-popover-content-available-width, 340px)); max-height:var(--reka-popover-content-available-height, 80vh); min-width:0; overflow:auto; font-size:13px; overscroll-behavior:contain; }
 .endpoint-address-detail code { white-space:normal; overflow-wrap:anywhere; user-select:text; line-height:1.7; }
-.endpoint-address-field { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; gap:4px; width:100%; max-width:280px; min-width:0; }
-.endpoint-copy-error { grid-column:1 / -1; color:var(--destructive); font-size:12px; line-height:1.5; }
+.endpoint-address-field { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; max-width:264px; min-width:0; }
+.endpoint-address-field :deep(.ui-button-icon) { width:24px; min-width:24px; height:24px; min-height:24px; color:var(--muted-foreground); }
+.endpoint-address-field :deep(.ui-button-icon:hover:not(:disabled)) { color:var(--foreground); }
+.endpoint-copy-error { flex:1 0 100%; color:var(--destructive); font-size:12px; line-height:1.5; }
 </style>

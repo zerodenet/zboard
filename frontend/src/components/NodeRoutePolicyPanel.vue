@@ -6,16 +6,14 @@
     <div v-if="loading" class="muted">正在加载节点业务分流与生效预览…</div>
 
     <template v-else>
-      <PageAlert tone="info" title="业务分流与管理连接已分离">
-        <p>本页仅控制节点上的用户业务流量走向，不会修改节点与面板之间的反向控制连接或 SSH 救援通道。</p>
-        <template #actions>
-          <UiButton variant="secondary" size="sm" type="button" data-testid="jump-management-connection" @click="emit('open-management')">
-            前往「管理连接」
-          </UiButton>
-        </template>
-      </PageAlert>
+      <div class="policy-context-bar">
+        <span class="muted">仅控制用户业务流量，不影响管理连接与 SSH</span>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="jump-management-connection" @click="emit('open-management')">
+          前往管理连接<UiIcon name="chevron" />
+        </UiButton>
+      </div>
 
-      <UiSection title="当前分流概览" variant="outlined">
+      <UiSection title="分流概览" variant="outlined">
         <template #meta>
           <div class="overview-badges">
             <StatusBadge :tone="effectiveSummary?.evidence_mode === 'live_control_link' ? 'success' : 'warning'" data-testid="route-evidence-badge">
@@ -28,27 +26,25 @@
         </template>
 
         <div class="policy-stack">
-          <p class="muted">{{ effectiveSummary?.evidence_note || '以下为当前节点的业务分流配置视图。' }}</p>
-
           <dl class="summary-facts">
             <div>
               <dt>默认出口</dt>
-              <dd>{{ effectiveSummary?.default_egress_label || '直连（未命中任何规则时按默认网络直接出站）' }}</dd>
+              <dd>{{ effectiveSummary?.default_egress_label || '直连' }}</dd>
             </div>
             <div>
-              <dt>匹配顺序</dt>
-              <dd>{{ effectiveSummary?.rule_order_note || '① 自定义业务规则（自上而下，可编辑） → ② 入口默认绑定（系统生成，只读） → ③ 默认出口（直连）' }}</dd>
-            </div>
-            <div>
-              <dt>DNS 关系</dt>
+              <dt>DNS 解析</dt>
               <dd>{{ dnsSummaryText }}</dd>
+            </div>
+            <div class="summary-facts-wide">
+              <dt>匹配顺序</dt>
+              <dd>{{ effectiveSummary?.rule_order_note || '自定义规则 → 入口绑定 → 默认出口' }}</dd>
             </div>
           </dl>
 
           <div class="system-bindings" data-testid="system-inbound-bindings">
             <header class="sub-head">
-              <strong>已有入口绑定（系统生成 · 只读）</strong>
-              <span class="muted">由协议服务、转发入口与端口转发自动生成；即使没有自定义规则，这些绑定也会继续生效。</span>
+              <strong>系统入口绑定</strong>
+              <span class="muted">{{ systemInbounds.length ? `${systemInbounds.length} 条 · 只读` : '暂无已启用入口' }}</span>
             </header>
             <ul v-if="systemInbounds.length" class="binding-list">
               <li v-for="item in systemInbounds" :key="item.tag" class="binding-row">
@@ -59,24 +55,22 @@
                 <div class="binding-exit">
                   <span class="exit-arrow">→</span>
                   <strong>{{ item.system_egress_label }}</strong>
-                  <StatusBadge tone="neutral">系统生成</StatusBadge>
                 </div>
               </li>
             </ul>
-            <p v-else class="muted">当前节点尚未启用协议服务或转发入口；启用后系统绑定会显示在这里。</p>
           </div>
 
           <div v-if="publishStatus && (publishStatus.state === 'queued' || publishStatus.state === 'reconciling' || publishStatus.state === 'failed' || publishStatus.state === 'applied')" class="publish-bar">
             <span v-if="publishStatus.last_error" class="error-inline">{{ publishStatus.last_error }}</span>
-            <span v-else class="muted">保存后将由发布队列同步至节点，可随时追踪下发状态。</span>
+            <span v-else class="muted">由发布队列同步至节点</span>
             <UiButton as-child variant="ghost" size="sm">
-              <RouterLink to="/admin/runtime-jobs?queue=node_publish">查询发布结果</RouterLink>
+              <RouterLink to="/admin/runtime-jobs?queue=node_publish">发布记录</RouterLink>
             </UiButton>
           </div>
         </div>
       </UiSection>
 
-      <UiSection title="自定义业务规则（可编辑 · 优先匹配）" variant="outlined">
+      <UiSection title="自定义规则" variant="outlined">
         <template #meta>
           <UiButton variant="secondary" size="sm" type="button" data-testid="add-route-rule" @click="addRouteRule">
             <UiIcon name="plus" />新增规则
@@ -85,16 +79,16 @@
 
         <div class="policy-stack">
           <div class="template-bar" aria-label="快捷示例规则">
-            <span class="template-label">快捷示例（套用后可自由编辑或撤销）：</span>
+            <span class="template-label">快捷模板</span>
             <div class="template-actions">
               <UiButton variant="ghost" size="sm" type="button" data-testid="preset-inbound-pool" @click="applyPreset('inbound_pool')">
-                指定入口走代理池
+                入口走代理池
               </UiButton>
               <UiButton variant="ghost" size="sm" type="button" data-testid="preset-domain-direct" @click="applyPreset('domain_direct')">
-                特定域名直连
+                域名直连
               </UiButton>
               <UiButton variant="ghost" size="sm" type="button" data-testid="preset-reject-mac" @click="applyPreset('reject_mac')">
-                屏蔽指定局域网设备
+                屏蔽设备
               </UiButton>
               <UiButton
                 v-if="lastPresetSnapshot"
@@ -104,19 +98,15 @@
                 data-testid="undo-route-preset"
                 @click="undoLastPreset"
               >
-                撤销刚才套用的示例
+                撤销模板
               </UiButton>
             </div>
           </div>
 
-          <EmptyState
-            v-if="!routeRules.length"
-            icon="activity"
-            title="当前没有自定义业务规则"
-            :description="systemInbounds.length
-              ? `节点上已有 ${systemInbounds.length} 个入口按上方系统绑定正常工作；未命中入口绑定时默认直连。如需按域名、入口、IP 或设备覆盖默认走向，可点击上方「新增规则」或套用示例。`
-              : '未配置自定义规则时，所有连接按系统绑定或默认直连转发。可按「哪些连接 → 满足什么条件 → 走哪里」按需添加规则。'"
-          />
+          <div v-if="!routeRules.length" class="policy-empty-row">
+            <strong>暂无自定义规则</strong>
+            <span class="muted">{{ systemInbounds.length ? `${systemInbounds.length} 个入口按系统绑定转发，其余直连` : '未命中系统绑定时默认直连出站' }}</span>
+          </div>
 
           <div v-else class="rule-list">
             <article v-for="(rule, index) in routeRules" :key="rule.uid" class="rule-card" :data-testid="`route-rule-${index}`">
@@ -220,19 +210,18 @@
         </div>
       </UiSection>
 
-      <UiSection title="DNS 服务器与域名解析分流" variant="outlined">
+      <UiSection title="DNS 与域名分流" variant="outlined">
         <template #meta>
           <div class="section-inline-actions">
             <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-server" @click="addDnsServer">
-              <UiIcon name="plus" />添加 DNS 服务器
+              <UiIcon name="plus" />DNS 服务器
             </UiButton>
             <UiButton type="button" size="sm" variant="secondary" data-testid="add-dns-dispatch" @click="addDnsDispatch">
-              <UiIcon name="plus" />添加域名分流
+              <UiIcon name="plus" />域名分流
             </UiButton>
           </div>
         </template>
         <div class="policy-stack">
-          <p class="muted">未配置自定义 DNS 时节点沿用系统解析器。配置域名分流前，请先添加 DNS 服务器并指定默认解析服务器。</p>
 
           <article v-for="(server, index) in dnsServers" :key="server.uid" class="rule-card">
             <div class="rule-card-head">
@@ -286,7 +275,10 @@
               </div>
             </article>
           </div>
-          <p v-else class="muted">暂无按域名切换 DNS 的分流规则。</p>
+          <div v-else-if="!dnsServers.length" class="policy-empty-row">
+            <span class="muted">未配置自定义 DNS，默认沿用系统解析器</span>
+          </div>
+          <p v-else class="muted" style="margin:0;font-size:12px">暂无按域名分流规则</p>
         </div>
       </UiSection>
 
@@ -396,7 +388,6 @@ import {
   type ZeroRouteCondition,
   type ZeroRouteConditionType,
 } from '../utils/zeroRoutePolicy'
-import EmptyState from './EmptyState.vue'
 import FormField from './FormField.vue'
 import PageAlert from './PageAlert.vue'
 import StatusBadge from './StatusBadge.vue'
@@ -462,9 +453,9 @@ const publishStatusTone = computed(() => {
 const serverOptions = computed(() => dnsServers.value.filter(s => s.tag).map(s => ({ label: s.tag, value: s.tag })))
 const dnsSummaryText = computed(() => {
   if (!dnsServers.value.length) {
-    return effectiveSummary.value?.dns_relation_note || '未自定义 DNS 服务器，默认使用系统解析器。'
+    return effectiveSummary.value?.dns_relation_note || '系统默认'
   }
-  return `已配置 ${dnsServers.value.length} 台 DNS 服务器（默认 ${defaultServer.value || '未选择'}）与 ${dnsDispatchRules.value.length} 条域名解析分流规则。`
+  return `${dnsServers.value.length} 台（默认 ${defaultServer.value || '未选'}）· ${dnsDispatchRules.value.length} 条分流`
 })
 
 const needsAsnDatabase = computed(() => routeRules.value.some(rule => {
@@ -823,46 +814,78 @@ watch(() => props.nodeId, () => { void load() }, { immediate: true })
 
 <style scoped>
 .node-policy-panel { display: grid; gap: 14px; }
+.policy-context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
+  font-size: 12px;
+}
 .overview-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .policy-stack { display: grid; gap: 12px; }
-.summary-facts { display: grid; gap: 8px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-soft); }
-.summary-facts > div { display: grid; gap: 2px; }
-.summary-facts dt { font-size: 12px; color: var(--muted); }
-.summary-facts dd { margin: 0; font-size: 13px; }
-.system-bindings { display: grid; gap: 8px; }
-.sub-head { display: grid; gap: 2px; font-size: 13px; }
-.binding-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.binding-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
+.summary-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--line-subtle);
+}
+.summary-facts > div { display: grid; gap: 2px; min-width: 0; }
+.summary-facts-wide { grid-column: 1 / -1; }
+.summary-facts dt { font-size: 12px; color: var(--muted-foreground); }
+.summary-facts dd { margin: 0; font-size: 13px; color: var(--foreground); font-weight: 500; }
+.system-bindings { display: grid; gap: 6px; }
+.sub-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.sub-head strong { font-size: 13px; font-weight: 600; color: var(--foreground); }
+.binding-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.binding-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; }
+.binding-row + .binding-row { border-top: 1px dashed var(--line-subtle); }
 .binding-main { display: grid; gap: 2px; min-width: 160px; }
-.binding-title { font-weight: 600; font-size: 13px; }
-.binding-meta { font-size: 12px; color: var(--muted); }
-.binding-exit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
-.exit-arrow { color: var(--muted); }
-.publish-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.binding-title { font-weight: 500; font-size: 13px; color: var(--foreground); }
+.binding-meta { font-size: 12px; color: var(--muted-foreground); }
+.binding-exit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--foreground); }
+.exit-arrow { color: var(--muted-foreground); }
+.publish-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--line-subtle); font-size: 12px; }
 .error-inline { color: var(--danger); font-size: 12px; }
-.template-bar { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--surface-soft); }
-.template-label { font-size: 12px; color: var(--muted); }
-.template-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.template-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.template-label { font-size: 12px; color: var(--muted-foreground); }
+.template-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.policy-empty-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-subtle);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.policy-empty-row strong { font-size: 13px; font-weight: 500; color: var(--foreground); }
 .rule-list { display: grid; gap: 10px; }
-.rule-card { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.rule-card { display: grid; gap: 10px; padding: 12px 14px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
 .rule-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .rule-card-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; }
 .rule-card-actions { display: flex; align-items: center; gap: 4px; }
-.rule-index { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.rule-index { font-size: 12px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap; }
 .rule-flow-grid { display: grid; gap: 10px; }
-.rule-step { display: grid; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface, transparent); }
-.step-badge { font-size: 12px; font-weight: 600; color: var(--muted); }
+.rule-step { display: grid; gap: 8px; padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--line-subtle); background: var(--surface-subtle); }
+.step-badge { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
 .input-with-picker { display: grid; gap: 6px; }
-.condition-hint { margin: 0; font-size: 12px; color: var(--muted); }
+.condition-hint { margin: 0; font-size: 12px; color: var(--muted-foreground); }
 .composite-condition { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .section-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .preview-errors { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--danger); font-size: 13px; }
 .preview-errors ul, .preview-list, .preview-order-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
 .preview-order-list { list-style: none; padding-left: 0; }
 .preview-order-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.impact-line { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
-.advanced-details { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.advanced-details summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.impact-line { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+.advanced-details { padding: 10px 12px; border: 1px dashed var(--line-dashed); border-radius: 8px; }
+.advanced-details summary { cursor: pointer; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .raw-preview { margin: 0; padding: 10px; border-radius: 6px; background: var(--surface-soft); font-size: 12px; overflow: auto; max-height: 240px; }
 .policy-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

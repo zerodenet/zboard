@@ -95,9 +95,10 @@ onMounted(load)
 </script>
 
 <style scoped>
-.account-overview { gap: 28px; }
-.account-overview-summary { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--card); padding: 20px; display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 24px; margin: 0; }
+.account-overview { gap: 22px; }
+.account-overview-summary { border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); box-shadow: none; padding: 20px 22px; display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 24px; margin: 0; }
 .account-overview-summary > div { min-width: 0; }
+.account-overview-summary > div + div { padding-left: 20px; border-left: 1px dashed var(--line-subtle); }
 .account-overview-summary dt { margin-bottom: 8px; color: var(--muted-foreground); font-size: 12px; }
 .account-overview-summary dd { min-height: 34px; margin: 0; font-size: 20px; line-height: 1.3; font-weight: 500; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .account-overview-summary > div:first-child dd { font-size: 30px; font-weight: 600; }
@@ -107,7 +108,7 @@ onMounted(load)
 .overview-section { min-width: 0; }
 .overview-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .overview-section-header h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.service-card-skeleton { min-height: 196px; display: grid; gap: 20px; padding: 22px 24px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.service-card-skeleton { min-height: 196px; display: grid; gap: 20px; padding: 22px 24px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); }
 .service-card-skeleton { gap: 20px; }
 .skeleton-heading { width: 140px; height: 24px; }
 .skeleton-value { width: 100px; height: 48px; }

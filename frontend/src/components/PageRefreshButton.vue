@@ -33,3 +33,10 @@ withDefaults(defineProps<{
 
 defineEmits<{ click: [] }>()
 </script>
+
+<style scoped>
+.page-refresh-button {
+  border-style: dashed;
+  border-radius: 999px;
+}
+</style>

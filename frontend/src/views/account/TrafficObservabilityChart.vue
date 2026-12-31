@@ -491,9 +491,16 @@ function tooltipSideClass(index: number) {
   line-height: 1.6;
 }
 
+.traffic-observability {
+  border: 1px dashed var(--line-dashed);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: none;
+}
+
 .observability-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(320px, .8fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
 }
 
 .observability-chart-card {
@@ -502,7 +509,7 @@ function tooltipSideClass(index: number) {
 }
 
 .observability-chart-card + .observability-chart-card {
-  border-left: 1px solid var(--line);
+  border-left: 1px dashed var(--line-dashed);
 }
 
 .chart-heading {
@@ -591,7 +598,7 @@ function tooltipSideClass(index: number) {
 .traffic-chart,
 .connection-chart {
   width: 100%;
-  min-width: 520px;
+  min-width: 0;
   height: auto;
   display: block;
   touch-action: pan-y;
@@ -773,7 +780,7 @@ function tooltipSideClass(index: number) {
 
   .observability-chart-card + .observability-chart-card {
     border-left: 0;
-    border-top: 1px solid var(--line);
+    border-top: 1px dashed var(--line-dashed);
   }
 }
 

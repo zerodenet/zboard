@@ -17,6 +17,7 @@ describe('WorkbenchFilterInput', () => {
     const wrapper = mount(WorkbenchFilterInput, {
       props: {
         label: '搜索',
+        inline: false,
         modelValue: '',
         placeholder: '订阅 ID、邮箱、套餐或 SKU',
       },
@@ -46,6 +47,7 @@ describe('WorkbenchFilterInput', () => {
     const wrapper = mount(WorkbenchFilterInput, {
       props: {
         label: '搜索',
+        inline: false,
         modelValue: 'active query',
       },
       global: { plugins: [] },

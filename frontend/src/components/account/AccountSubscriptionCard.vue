@@ -27,7 +27,8 @@ function remainingPercent(row: AdminSubscriptionListItem) { return row.flow_tota
 function subscriptionLocation(row: AdminSubscriptionListItem) { return { path: '/account/subscription', query: { subscription: String(row.id) } } }
 </script>
 <style scoped>
-.service-card { min-width: 0; min-height: 176px; display: grid; align-content: start; gap: 14px; padding: 20px; border: 1px solid transparent; border-radius: var(--radius-md); background: var(--surface-soft); }
+.service-card { min-width: 0; min-height: 176px; display: grid; align-content: start; gap: 14px; padding: 20px 22px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); box-shadow: none; transition: border-color .15s ease, background-color .15s ease; }
+.service-card:hover { border-color: var(--input-hover); }
 .service-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .service-card-heading > div:first-child { min-width: 0; display: grid; gap: 5px; }
 .service-name { overflow-wrap: anywhere; color: var(--foreground); font-size: 14px; font-weight: 600; line-height: 1.4; text-decoration: none; }
@@ -37,12 +38,12 @@ function subscriptionLocation(row: AdminSubscriptionListItem) { return { path: '
 .service-quota { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .service-quota > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .service-quota > div > span { width: 100%; color: var(--muted-foreground); font-size: 12px; }
-.service-quota strong { color: var(--foreground); font-size: 24px; font-weight: 600; letter-spacing: -.03em; line-height: 1.2; }
-.service-quota small { color: var(--muted-foreground); font-size: 12px; }
-.service-progress { display: block; appearance: none; width: 100%; height: 5px; overflow: hidden; border: 0; border-radius: 999px; background: var(--muted-surface); color: var(--primary); }
-.service-progress::-webkit-progress-bar { background: var(--muted-surface); border-radius: 999px; }
-.service-progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
-.service-progress::-moz-progress-bar { background: var(--primary); border-radius: 999px; }
+.service-quota strong { color: var(--foreground); font-size: 28px; font-weight: 600; letter-spacing: -.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.service-quota small { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.service-progress { display: block; appearance: none; width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 4px; background: var(--muted-surface); color: var(--primary); }
+.service-progress::-webkit-progress-bar { background: var(--muted-surface); border-radius: 4px; }
+.service-progress::-webkit-progress-value { background: var(--primary); border-radius: 4px; }
+.service-progress::-moz-progress-bar { background: var(--primary); border-radius: 4px; }
 .quota-exhausted { color: var(--destructive); font-size: 12px; }
 .service-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 

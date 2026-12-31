@@ -46,7 +46,7 @@
         </div>
       </UiSection>
 
-      <UiSection title="反向控制连接设置（决定节点如何联系面板）" variant="outlined">
+      <UiSection title="反向控制设置" variant="outlined">
         <div class="mgmt-stack">
           <PageAlert v-if="managementView?.reverse_control_detour_known && !managementView?.reverse_control_detour_ready" tone="warning" title="当前节点内核暂不支持反向控制代理出口">
             当前节点运行的 Zero 内核版本较旧，不支持为反向控制指定代理出口；可继续按直连模式工作，升级内核后即可启用代理出口。
@@ -100,10 +100,10 @@
               </FormField>
             </template>
 
-            <FormField label="连接后立即报告健康状态" full>
+            <FormField label="建连健康上报" full>
               <div class="check-field">
                 <UiCheckbox v-model="announceHealth" data-testid="mgmt-announce-health" />
-                <span>建连或重连后立即向面板报告节点版本与运行状态，无需等待定时轮询</span>
+                <span>建连或重连后立即上报版本与健康状态</span>
               </div>
             </FormField>
 
@@ -496,20 +496,20 @@ watch(() => props.nodeId, () => { void load() }, { immediate: true })
 <style scoped>
 .node-mgmt-panel { display: grid; gap: 14px; }
 .mgmt-stack { display: grid; gap: 12px; }
-.channel-grid { display: grid; gap: 10px; }
-.channel-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.channel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.channel-card { display: grid; gap: 8px; padding: 12px 14px; border: 1px dashed var(--line-dashed); border-radius: var(--radius-card); background: var(--card); }
 .channel-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .channel-head > div { display: grid; gap: 2px; }
-.channel-initiator { font-size: 12px; color: var(--muted); }
-.channel-facts { display: grid; gap: 6px; margin: 0; font-size: 13px; }
-.channel-facts dt { font-size: 12px; color: var(--muted); }
-.channel-facts dd { margin: 0; }
-.channel-note { margin: 0; font-size: 12px; color: var(--muted); }
-.rescue-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+.channel-initiator { font-size: 12px; color: var(--muted-foreground); }
+.channel-facts { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+.channel-facts dt { font-size: 11px; color: var(--muted-foreground); }
+.channel-facts dd { margin: 0; color: var(--foreground); }
+.channel-note { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+.rescue-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line-subtle); font-size: 12px; color: var(--muted-foreground); }
 .event-chip-grid { display: flex; flex-wrap: wrap; gap: 10px 16px; }
 .error-inline { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
-.advanced-details { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.advanced-details summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.advanced-details { padding: 10px 12px; border: 1px dashed var(--line-dashed); border-radius: 8px; }
+.advanced-details summary { cursor: pointer; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .raw-preview { margin: 0; padding: 10px; border-radius: 6px; background: var(--surface-soft); font-size: 12px; overflow: auto; max-height: 220px; }
 .test-step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .test-step-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-soft); font-size: 13px; }

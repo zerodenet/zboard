@@ -58,7 +58,10 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
   let wrapper: VueWrapper | undefined, router: Router
   let app: ReturnType<typeof useAppStore>
   const path = admin ? '/admin/traffic' : '/account/traffic'
-  const range = '?from=2026-09-01&to=2026-09-02' + (admin ? '&section=details' : '')
+  const baseRange = '?from=2026-09-01&to=2026-09-02'
+  const range = baseRange + (admin ? '&section=details' : '')
+  const chartRange = baseRange
+  const reconciliationRange = baseRange + '&section=reconciliation'
   const scope = (extra: Partial<TrafficTrendScope> = {}): TrafficTrendScope => ({ administrative: admin, user_id: admin ? 0 : 1, subscription_id: 0, node_id: 0, protocol_endpoint_id: 0, time_zone: 'UTC', ...extra })
   beforeEach(() => {
     vi.resetAllMocks()
@@ -72,9 +75,9 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     vi.mocked(fetchAdminEntityReferences).mockResolvedValue(references(1))
   })
   afterEach(() => { wrapper?.unmount(); wrapper = undefined; setDisplayTimeZone('UTC') })
-  async function open(realChart = false) {
+  async function open(realChart = false, customRange = range) {
     router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
-    await router.push(path + range)
+    await router.push(path + customRange)
     await router.isReady()
     const pinia = createPinia()
     app = useAppStore(pinia)
@@ -87,15 +90,19 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
   it('starts the independent node chart without waiting for records or trends', async () => {
     vi.mocked(fetchTrafficUsagePage).mockReturnValue(deferred<any>().promise)
     vi.mocked(fetchTrafficTrends).mockReturnValue(deferred<any>().promise)
-    await open()
+    await open(false, chartRange)
     expect(fetchTrafficNodeSeries).toHaveBeenCalledOnce()
     expect(wrapper!.getComponent(NodeTrafficChart).props('data')!.nodes[0]!.id).toBe(1)
-    expect(wrapper!.getComponent(TableSkeleton).props('label')).toBe(admin ? '正在加载流量记录' : '正在加载流量使用明细')
-    expect(wrapper!.text()).not.toContain('没有流量使用明细')
+    if (!admin) {
+      expect(wrapper!.getComponent(TableSkeleton).props('label')).toBe('正在加载流量使用明细')
+      expect(wrapper!.text()).not.toContain('没有流量使用明细')
+    } else {
+      expect(fetchTrafficUsagePage).not.toHaveBeenCalled()
+    }
   })
   it('shows first pending statistics as unknown rather than zero or no activity', async () => {
     vi.mocked(fetchTrafficTrends).mockResolvedValue(pending(scope()))
-    await open(true)
+    await open(true, chartRange)
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     expect(chart.text()).toContain('统计更新中')
     expect(chart.text()).toContain('当前范围统计未知')
@@ -103,12 +110,12 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(chart.text()).not.toContain('暂无连接数据')
     expect(chart.find('.traffic-chart, .connection-chart').exists()).toBe(false)
     expect(chart.findComponent(TimeBadge).exists()).toBe(false)
-    expect(wrapper!.getComponent(CursorPager).props('count')).toBe(1)
+    if (!admin) expect(wrapper!.getComponent(CursorPager).props('count')).toBe(1)
   })
   it('retains the same-scope complete curve and its time while pending, then replaces it on refresh', async () => {
     vi.mocked(fetchTrafficTrends).mockResolvedValueOnce(trend(1, scope()))
       .mockResolvedValueOnce(pending(scope())).mockResolvedValueOnce(trend(2, scope()))
-    await open(true)
+    await open(true, chartRange)
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     const oldCurve = chart.get('.traffic-line.used').attributes('d')
     const refresh = () => chart.findAll('button').find(button => button.text() === '刷新趋势')!.trigger('click')
@@ -117,27 +124,27 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(chart.get('.traffic-line.used').attributes('d')).toBe(oldCurve)
     expect(chart.getComponent(TimeBadge).props('value')).toBe('2026-09-01T01:00:00Z')
     expect(fetchTrafficTrends).toHaveBeenCalledTimes(2)
-    expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
+    if (!admin) expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
     await refresh(); await flushPromises()
     expect(chart.text()).not.toContain('统计更新中')
     expect(chart.props('points')[0].used_bytes).toBe(2)
     expect(chart.getComponent(TimeBadge).props('value')).toBe('2026-09-02T01:00:00Z')
-    expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
+    if (!admin) expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
   })
   it.each(admin ? ['subscription_id', 'user_id', 'node_id', 'protocol_endpoint_id'] as const : ['subscription_id'] as const)('clears a complete curve on %s change before accepting pending statistics in the new scope', async field => {
     vi.mocked(fetchTrafficTrends).mockResolvedValueOnce(trend(1, scope()))
       .mockResolvedValueOnce(pending(scope({ [field]: 2 })))
-    await open(true)
-    await router.push(path + range + `&${field}=2`); await flushPromises()
+    await open(true, chartRange)
+    await router.push(path + chartRange + `&${field}=2`); await flushPromises()
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     expect(chart.text()).toContain('当前范围统计未知')
     expect(chart.find('.traffic-chart, .connection-chart').exists()).toBe(false)
     expect(chart.findComponent(TimeBadge).exists()).toBe(false)
   })
   it('clears a complete curve when the date range changes', async () => {
-    await open(true)
+    await open(true, chartRange)
     vi.mocked(fetchTrafficTrends).mockResolvedValue({ ...pending(scope()), from: '2026-08-01', to: '2026-08-02' })
-    await router.push(path + '?from=2026-08-01&to=2026-08-02' + (admin ? '&section=details' : '')); await flushPromises()
+    await router.push(path + '?from=2026-08-01&to=2026-08-02'); await flushPromises()
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     expect(chart.text()).toContain('当前范围统计未知')
     expect(chart.find('.traffic-chart, .connection-chart').exists()).toBe(false)
@@ -145,12 +152,12 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(fetchTrafficTrends).toHaveBeenCalledTimes(2)
   })
   it('ignores a late complete refresh after the new scope has accepted pending statistics', async () => {
-    await open(true)
+    await open(true, chartRange)
     const late = deferred<any>()
     vi.mocked(fetchTrafficTrends).mockReturnValueOnce(late.promise).mockResolvedValueOnce(pending(scope({ subscription_id: 2 })))
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     await chart.findAll('button').find(button => button.text() === '刷新趋势')!.trigger('click'); await flushPromises()
-    await router.push(path + range + '&subscription_id=2'); await flushPromises()
+    await router.push(path + chartRange + '&subscription_id=2'); await flushPromises()
     late.resolve(trend(1, scope())); await flushPromises()
     expect(chart.text()).toContain('当前范围统计未知')
     expect(chart.find('.traffic-chart, .connection-chart').exists()).toBe(false)
@@ -158,7 +165,7 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(vi.mocked(fetchTrafficTrends).mock.calls[1]![0].signal?.aborted).toBe(true)
   })
   it.each(['identity', 'permissions', 'display timezone'])('isolates old complete statistics after changing %s', async boundary => {
-    await open(true)
+    await open(true, chartRange)
     vi.mocked(fetchTrafficTrends).mockResolvedValue(pending(scope({ user_id: admin ? 0 : 2 })))
     if (boundary === 'identity') app.user.id = 2
     else if (boundary === 'permissions') app.user.isAdmin = !app.user.isAdmin
@@ -171,7 +178,7 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(fetchTrafficTrends).toHaveBeenCalledTimes(2)
   })
   it('does not reuse a snapshot when the server reports a different statistics calendar', async () => {
-    await open(true)
+    await open(true, chartRange)
     vi.mocked(fetchTrafficTrends).mockResolvedValue(pending(scope({ time_zone: 'Asia/Shanghai' })))
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     await chart.findAll('button').find(button => button.text() === '刷新趋势')!.trigger('click'); await flushPromises()
@@ -180,7 +187,7 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(chart.findComponent(TimeBadge).exists()).toBe(false)
   })
   it('keeps a real server failure distinct from pending while retaining the same-scope old curve', async () => {
-    await open(true)
+    await open(true, chartRange)
     vi.mocked(fetchTrafficTrends).mockRejectedValueOnce({ response: { status: 500, data: { message: '统计数据库读取失败' } } })
     const chart = wrapper!.getComponent(TrafficObservabilityChart)
     const oldCurve = chart.get('.traffic-line.used').attributes('d')
@@ -202,15 +209,15 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
   })
   it('isolates chart failures from records and retries only the failed chart', async () => {
     vi.mocked(fetchTrafficNodeSeries).mockRejectedValueOnce(new Error('offline'))
-    await open()
-    expect(wrapper!.getComponent(CursorPager).props('count')).toBe(1)
+    await open(false, chartRange)
+    if (!admin) expect(wrapper!.getComponent(CursorPager).props('count')).toBe(1)
     expect(wrapper!.findComponent(NodeTrafficChart).exists()).toBe(false)
     await wrapper!.findAll('button').find(button => button.text().includes('重试节点流量'))!.trigger('click')
     await flushPromises()
     expect(wrapper!.getComponent(NodeTrafficChart).props('data')!.nodes[0]!.id).toBe(1)
     expect(fetchTrafficNodeSeries).toHaveBeenCalledTimes(2)
     expect(fetchTrafficTrends).toHaveBeenCalledOnce()
-    expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
+    if (!admin) expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
   })
   it('does not rerun whole-range charts when cursor navigation is restored from the URL', async () => {
     await open()
@@ -218,17 +225,22 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     await flushPromises()
     expect(fetchTrafficUsagePage).toHaveBeenCalledTimes(2)
     expect(fetchTrafficUsageStatistics).toHaveBeenCalledOnce()
-    expect(fetchTrafficTrends).toHaveBeenCalledOnce()
-    expect(fetchTrafficNodeSeries).toHaveBeenCalledOnce()
-    if (admin) expect(fetchTrafficReconciliationPage).toHaveBeenCalledOnce()
-    else expect(fetchTrafficSummary).toHaveBeenCalledOnce()
+    if (admin) {
+      expect(fetchTrafficTrends).not.toHaveBeenCalled()
+      expect(fetchTrafficNodeSeries).not.toHaveBeenCalled()
+      expect(fetchTrafficReconciliationPage).not.toHaveBeenCalled()
+    } else {
+      expect(fetchTrafficTrends).toHaveBeenCalledOnce()
+      expect(fetchTrafficNodeSeries).toHaveBeenCalledOnce()
+      expect(fetchTrafficSummary).toHaveBeenCalledOnce()
+    }
   })
   it('clears old-filter charts immediately and ignores late successes and failures', async () => {
     const oldTrend = deferred<any>(), oldNodes = deferred<any>()
     vi.mocked(fetchTrafficTrends).mockReturnValueOnce(oldTrend.promise).mockResolvedValueOnce(trend(2))
     vi.mocked(fetchTrafficNodeSeries).mockReturnValueOnce(oldNodes.promise).mockResolvedValueOnce(nodes(2))
-    await open()
-    await router.push(path + range + '&subscription_id=2')
+    await open(false, chartRange)
+    await router.push(path + chartRange + '&subscription_id=2')
     await flushPromises()
     oldTrend.resolve(trend(1)); oldNodes.reject(new Error('old failure'))
     await flushPromises()
@@ -238,10 +250,14 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     expect(vi.mocked(fetchTrafficTrends).mock.calls[0]![0].signal?.aborted).toBe(true)
   })
   it('coarsens long node-chart windows without changing the record table bucket', async () => {
-    await open()
-    await router.push(path + '?from=2026-01-01&to=2026-02-01&bucket=minute' + (admin ? '&section=details' : ''))
+    await open(false, chartRange)
+    await router.push(path + '?from=2026-01-01&to=2026-02-01&bucket=minute')
     await flushPromises()
     expect(fetchTrafficNodeSeries).toHaveBeenLastCalledWith(expect.objectContaining({ bucket: 'day' }), admin, expect.anything())
+    if (admin) {
+      await router.push(path + '?from=2026-01-01&to=2026-02-01&bucket=minute&section=details')
+      await flushPromises()
+    }
     expect(fetchTrafficUsagePage).toHaveBeenLastCalledWith(expect.objectContaining({ bucket: 'minute' }), admin, expect.anything())
   })
   it('does not show failed records as a successful empty history', async () => {
@@ -249,7 +265,7 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     await open()
     expect(wrapper!.text()).toContain('流量记录加载失败')
     expect(wrapper!.text()).not.toContain('没有流量使用明细')
-    expect(wrapper!.findComponent(NodeTrafficChart).exists()).toBe(true)
+    if (!admin) expect(wrapper!.findComponent(NodeTrafficChart).exists()).toBe(true)
   })
   it('keeps the pager usable with unknown totals while the range statistics are pending', async () => {
     vi.mocked(fetchTrafficUsageStatistics).mockReturnValue(deferred<any>().promise)
@@ -295,12 +311,17 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     vi.mocked(fetchTrafficNodeSeries).mockReturnValue(late.promise)
     vi.mocked(fetchTrafficUsageStatistics).mockReturnValue(late.promise)
     await open()
-    const signals = [
-      vi.mocked(fetchTrafficUsagePage).mock.calls[0]?.[2]?.signal,
-      vi.mocked(fetchTrafficTrends).mock.calls[0]?.[0].signal,
-      vi.mocked(fetchTrafficNodeSeries).mock.calls[0]?.[2]?.signal,
-      vi.mocked(fetchTrafficUsageStatistics).mock.calls[0]?.[2]?.signal,
-    ]
+    const signals = admin
+      ? [
+        vi.mocked(fetchTrafficUsagePage).mock.calls[0]?.[2]?.signal,
+        vi.mocked(fetchTrafficUsageStatistics).mock.calls[0]?.[2]?.signal,
+      ]
+      : [
+        vi.mocked(fetchTrafficUsagePage).mock.calls[0]?.[2]?.signal,
+        vi.mocked(fetchTrafficTrends).mock.calls[0]?.[0].signal,
+        vi.mocked(fetchTrafficNodeSeries).mock.calls[0]?.[2]?.signal,
+        vi.mocked(fetchTrafficUsageStatistics).mock.calls[0]?.[2]?.signal,
+      ]
     wrapper!.unmount(); wrapper = undefined
     expect(signals.every(signal => signal?.aborted)).toBe(true)
     late.resolve(records())
@@ -338,13 +359,13 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
     })
   }
   if (admin) {
-    it('resolves record references before a slow reconciliation finishes', async () => {
-      vi.mocked(fetchTrafficReconciliationPage).mockReturnValue(deferred<any>().promise)
+    it('resolves record references on details tab without loading reconciliation or charts', async () => {
       await open()
       expect(wrapper!.text()).toContain('resolved-node-1')
       expect(fetchAdminEntityReferences).toHaveBeenCalledWith(expect.objectContaining({ nodeIds: [1], signal: expect.any(AbortSignal) }))
-      expect(wrapper!.text()).toContain('正在加载对账结果')
-      expect(wrapper!.text()).not.toContain('当前没有对账异常')
+      expect(fetchTrafficReconciliationPage).not.toHaveBeenCalled()
+      expect(fetchTrafficTrends).not.toHaveBeenCalled()
+      expect(fetchTrafficNodeSeries).not.toHaveBeenCalled()
     })
     it('does not let an old reference response erase current page labels', async () => {
       const old = deferred<any>()
@@ -358,14 +379,18 @@ describe.each([false, true])('traffic independent reads (admin=%s)', admin => {
       expect(wrapper!.text()).toContain('resolved-node-2')
       expect(wrapper!.text()).not.toContain('resolved-node-1')
     })
-    it('refreshes only reconciliation on its page or mode change', async () => {
-      await open()
-      await router.push(path + range + '&reconciliation=all')
+    it('refreshes only reconciliation on its page or mode change without loading records or charts', async () => {
+      await open(false, reconciliationRange)
+      expect(fetchTrafficReconciliationPage).toHaveBeenCalledOnce()
+      expect(fetchTrafficUsagePage).not.toHaveBeenCalled()
+      expect(fetchTrafficTrends).not.toHaveBeenCalled()
+      expect(fetchTrafficNodeSeries).not.toHaveBeenCalled()
+      await router.push(path + reconciliationRange + '&reconciliation=all')
       await flushPromises()
       expect(fetchTrafficReconciliationPage).toHaveBeenCalledTimes(2)
-      expect(fetchTrafficUsagePage).toHaveBeenCalledOnce()
-      expect(fetchTrafficTrends).toHaveBeenCalledOnce()
-      expect(fetchTrafficNodeSeries).toHaveBeenCalledOnce()
+      expect(fetchTrafficUsagePage).not.toHaveBeenCalled()
+      expect(fetchTrafficTrends).not.toHaveBeenCalled()
+      expect(fetchTrafficNodeSeries).not.toHaveBeenCalled()
     })
   }
 })

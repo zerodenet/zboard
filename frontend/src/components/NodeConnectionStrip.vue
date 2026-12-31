@@ -9,7 +9,8 @@
           :aria-label="`节点上报：${connectorStatusLabel}`"
           v-bind="triggerProps"
         >
-          <UiIcon :name="node.connector_online ? 'wifi' : node.connector_last_seen_at ? 'alert' : 'minus'" />
+          <span class="node-signal-dot" aria-hidden="true" />
+          <span class="node-signal-label">{{ connectorShortLabel }}</span>
         </button>
       </template>
       <template #default="{ close }">
@@ -41,11 +42,12 @@
         <button
           type="button"
           class="node-signal-icon"
-          :class="node.control_link_online ? 'is-success' : 'is-muted'"
+          :class="node.control_link_online ? 'is-success' : node.connector_online ? 'is-warning' : 'is-muted'"
           :aria-label="`反向控制：${controlLinkStatusLabel}`"
           v-bind="triggerProps"
         >
-          <UiIcon name="link" />
+          <span class="node-signal-dot" aria-hidden="true" />
+          <span class="node-signal-label">{{ controlLinkShortLabel }}</span>
         </button>
       </template>
       <template #default="{ close }">
@@ -77,7 +79,8 @@
           :aria-label="`SSH 通道：${sshStatusLabel}`"
           v-bind="triggerProps"
         >
-          <UiIcon name="key" />
+          <span class="node-signal-dot" aria-hidden="true" />
+          <span class="node-signal-label">{{ sshShortLabel }}</span>
         </button>
       </template>
       <template #default="{ close }">
@@ -108,7 +111,6 @@ import type { AdminNodeListItem } from '../api/client'
 import { formatExactDateTime, formatHeartbeatTime } from '../utils/format'
 import StatusBadge from './StatusBadge.vue'
 import UiButton from './UiButton.vue'
-import UiIcon from './UiIcon.vue'
 import InfoPopover from './ui/InfoPopover.vue'
 
 const props = defineProps<{ node: AdminNodeListItem }>()
@@ -118,6 +120,7 @@ const connectorHeartbeat = computed(() => formatHeartbeatTime(props.node.connect
 const connectorStatusLabel = computed(() =>
   props.node.connector_online ? '在线' : props.node.connector_last_seen_at ? '离线' : '未连接',
 )
+const connectorShortLabel = computed(() => '上报')
 const connectorClass = computed(() =>
   props.node.connector_online ? 'is-success' : props.node.connector_last_seen_at ? 'is-warning' : 'is-muted',
 )
@@ -143,6 +146,7 @@ const connectorImpact = computed(() => {
 })
 
 const controlLinkStatusLabel = computed(() => (props.node.control_link_online ? '在线' : '未建立'))
+const controlLinkShortLabel = computed(() => '控链')
 const controlLinkConfirmedAt = computed(
   () => props.node.control_link_health_updated_at || props.node.control_link_connected_at || null,
 )
@@ -164,6 +168,7 @@ const controlLinkImpact = computed(() => {
 const sshStatusLabel = computed(() =>
   props.node.ssh_verified_at ? '曾验证' : props.node.ssh_configured ? '待验证' : '未配置',
 )
+const sshShortLabel = computed(() => 'SSH')
 const sshClass = computed(() =>
   props.node.ssh_verified_at ? 'is-success' : props.node.ssh_configured ? 'is-warning' : 'is-muted',
 )
@@ -192,43 +197,60 @@ const stripAriaLabel = computed(
 .node-signal-strip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 10px;
 }
 .node-signal-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 7px;
-  font-size: 13px;
-  border: 1px solid transparent;
+  gap: 5px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.node-signal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.node-signal-label {
+  white-space: nowrap;
 }
 .node-signal-icon:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 .node-signal-icon.is-success {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-  border-color: color-mix(in srgb, var(--success) 24%, transparent);
+  color: var(--text-body);
+}
+.node-signal-icon.is-success .node-signal-dot {
+  background: var(--success);
 }
 .node-signal-icon.is-warning {
   color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 13%, transparent);
-  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  font-weight: 500;
+}
+.node-signal-icon.is-warning .node-signal-dot {
+  background: var(--warning);
 }
 .node-signal-icon.is-muted {
-  color: var(--muted);
-  background: transparent;
-  border-color: var(--border);
-  opacity: 0.72;
+  color: var(--muted-foreground);
+}
+.node-signal-icon.is-muted .node-signal-dot {
+  background: var(--subtle);
 }
 .node-signal-icon:hover {
-  opacity: 1;
+  background: var(--muted-surface);
+  color: var(--foreground);
 }
 .signal-popover {
   display: grid;
